@@ -6,6 +6,10 @@ A local-first control panel, cross-session memory engine, and Git worktree orche
 
 Run every coding agent session from a single browser tab or standalone Electron desktop app—with persistent `tmux`-backed terminals, live permission/question alerts, instant full-text transcript search, token and cache-rewrite diagnostics, Git-versioned cross-session memory over MCP, and multi-agent worktree orchestration.
 
+<p align="center">
+  <img src="docs/assets/hero-demo.svg" width="960" alt="AgentVan live multi-agent terminal grid, attention routing, and Memory MCP showcase">
+</p>
+
 ---
 
 ## Highlights
@@ -19,9 +23,38 @@ Run every coding agent session from a single browser tab or standalone Electron 
 
 ---
 
+## Visual Tour
+
+| Unified Multi-CLI Terminal Grid & Attention Routing | Multi-CLI Git Worktree Orchestrator |
+| --- | --- |
+| ![AgentVan terminal grid view with live permission alerts](docs/assets/terminal-grid.png) | ![AgentVan Live Agent Board and worktree delivery review](docs/assets/orchestrator-board.png) |
+| **Git-Backed Memory Store & Approval Queue** | **Context Growth & Cache-Rewrite Inspector** |
+| ![AgentVan memory proposal review with verified quote](docs/assets/memory-approval.png) | ![AgentVan context growth chart and startup load breakdown](docs/assets/context-inspector.png) |
+
+---
+
 ## Quick Start
 
-### Download Prebuilt Desktop App (Recommended)
+### Install on macOS via Homebrew (Recommended)
+
+Installs the Developer ID signed & Apple notarized **AgentVan.app** (and `tmux` automatically if not already installed):
+
+```bash
+brew tap barantutal/agentvan https://github.com/barantutal/AgentVan
+brew install --cask barantutal/agentvan/agentvan
+```
+
+### Run Instantly via `npx` (macOS & Linux Browser)
+
+With **Node.js `22+`** and **`tmux`** installed, launch the local daemon and open the authenticated browser panel in one command without cloning the repository:
+
+```bash
+npx agentvan
+```
+
+Useful CLI flags: `npx agentvan --port 4777`, `--home ~/.agentvan`, `--no-open`, `--help` (or install globally with `npm install -g agentvan` and run `agentvan`).
+
+### Download Prebuilt Desktop App
 
 Download the latest standalone installer from [**GitHub Releases**](https://github.com/barantutal/AgentVan/releases/latest) (no Node.js installation required):
 
@@ -83,6 +116,7 @@ npm run desktop:dist:linux  # Package Linux x64 (.deb and .tar.gz in apps/deskto
 | --- | --- |
 | `npm start` | Builds the web panel and starts the local daemon on `127.0.0.1:4777` |
 | `npm run dev` | Runs daemon and Vite dev server (`127.0.0.1:5173`) in watch mode |
+| `npm run build:cli` | Bundles the standalone `agentvan` CLI package (`packages/cli/dist`) |
 | `npm run desktop` | Builds the panel and opens the Electron desktop app |
 | `npm run desktop:dist` | Packages standalone macOS (`arm64` + `x64`) archives |
 | `npm run desktop:dist:linux` | Packages standalone Linux `x64` `.deb` and `.tar.gz` archives |

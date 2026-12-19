@@ -1,0 +1,5 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Report a Security Vulnerability
+    url: https://github.com/barantutal/AgentVan/blob/main/SECURITY.md
+    about: Please do not open public issues for security vulnerabilities. Follow SECURITY.md for private disclosure.

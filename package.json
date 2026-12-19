@@ -1,11 +1,14 @@
 {
-  "name": "agentvan",
+  "name": "agentvan-workspace",
   "version": "0.1.0",
   "private": true,
   "description": "Local-first session panel, cross-session memory store, and Git worktree orchestrator for coding agents",
   "license": "MIT",
   "author": "Baran Tutal",
   "type": "module",
+  "bin": {
+    "agentvan": "./packages/cli/bin/agentvan.mjs"
+  },
   "keywords": [
     "agentvan",
     "ai-agents",
@@ -29,6 +32,7 @@
   "scripts": {
     "dev": "concurrently -k -n daemon,web -c blue,green \"npm run dev -w @agentvan/daemon\" \"npm run dev -w @agentvan/web\"",
     "build": "npm run build -w @agentvan/web",
+    "build:cli": "npm run build && npm run bundle -w agentvan",
     "start": "npm run build && npm run start -w @agentvan/daemon",
     "desktop": "npm run build && npm run start -w @agentvan/desktop",
     "desktop:dist": "npm run build && npm run dist -w @agentvan/desktop",

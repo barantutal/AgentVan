@@ -1,0 +1,70 @@
+name: Bug Report
+description: Report a bug in the web panel, desktop app, daemon, memory engine, or orchestrator
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting an issue! Please avoid pasting raw session transcripts or personal secrets/paths.
+  - type: textarea
+    id: summary
+    attributes:
+      label: What happened?
+      description: A clear and concise description of the bug.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Launch AgentVan via ...
+        2. Open New Session with ...
+        3. Observe ...
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behavior
+    validations:
+      required: false
+  - type: dropdown
+    id: surface
+    attributes:
+      label: How are you running AgentVan?
+      options:
+        - Desktop app (.dmg / .deb / npm run desktop)
+        - Browser via npx agentvan / npm start
+        - Development mode (npm run dev)
+    validations:
+      required: true
+  - type: dropdown
+    id: os
+    attributes:
+      label: Operating System
+      options:
+        - macOS (Apple Silicon / arm64)
+        - macOS (Intel / x64)
+        - Linux (Ubuntu / Debian)
+        - Linux (Other)
+        - Other
+    validations:
+      required: true
+  - type: checkboxes
+    id: agents
+    attributes:
+      label: Affected Coding Agent CLI(s)
+      options:
+        - label: Claude Code (`claude`)
+        - label: OpenAI Codex (`codex`)
+        - label: Google Gemini CLI (`gemini`)
+        - label: Google Antigravity CLI (`agy`)
+        - label: Plain shell / Not agent-specific
+  - type: textarea
+    id: logs
+    attributes:
+      label: Relevant error output or logs
+      description: Optional daemon output (or `~/.agentvan/desktop-daemon.log` on Desktop), redacted of any paths/tokens.
+      render: shell
