@@ -101,15 +101,15 @@ function Overview({ memory }: { memory: MemoryResponse }) {
     <div className="min-h-0 flex-1 overflow-y-auto">
       <div className="mx-auto max-w-3xl px-4 py-5">
         <AgentVanOverview />
-        <h1 className="text-base font-semibold">Built-in memory</h1>
-        <p className="mt-1 text-[13px] text-muted">
-          {number(total)} {total === 1 ? 'record' : 'records'} written by Claude Code itself, across {memory.projects.length}{' '}
-          {memory.projects.length === 1 ? 'project' : 'projects'}. Read-only here; files are never touched. Each project's index file
-          is loaded into context at the start of every session in that project.
-        </p>
-
-        {memory.projects.length === 0 && (
-          <p className="mt-6 text-sm text-muted">No memory records in any project yet.</p>
+        {memory.projects.length > 0 && (
+          <>
+            <h1 className="text-base font-semibold">Claude Code built-in memory</h1>
+            <p className="mt-1 text-[13px] text-muted">
+              {number(total)} {total === 1 ? 'record' : 'records'} written by Claude Code itself, across {memory.projects.length}{' '}
+              {memory.projects.length === 1 ? 'project' : 'projects'}. Read-only here; files are never touched. Each project's index file
+              is loaded into context at the start of every Claude Code session in that project.
+            </p>
+          </>
         )}
 
         <div className="mt-5 flex flex-col gap-3">
@@ -169,8 +169,7 @@ function Overview({ memory }: { memory: MemoryResponse }) {
                     </div>
                     {index.chars > HOOK_LIMIT_CHARS && (
                       <p className="mt-2 text-xs text-attention">
-                        The index exceeds {number(HOOK_LIMIT_CHARS)} characters. When AgentVan takes over this project, it won't all fit in a single
-                        session-start injection; it will have to be selected.
+                        The index exceeds {number(HOOK_LIMIT_CHARS)} characters and may add significant startup context or be truncated.
                       </p>
                     )}
                     {index.pointers !== project.memories.length && (
