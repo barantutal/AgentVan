@@ -520,10 +520,11 @@ export const useStore = create<State>((set, get) => ({
             ? 'terminals'
             : 'sessions';
     if (view === currentView) {
-      if (view !== 'terminals') setSidebarOpen(!sidebarOpen);
+      setSidebarOpen(!sidebarOpen);
       return;
     }
     if (view === 'terminals') {
+      setSidebarOpen(true);
       const shells = orderedShellTerminals(state.terminals, state.tabOrder);
       const preferred = state.lastShellTerminalId ? shells.find((t) => t.id === state.lastShellTerminalId) : undefined;
       const next = preferred ?? shells[0];

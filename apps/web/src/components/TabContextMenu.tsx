@@ -146,7 +146,7 @@ export function TabContextMenu({
             }}
           >
             <Icon name="panel-right" size={14} className="text-muted" />
-            {inPanel ? 'Open in main area' : 'Pin to right panel'}
+            {inPanel ? 'Open in main area' : 'Open in right panel'}
           </button>
         ) : (
           <>
