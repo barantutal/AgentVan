@@ -8,7 +8,7 @@ import { setThemePref, type ThemePref, useThemePref } from '../theme.ts';
 import { Highlight } from './Highlight.tsx';
 import { ResizablePanel } from './ResizablePanel.tsx';
 import { Icon, type IconName } from './Icon.tsx';
-import { usePendingCount } from './AgentVanMemory.tsx';
+import { NEW_MEMORY, usePendingCount } from './AgentVanMemory.tsx';
 import { Logo } from './Logo.tsx';
 import { MemoryPanel } from './MemoryPanel.tsx';
 import { StatusDot, TONE_TEXT } from './StatusDot.tsx';
@@ -1013,6 +1013,7 @@ export function Sidebar() {
   const openLauncher = useStore((s) => s.openLauncher);
   const openShellLauncher = useStore((s) => s.openShellLauncher);
   const openOrchestrator = useStore((s) => s.openOrchestrator);
+  const activate = useStore((s) => s.activate);
   const sessionCount = useStore((s) =>
     Object.values(s.sessions).filter((x) => x.messageCount > 0 && !s.removedHistory.has(x.id)).length,
   );
@@ -1081,6 +1082,17 @@ export function Sidebar() {
                 onClick={() => openOrchestrator({ id: '' })}
                 aria-label="New orchestration run"
                 title="New orchestration run"
+                className="flex size-8 items-center justify-center rounded-[9px] border border-border bg-bg text-text hover:bg-raised"
+              >
+                <Icon name="plus" size={16} />
+              </button>
+            )}
+            {sidebarView === 'memory' && (
+              <button
+                type="button"
+                onClick={() => activate({ kind: 'memory', id: NEW_MEMORY })}
+                aria-label="New memory record"
+                title="New memory record"
                 className="flex size-8 items-center justify-center rounded-[9px] border border-border bg-bg text-text hover:bg-raised"
               >
                 <Icon name="plus" size={16} />
