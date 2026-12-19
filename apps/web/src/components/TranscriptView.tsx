@@ -116,7 +116,7 @@ export function TranscriptView({ session, find }: { session: SessionDTO; find?: 
               .join(' · ')}
           </p>
         </div>
-        {session.contextTokens != null && (
+        {session.agentKind === 'claude-code' && session.contextTokens != null && (
           <button
             type="button"
             onClick={() => activate({ kind: 'session', id: session.id, view: 'context' })}

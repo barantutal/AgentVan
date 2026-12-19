@@ -9,28 +9,30 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { ConfigError } from './adapters/claude-code/project-config.ts';
-import type {
-  AgentVanMemoryResponse,
-  ContextReport,
-  ProjectConfigChange,
-  EpisodeResponse,
-  EventsClientMessage,
-  LaunchRequest,
-  MemoryActionRequest,
-  MemoryBulkRequest,
-  MemoryCreateRequest,
-  MemoryFields,
-  MemoryProjectDTO,
-  MemoryResponse,
-  ProjectDTO,
-  SearchResponse,
-  ServerMessage,
-  SettingsDTO,
-  SettingsUpdateRequest,
-  SummarizeRequest,
-  StateSnapshot,
-  TermClientMessage,
-  TranscriptResponse,
+import {
+  LAUNCH_AGENTS,
+  type AgentStatusDTO,
+  type AgentVanMemoryResponse,
+  type ContextReport,
+  type ProjectConfigChange,
+  type EpisodeResponse,
+  type EventsClientMessage,
+  type LaunchRequest,
+  type MemoryActionRequest,
+  type MemoryBulkRequest,
+  type MemoryCreateRequest,
+  type MemoryFields,
+  type MemoryProjectDTO,
+  type MemoryResponse,
+  type ProjectDTO,
+  type SearchResponse,
+  type ServerMessage,
+  type SettingsDTO,
+  type SettingsUpdateRequest,
+  type SummarizeRequest,
+  type StateSnapshot,
+  type TermClientMessage,
+  type TranscriptResponse,
 } from '@agentvan/shared';
 import cookie from '@fastify/cookie';
 import fastifyStatic from '@fastify/static';
@@ -233,14 +235,16 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
 
   // When the panel runs in a browser the folder picker is opened by the daemon (the desktop app uses its own dialog).
   app.post('/api/pick-directory', async (req: FastifyRequest<{ Body: { defaultPath?: unknown } }>, reply) => {
-    if (process.platform !== 'darwin') return reply.code(501).send({ error: 'The folder picker is only supported on macOS.' });
     const raw = req.body?.defaultPath;
     const start = typeof raw === 'string' && raw && fs.existsSync(raw) && fs.statSync(raw).isDirectory() ? raw : '';
     try {
       return { path: await chooseFolder(start) };
     } catch (err) {
+      if (err instanceof FolderPickerUnavailableError) {
+        return reply.code(501).send({ error: err.message });
+      }
       console.error('[pick-directory] could not open folder picker:', err);
-      return reply.code(500).send({ error: 'Could not open the folder picker.' });
+      return reply.code(500).send({ error: 'Could not open the folder picker. You can type or paste the folder path directly.' });
     }
   });
 
@@ -269,6 +273,26 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
   });
 
   // --- terminals ---
+  let cachedAgents: { at: number; list: AgentStatusDTO[] } | null = null;
+  app.get('/api/agents', async (): Promise<AgentStatusDTO[]> => {
+    const now = Date.now();
+    if (cachedAgents && now - cachedAgents.at < 15_000) return cachedAgents.list;
+    const list = await Promise.all(
+      LAUNCH_AGENTS.map(async (kind): Promise<AgentStatusDTO> => {
+        const adapter = adapters.get(kind);
+        if (!adapter) return { kind, installed: false };
+        try {
+          const detected = await adapter.detect();
+          return { kind, installed: detected.installed, version: detected.version };
+        } catch {
+          return { kind, installed: false };
+        }
+      }),
+    );
+    cachedAgents = { at: now, list };
+    return list;
+  });
+
   app.get('/api/agents/:agent/models', async (req: FastifyRequest<{ Params: { agent: string } }>) => {
     return await adapters.get(req.params.agent)?.listModels?.() ?? [];
   });
@@ -700,27 +724,63 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
   return app;
 }
 
-/** Opens the macOS folder picker; returns null if cancelled. */
+class FolderPickerUnavailableError extends Error {}
+
+/** Opens a native folder picker (macOS osascript, or Linux zenity/kdialog); returns null if cancelled. */
 function chooseFolder(defaultPath: string): Promise<string | null> {
-  const script = [
-    'on run argv',
-    'activate',
-    'if (item 1 of argv) is not "" then',
-    'return POSIX path of (choose folder with prompt "Choose project directory" default location (POSIX file (item 1 of argv)))',
-    'end if',
-    'return POSIX path of (choose folder with prompt "Choose project directory")',
-    'end run',
-  ];
-  const args = script.flatMap((line) => ['-e', line]);
-  return new Promise((resolve, reject) => {
-    execFile('/usr/bin/osascript', [...args, defaultPath], { timeout: 10 * 60_000 }, (err, stdout, stderr) => {
-      if (err) {
-        // -128: user cancelled
-        if (/-128/.test(stderr)) return resolve(null);
-        return reject(err);
-      }
-      const picked = stdout.trim();
-      resolve(picked ? picked.replace(/(.)\/+$/, '$1') : null);
+  if (process.platform === 'darwin') {
+    const script = [
+      'on run argv',
+      'activate',
+      'if (item 1 of argv) is not "" then',
+      'return POSIX path of (choose folder with prompt "Choose project directory" default location (POSIX file (item 1 of argv)))',
+      'end if',
+      'return POSIX path of (choose folder with prompt "Choose project directory")',
+      'end run',
+    ];
+    const args = script.flatMap((line) => ['-e', line]);
+    return new Promise((resolve, reject) => {
+      execFile('/usr/bin/osascript', [...args, defaultPath], { timeout: 10 * 60_000 }, (err, stdout, stderr) => {
+        if (err) {
+          // -128: user cancelled
+          if (/-128/.test(stderr)) return resolve(null);
+          return reject(err);
+        }
+        const picked = stdout.trim();
+        resolve(picked ? picked.replace(/(.)\/+$/, '$1') : null);
+      });
     });
-  });
+  }
+  if (process.platform === 'linux') {
+    const startDir = defaultPath ? `${defaultPath.replace(/\/+$/, '')}/` : '';
+    const runPicker = (bin: string, args: string[]) =>
+      new Promise<string | null>((resolve, reject) => {
+        execFile(bin, args, { timeout: 10 * 60_000 }, (err, stdout) => {
+          if (err) {
+            const code = (err as NodeJS.ErrnoException).code;
+            if (code === 'ENOENT') return reject(err);
+            // Exit status 1 on zenity/kdialog means the user cancelled the dialog.
+            return resolve(null);
+          }
+          const picked = stdout.trim();
+          resolve(picked ? picked.replace(/(.)\/+$/, '$1') : null);
+        });
+      });
+    const zenityArgs = ['--file-selection', '--directory', '--title=Choose project directory', ...(startDir ? [`--filename=${startDir}`] : [])];
+    const kdialogArgs = ['--getexistingdirectory', startDir || '.', '--title', 'Choose project directory'];
+    return runPicker('zenity', zenityArgs).catch((err) => {
+      if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
+      return runPicker('kdialog', kdialogArgs).catch((err2) => {
+        if ((err2 as NodeJS.ErrnoException).code === 'ENOENT') {
+          throw new FolderPickerUnavailableError(
+            'No desktop folder picker (zenity or kdialog) is installed. Type or paste the folder path directly.',
+          );
+        }
+        throw err2;
+      });
+    });
+  }
+  return Promise.reject(
+    new FolderPickerUnavailableError('Native folder picker is not available on this OS. Type or paste the folder path directly.'),
+  );
 }

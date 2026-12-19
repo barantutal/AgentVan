@@ -10,6 +10,7 @@ import type {
 import type {
   AccountAssignment,
   AgentModelChoice,
+  AgentStatusDTO,
   IntegrationAccount,
   IntegrationAuthorization,
   IntegrationConnection,
@@ -81,6 +82,7 @@ export const api = {
     run: OrchestrationRun,
     limits: Partial<Pick<RunOptions, 'parallel' | 'maxTaskDurationSec' | 'maxRetries' | 'maxPaidUsd' | 'maxTokens'>>,
   ) => request<OrchestrationRun>('/api/orchestration/runs/' + run.id, { method: 'POST', body: { action: 'limits', revision: run.revision, limits } }),
+  agents: () => request<AgentStatusDTO[]>('/api/agents'),
   agentModels: (agent: string) => request<AgentModelChoice[]>(`/api/agents/${encodeURIComponent(agent)}/models`),
   state: () => request<StateSnapshot>('/api/state'),
   removeProjectHistory: (cwd: string) =>

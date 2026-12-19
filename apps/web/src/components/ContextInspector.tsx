@@ -336,6 +336,7 @@ function Composition({ title, lead, section }: { title: string; lead: string; se
 export function ContextInspector({ session }: { session: SessionDTO }) {
   const activate = useStore((s) => s.activate);
   const openConfig = useStore((s) => s.openConfig);
+  const liveTerminal = useStore((s) => (session.terminalId ? s.terminals[session.terminalId] : undefined));
   const [report, setReport] = useState<ContextReport | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -379,13 +380,23 @@ export function ContextInspector({ session }: { session: SessionDTO }) {
             Project settings
           </button>
         )}
-        <button
-          type="button"
-          onClick={() => activate({ kind: 'session', id: session.id })}
-          className="shrink-0 rounded-md border border-border px-3 py-1.5 text-xs text-muted hover:bg-raised hover:text-text"
-        >
-          Back to session
-        </button>
+        {liveTerminal ? (
+          <button
+            type="button"
+            onClick={() => activate({ kind: 'terminal', id: liveTerminal.id })}
+            className="shrink-0 rounded-md border border-border px-3 py-1.5 text-xs text-muted hover:bg-raised hover:text-text"
+          >
+            Back to terminal
+          </button>
+        ) : (
+          <button
+            type="button"
+            onClick={() => activate({ kind: 'session', id: session.id })}
+            className="shrink-0 rounded-md border border-border px-3 py-1.5 text-xs text-muted hover:bg-raised hover:text-text"
+          >
+            Back to transcript
+          </button>
+        )}
       </header>
 
       <div className="min-h-0 flex-1 overflow-y-auto">

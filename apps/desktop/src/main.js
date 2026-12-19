@@ -307,7 +307,7 @@ function buildMenu() {
  */
 async function ensureDependencies(env) {
   let report = await checkDependencies(env);
-  if (!report.missing) return env;
+  if (!report.needsSetup) return env;
 
   createWindow(pathToFileURL(path.join(here, 'setup.html')).href);
   return new Promise((resolve) => {

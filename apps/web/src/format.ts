@@ -1,5 +1,7 @@
 import { EFFORT_CHOICES, type MemoryProjectDTO, type SessionDTO } from '@agentvan/shared';
 
+export const IS_MAC = typeof navigator !== 'undefined' && /Mac/.test(navigator.userAgent);
+
 const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
 const DAY = 24 * HOUR;

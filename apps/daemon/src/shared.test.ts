@@ -134,24 +134,24 @@ test('settings: launcher defaults are stored and validated', () => {
   const settings = new Settings(db);
   const initial = settings.get();
   assert.equal(initial.launchAgent, 'claude-code');
-  assert.equal(initial.launchModel, 'opus');
-  assert.equal(initial.launchEffort, 'high');
-  assert.equal(initial.launchPermissionMode, 'auto');
+  assert.equal(initial.launchModel, '');
+  assert.equal(initial.launchEffort, '');
+  assert.equal(initial.launchPermissionMode, '');
   assert.equal(initial.launchProfile, 'lean');
   assert.equal(initial.launchCodexDisplayMode, 'fullscreen');
 
   const next = settings.update({
     launchAgent: 'codex',
-    launchModel: '',
+    launchModel: 'sonnet',
     launchEffort: 'max',
-    launchPermissionMode: '',
+    launchPermissionMode: 'acceptEdits',
     launchProfile: 'full',
     launchCodexDisplayMode: 'inline',
   });
   assert.equal(next.launchAgent, 'codex');
-  assert.equal(next.launchModel, '');
+  assert.equal(next.launchModel, 'sonnet');
   assert.equal(next.launchEffort, 'max');
-  assert.equal(next.launchPermissionMode, '');
+  assert.equal(next.launchPermissionMode, 'acceptEdits');
   assert.equal(next.launchProfile, 'full');
   assert.equal(next.launchCodexDisplayMode, 'inline');
 
