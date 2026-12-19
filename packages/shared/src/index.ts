@@ -3,6 +3,7 @@
 
 export type AgentKind = 'claude-code' | 'codex' | 'gemini' | 'antigravity' | 'shell' | (string & {});
 export interface AgentModelChoice { value: string; label: string; efforts: string[] }
+export interface AgentStatusDTO { kind: LaunchAgent; installed: boolean; version?: string }
 
 export const GEMINI_MODEL_CHOICES: ReadonlyArray<AgentModelChoice> = [
   { value: 'gemini-2.5-pro', label: 'Gemini 2.5 Pro', efforts: [] },
@@ -182,7 +183,6 @@ export interface SummarizeRequest {
 
 /** Models selectable in settings; values are `claude --model` aliases */
 export const MODEL_CHOICES: ReadonlyArray<{ value: string; label: string }> = [
-  { value: 'fable', label: 'Fable' },
   { value: 'opus', label: 'Opus' },
   { value: 'sonnet', label: 'Sonnet' },
   { value: 'haiku', label: 'Haiku' },
@@ -210,9 +210,9 @@ export const LAUNCH_PERMISSION_MODES = ['auto', 'acceptEdits', 'manual', 'plan',
 export const LAUNCH_BASE_PROFILES = ['full', 'lean', 'core'] as const;
 export const CODEX_DISPLAY_MODES = ['fullscreen', 'inline'] as const;
 export const DEFAULT_LAUNCH_AGENT: LaunchAgent = 'claude-code';
-export const DEFAULT_LAUNCH_MODEL = 'opus';
-export const DEFAULT_LAUNCH_EFFORT = 'high';
-export const DEFAULT_LAUNCH_PERMISSION_MODE: PermissionMode = 'auto';
+export const DEFAULT_LAUNCH_MODEL = '';
+export const DEFAULT_LAUNCH_EFFORT = '';
+export const DEFAULT_LAUNCH_PERMISSION_MODE: PermissionMode | '' = '';
 export const DEFAULT_LAUNCH_PROFILE: Exclude<LaunchProfile, 'custom'> = 'lean';
 export const DEFAULT_CODEX_DISPLAY_MODE: CodexDisplayMode = 'fullscreen';
 

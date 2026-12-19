@@ -246,7 +246,7 @@ export function SettingsDialog() {
           </div>
           <p className="mt-1.5 text-[11.5px] leading-snug text-faint">
             Not shown for the session you are looking at. When no panel is open, or the browser has not been allowed to
-            notify, macOS notifications come from the daemon instead.
+            notify, desktop notifications come from the daemon instead.
           </p>
         </fieldset>
 

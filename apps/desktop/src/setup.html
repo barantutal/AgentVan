@@ -172,20 +172,27 @@
 
       function render(report) {
         $('os').textContent = 'Guide for ' + report.os;
-        $('title').textContent = report.missing
-          ? `AgentVan needs ${report.missing === 1 ? 'one more tool' : 'a few tools'}`
-          : 'All set';
+        const missingRequired = report.deps.filter((d) => d.required && !d.found);
+        const noAgents = report.installedAgents === 0;
+        $('title').textContent = missingRequired.length
+          ? `AgentVan needs ${missingRequired.map((d) => d.name).join(', ')} to start`
+          : noAgents
+            ? 'Install a coding agent CLI'
+            : 'All set';
+        document.querySelector('.lead').firstChild.textContent = noAgents && !missingRequired.length
+          ? 'Install at least one coding agent below (you do not need all of them), then come back. '
+          : 'Install the missing requirements below, then come back. ';
 
         $('all').replaceChildren(
           report.installAll ? el('div', { className: 'card all' }, [el('span', { textContent: report.installAll.text }), commandBox(report.installAll.command)]) : '',
         );
 
         $('deps').replaceChildren(
-          // Missing tools first, in their original order.
-          ...[...report.deps].sort((a, b) => Number(!!a.found) - Number(!!b.found)).map((d) => {
+          // Required missing first, then other missing, then installed.
+          ...[...report.deps].sort((a, b) => Number(!!a.found) - Number(!!b.found) || Number(!!b.required) - Number(!!a.required)).map((d) => {
             const tag = d.found
               ? el('span', { className: 'tag ok', textContent: 'Installed' })
-              : el('span', { className: d.required ? 'tag missing' : 'tag optional', textContent: d.required ? 'Missing · required' : 'Missing' });
+              : el('span', { className: d.required ? 'tag missing' : 'tag optional', textContent: d.required ? 'Missing · required' : d.agent ? 'Optional agent' : 'Optional' });
             return el('section', { className: 'card' }, [
               el('div', { className: 'row' }, [el('span', { className: 'name', textContent: d.name }), tag]),
               el('p', { className: 'purpose', textContent: d.purpose }),
@@ -195,14 +202,14 @@
           }),
         );
 
-        const required = report.deps.filter((d) => d.required && !d.found).map((d) => d.name);
+        const required = missingRequired.map((d) => d.name);
         $('status').textContent = required.length
           ? `${required.join(', ')} ${required.length === 1 ? 'is' : 'are'} required to start.`
-          : report.missing
-            ? 'AgentVan can start, with the features above turned off.'
-            : '';
-        $('continue').hidden = !report.canContinue || !report.missing;
-        $('continue').textContent = report.missing === 1 ? 'Continue without it' : 'Continue without them';
+          : noAgents
+            ? 'No coding agent CLI found yet. You can still continue to browse history or open shell terminals.'
+            : 'Ready to launch AgentVan.';
+        $('continue').hidden = !report.canContinue || !report.needsSetup;
+        $('continue').textContent = noAgents ? 'Continue anyway' : 'Continue without them';
       }
 
       let starting = false;
@@ -221,8 +228,8 @@
         try {
           const report = await desktop.setup.recheck();
           render(report);
-          // Everything is installed: the app moves on to the panel by itself.
-          if (!report.missing) await proceed();
+          // Required tools and at least one agent are installed: move on to the panel automatically.
+          if (!report.needsSetup) await proceed();
         } finally {
           button.textContent = 'Check again';
           button.disabled = starting;

@@ -5,6 +5,16 @@ import { WebLinksAddon } from '@xterm/addon-web-links';
 import { type ITheme, Terminal } from '@xterm/xterm';
 import { type RefObject, useEffect, useRef, useState } from 'react';
 import { wsUrl } from '../api.ts';
+import { IS_MAC } from '../format.ts';
+
+const SELECTION_TIP_KEY = 'agentvan.dismissedSelectionTip';
+function isSelectionTipDismissed(): boolean {
+  try {
+    return localStorage.getItem(SELECTION_TIP_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
 
 // macOS Terminal's "Clear Dark" profile (minus transparency) and Terminal's standard ANSI colors.
 // Stays dark even with the light page theme: Claude Code's default colors assume a dark background.
@@ -96,6 +106,16 @@ export function TerminalView({ terminalId, focused, onFocus, inputRef }: Props) 
   const onFocusRef = useRef(onFocus);
   onFocusRef.current = onFocus;
   const [state, setState] = useState<'connecting' | 'open' | 'closed'>('connecting');
+  const [showSelectionTip, setShowSelectionTip] = useState(() => !isSelectionTipDismissed());
+
+  const dismissSelectionTip = () => {
+    setShowSelectionTip(false);
+    try {
+      localStorage.setItem(SELECTION_TIP_KEY, '1');
+    } catch {
+      // ignore
+    }
+  };
 
   useEffect(() => {
     const host = hostRef.current;
@@ -294,6 +314,21 @@ export function TerminalView({ terminalId, focused, onFocus, inputRef }: Props) 
           <span className="rounded-md border border-border bg-raised px-2.5 py-1 text-xs text-muted">
             {state === 'connecting' ? 'Connecting…' : 'Terminal closed'}
           </span>
+        </div>
+      )}
+      {state === 'open' && showSelectionTip && (
+        <div className="pointer-events-none absolute right-2.5 bottom-2 flex justify-end">
+          <div className="pointer-events-auto flex items-center gap-2 rounded-md border border-border/80 bg-panel/90 px-2.5 py-1 text-[11px] text-muted shadow-sm backdrop-blur-xs">
+            <span>Tip: Hold <kbd className="rounded border border-border px-1 font-mono text-[10px] text-text">{IS_MAC ? 'Option' : 'Alt'}</kbd> + drag to select text</span>
+            <button
+              type="button"
+              onClick={dismissSelectionTip}
+              aria-label="Dismiss tip"
+              className="text-faint hover:text-text"
+            >
+              ×
+            </button>
+          </div>
         </div>
       )}
     </div>

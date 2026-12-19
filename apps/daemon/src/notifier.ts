@@ -90,18 +90,25 @@ export function buildNotification(row: SessionRow, decision: Decision): AgentVan
 
 export type NativeNotify = (n: AgentVanNotification) => void;
 
-/** macOS notification through osascript; arguments are passed as argv, never spliced into the script. */
+/** Native desktop notification (macOS osascript, Linux notify-send); arguments are passed as argv. */
 export const osascriptNotify: NativeNotify = (n) => {
-  if (process.platform !== 'darwin') return;
-  const [subtitle = '', ...rest] = n.body.split('\n');
-  const script = [
-    'on run argv',
-    'display notification (item 3 of argv) with title (item 1 of argv) subtitle (item 2 of argv) sound name "Glass"',
-    'end run',
-  ];
-  execFile('osascript', [...script.flatMap((line) => ['-e', line]), n.title, subtitle, rest.join(' ')], { timeout: 5000 }, () => {
-    // A notification that couldn't be shown is not worth failing over.
-  });
+  if (process.platform === 'darwin') {
+    const [subtitle = '', ...rest] = n.body.split('\n');
+    const script = [
+      'on run argv',
+      'display notification (item 3 of argv) with title (item 1 of argv) subtitle (item 2 of argv) sound name "Glass"',
+      'end run',
+    ];
+    execFile('osascript', [...script.flatMap((line) => ['-e', line]), n.title, subtitle, rest.join(' ')], { timeout: 5000 }, () => {
+      // A notification that couldn't be shown is not worth failing over.
+    });
+    return;
+  }
+  if (process.platform === 'linux') {
+    execFile('notify-send', ['--app-name=AgentVan', n.title, n.body], { timeout: 5000 }, () => {
+      // notify-send may not be installed on headless Linux.
+    });
+  }
 };
 
 export class Notifier {

@@ -220,7 +220,7 @@ To reach your panel from another personal device, **do not expose port 4777**—
 
 To attach to a panel terminal directly from an external shell: `tmux -L agentvan attach -t <terminal-id>`.
 
-> **Legacy migration note:** Earlier local builds used `~/.agentvan` (`agentvan.db`) or `~/.agency` (`agency.db`). On first start, if `~/.agentvan` does not exist yet, the daemon and desktop app automatically migrate your existing data directory to `~/.agentvan`.
+> **Legacy migration note:** Earlier local builds used `~/.kervan` (`kervan.db`) or `~/.agency` (`agency.db`). On first start, if `~/.agentvan` does not exist yet, the daemon and desktop app automatically migrate your existing data directory to `~/.agentvan`.
 
 ---
 

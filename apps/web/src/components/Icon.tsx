@@ -33,7 +33,8 @@ export type IconName =
   | 'panel-right'
   | 'panel-right-close'
   | 'expand'
-  | 'pin';
+  | 'pin'
+  | 'help';
 
 const ICON_PATHS: Record<IconName, ReactNode> = {
   sessions: (
@@ -223,6 +224,13 @@ const ICON_PATHS: Record<IconName, ReactNode> = {
       <polyline points="9 20 4 20 4 15" />
       <line x1="20" y1="4" x2="14" y2="10" />
       <line x1="4" y1="20" x2="10" y2="14" />
+    </>
+  ),
+  help: (
+    <>
+      <circle cx="12" cy="12" r="9" />
+      <path d="M9.2 9.3a2.8 2.8 0 0 1 5.3 1c0 1.8-2.5 2.2-2.5 3.7" />
+      <circle cx="12" cy="17.2" r="0.6" fill="currentColor" />
     </>
   ),
 };

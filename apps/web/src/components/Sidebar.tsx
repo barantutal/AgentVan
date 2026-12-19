@@ -1,7 +1,7 @@
 import { fold, isShellTerminal, needsAttention, type SearchResponse, searchTerms, type SessionDTO, type TerminalDTO } from '@agentvan/shared';
 import { type RefObject, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { api } from '../api.ts';
-import { formatCost, projectLabels, relativeTime, sessionTitle, statusLabel, statusTone } from '../format.ts';
+import { IS_MAC, formatCost, projectLabels, relativeTime, sessionTitle, statusLabel, statusTone } from '../format.ts';
 import { enableNotifications, notificationState } from '../notifications.ts';
 import { currentSession, orderedAgentTerminals, type Pane, type RailView, useStore } from '../store.ts';
 import { setThemePref, type ThemePref, useThemePref } from '../theme.ts';
@@ -90,7 +90,7 @@ function ProjectMenu({ label, onSettings, onRemove }: {
             }}
           >
             <Icon name="sliders" size={15} className="text-muted" />
-            Project settings
+            Claude Code settings
           </button>
         )}
         <button
@@ -512,7 +512,11 @@ function SessionsPanel() {
                   </button>
                   <ProjectMenu
                     label={label}
-                    onSettings={folder.cwd ? () => openConfig(folder.cwd) : undefined}
+                    onSettings={
+                      folder.cwd && folder.sessions.some((s) => s.agentKind === 'claude-code')
+                        ? () => openConfig(folder.cwd)
+                        : undefined
+                    }
                     onRemove={() => setRemoveTarget({ cwd: folder.cwd, label })}
                   />
                 </div>
@@ -628,7 +632,7 @@ export function SearchBox({
       />
       {shortcut && !value && (
         <kbd className="pointer-events-none absolute right-6 top-[9px] rounded-[5px] border border-border bg-raised px-[5px] py-px font-sans text-[10.5px] text-muted">
-          ⌘K
+          {IS_MAC ? '⌘K' : 'Ctrl K'}
         </kbd>
       )}
     </div>
@@ -742,7 +746,7 @@ function NotificationButton() {
       aria-label={denied ? 'Notifications blocked in the browser' : 'Notifications on'}
       title={
         denied
-          ? 'Notifications are blocked in the browser. You can allow them in site settings; until then macOS notifications come from the daemon.'
+          ? 'Notifications are blocked in the browser. You can allow them in site settings; until then desktop notifications come from the daemon.'
           : 'Notifications on: you are notified when a session asks you something or finishes. Choose which in Settings.'
       }
       className="flex size-10 items-center justify-center text-muted"
@@ -831,6 +835,7 @@ function Rail({ view }: { view: RailView }) {
   const pending = usePendingCount();
   const theme = useThemePref();
   const setSettingsOpen = useStore((s) => s.setSettingsOpen);
+  const setShortcutsOpen = useStore((s) => s.setShortcutsOpen);
 
   const navItems: Array<{
     value: RailView;
@@ -930,7 +935,7 @@ function Rail({ view }: { view: RailView }) {
           type="button"
           onClick={toggleSidebar}
           aria-label="Show sidebar"
-          title="Show sidebar (⌘B)"
+          title={`Show sidebar (${IS_MAC ? '⌘B' : 'Ctrl ⇧ B'})`}
           className={railButton}
         >
           <Icon name="sidebar" size={17} />
@@ -940,6 +945,15 @@ function Rail({ view }: { view: RailView }) {
       <div className="flex-1" />
 
       {!sidebarOpen && <RailSleepButton />}
+      <button
+        type="button"
+        onClick={() => setShortcutsOpen(true)}
+        aria-label="Keyboard shortcuts"
+        title={`Keyboard shortcuts (${IS_MAC ? '⌘/' : 'Ctrl /'})`}
+        className={railButton}
+      >
+        <Icon name="help" />
+      </button>
       <button
         type="button"
         onClick={() => setSettingsOpen(true)}
@@ -1052,7 +1066,7 @@ export function Sidebar() {
               type="button"
               onClick={toggleSidebar}
               aria-label="Hide sidebar"
-              title="Hide sidebar (⌘B)"
+              title={`Hide sidebar (${IS_MAC ? '⌘B' : 'Ctrl ⇧ B'})`}
               className="flex size-8 items-center justify-center rounded-[9px] text-muted hover:bg-raised hover:text-text"
             >
               <Icon name="sidebar" size={16} />

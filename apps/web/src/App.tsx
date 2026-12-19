@@ -4,6 +4,7 @@ import { Icon } from './components/Icon.tsx';
 import { Launcher } from './components/Launcher.tsx';
 import { OrchestrationPanel } from './components/OrchestrationPanel.tsx';
 import { SettingsDialog } from './components/SettingsDialog.tsx';
+import { ShortcutsDialog } from './components/ShortcutsDialog.tsx';
 import { SessionSwitcher } from './components/SessionSwitcher.tsx';
 import { MemoryView } from './components/MemoryView.tsx';
 import { Sidebar } from './components/Sidebar.tsx';
@@ -15,7 +16,7 @@ import { TerminalPane } from './components/TerminalPane.tsx';
 import { ContextInspector } from './components/ContextInspector.tsx';
 import { ProjectConfigView } from './components/ProjectConfigView.tsx';
 import { TranscriptView } from './components/TranscriptView.tsx';
-import { projectLabels, sessionTitle, statusTone } from './format.ts';
+import { IS_MAC, projectLabels, sessionTitle, statusTone } from './format.ts';
 import {
   connect,
   currentSession,
@@ -617,7 +618,7 @@ function Workspace() {
               type="button"
               onClick={() => (isTerminalsTab ? openNewShell() : openLauncher())}
               aria-label={isTerminalsTab ? 'New terminal' : 'New session'}
-              title={isTerminalsTab ? 'New terminal (⌘T)' : 'New session (⌘T)'}
+              title={isTerminalsTab ? `New terminal (${IS_MAC ? '⌘T' : 'Ctrl T'})` : `New session (${IS_MAC ? '⌘T' : 'Ctrl T'})`}
               className="flex size-8 shrink-0 items-center justify-center rounded-[8px] text-muted transition-colors hover:bg-raised hover:text-text"
             >
               <Icon name="plus" size={15} />
@@ -802,6 +803,8 @@ export function App() {
   const auth = useStore((s) => s.auth);
   const launcher = useStore((s) => s.launcher);
   const settingsOpen = useStore((s) => s.settingsOpen);
+  const shortcutsOpen = useStore((s) => s.shortcutsOpen);
+  const setShortcutsOpen = useStore((s) => s.setShortcutsOpen);
   const waiting = useStore((s) => {
     const termWaiting = Object.values(s.terminals).filter((t) => {
       const session = currentSession(t, s.sessions);
@@ -813,20 +816,30 @@ export function App() {
 
   useEffect(() => connect(), []);
 
-  // ⌘T opens a new shell terminal in the Terminals tab, or the new session dialog elsewhere;
-  // ⌘W asks to close the active terminal, a second ⌘W closes it;
-  // ⌘B toggles the sidebar (Cmd only so Ctrl+B remains free for tmux).
+  // ⌘T / Ctrl+T opens a new shell terminal in the Terminals tab, or the new session dialog elsewhere;
+  // ⌘W / Ctrl+W asks to close the active terminal, a second press closes it;
+  // ⌘B (macOS) or Ctrl+Shift+B (non-Mac) toggles the sidebar (leaving Ctrl+B free for tmux);
+  // ⌘/ or Ctrl+/ toggles the keyboard shortcuts dialog.
   // Listened for in the capture phase so a focused terminal doesn't swallow the keys.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (!(e.metaKey || e.ctrlKey) || e.altKey || e.shiftKey) return;
+      if (!(e.metaKey || e.ctrlKey) || e.altKey) return;
       if (document.querySelector('dialog[data-session-switcher][open]')) return;
       const key = e.key.toLowerCase();
-      if (key === 'b' && e.metaKey && !e.ctrlKey) {
+      if (key === 'b' && ((e.metaKey && !e.ctrlKey && !e.shiftKey) || (!IS_MAC && e.ctrlKey && e.shiftKey && !e.metaKey))) {
         e.preventDefault();
         e.stopPropagation();
         if (e.repeat) return;
         useStore.getState().toggleSidebar();
+        return;
+      }
+      if (e.shiftKey) return;
+      if (key === '/') {
+        e.preventDefault();
+        e.stopPropagation();
+        if (e.repeat) return;
+        const state = useStore.getState();
+        state.setShortcutsOpen(!state.shortcutsOpen);
         return;
       }
       if (key !== 't' && key !== 'w') return;
@@ -835,7 +848,7 @@ export function App() {
       // Holding the key down must not confirm the close by itself.
       if (e.repeat) return;
       const state = useStore.getState();
-      if (state.launcher || state.settingsOpen || document.querySelector('dialog[open]')) return;
+      if (state.launcher || state.settingsOpen || state.shortcutsOpen || document.querySelector('dialog[open]')) return;
       if (key === 't') {
         if (state.tabFilter === 'terminals' && !state.selectedTabGroupId) {
           state.openShellLauncher();
@@ -865,6 +878,7 @@ export function App() {
       <Workspace />
       {launcher && <Launcher key={launcher.kind ?? launcher.resumeSessionId ?? `new:${launcher.note ?? ''}`} preset={launcher} />}
       {settingsOpen && <SettingsDialog />}
+      {shortcutsOpen && <ShortcutsDialog onClose={() => setShortcutsOpen(false)} />}
     </div>
   );
 }

@@ -162,19 +162,29 @@ export function TerminalPane({ terminal, focused, tile, shellTitle, sidePanel = 
               <span className="hidden @min-[560px]/pane:inline" title="Reasoning effort of the last model call">{effortText(session.effort)}</span>
             )}
             {session?.contextTokens != null && (
-              <button
-                type="button"
-                onClick={() => activate({ kind: 'session', id: session.id, view: 'context' })}
-                title={
-                  session.contextEstimated
-                    ? 'Estimated context size after compaction; the next model call measures it. Click to see the breakdown.'
-                    : 'Context size at the last model call. Click to see the breakdown.'
-                }
-                className="flex items-center gap-1.5 rounded-lg border border-border bg-raised px-2 py-1 text-text hover:border-hover hover:bg-hover"
-              >
-                <span className="font-mono">{formatContext(session)}</span>
-                <span className="text-faint">tokens</span>
-              </button>
+              terminal.agentKind === 'claude-code' ? (
+                <button
+                  type="button"
+                  onClick={() => activate({ kind: 'session', id: session.id, view: 'context' })}
+                  title={
+                    session.contextEstimated
+                      ? 'Estimated context size after compaction; the next model call measures it. Click to see the breakdown.'
+                      : 'Context size at the last model call. Click to see the breakdown.'
+                  }
+                  className="flex items-center gap-1.5 rounded-lg border border-border bg-raised px-2 py-1 text-text hover:border-hover hover:bg-hover"
+                >
+                  <span className="font-mono">{formatContext(session)}</span>
+                  <span className="text-faint">tokens</span>
+                </button>
+              ) : (
+                <span
+                  title="Context size at the last model call"
+                  className="flex items-center gap-1.5 rounded-lg border border-border bg-raised px-2 py-1 text-muted"
+                >
+                  <span className="font-mono">{formatContext(session)}</span>
+                  <span className="text-faint">tokens</span>
+                </span>
+              )
             )}
             {!tile && session?.costUsd != null && <span className="hidden tabular-nums @min-[560px]/pane:inline">{formatCost(session.costUsd)}</span>}
             <button

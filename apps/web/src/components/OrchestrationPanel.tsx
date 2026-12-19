@@ -766,10 +766,20 @@ export function OrchestrationPanel(props: {
 
           <div className="space-y-1.5 text-xs">
             <span className="font-medium text-muted">Git repository</span>
-            <button type="button" className={field + ' flex items-center justify-between text-left'} onClick={() => void pickDirectory()}>
-              <span className="truncate font-mono text-xs">{cwd || 'Choose repository folder…'}</span>
-              <span className="shrink-0 text-xs text-muted">{picking ? 'Choosing…' : 'Browse…'}</span>
-            </button>
+            <div className="flex items-center gap-2">
+              <input
+                type="text"
+                aria-label="Git repository path"
+                className={field + ' min-w-0 flex-1 font-mono text-xs'}
+                placeholder="Paste or type a Git repository path…"
+                value={cwd}
+                onChange={(e) => setCwd(e.target.value)}
+                spellCheck={false}
+              />
+              <button type="button" className={button + ' shrink-0'} onClick={() => void pickDirectory()} disabled={picking}>
+                {picking ? 'Choosing…' : 'Browse…'}
+              </button>
+            </div>
             {projects.length > 0 && (
               <div className="flex flex-wrap gap-1.5 pt-1">
                 {projects.slice(0, 8).map((p) => (

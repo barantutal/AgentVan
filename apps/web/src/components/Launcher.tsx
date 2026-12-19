@@ -1,6 +1,7 @@
 import {
   contextWeight,
   type AgentModelChoice,
+  type AgentStatusDTO,
   type CodexDisplayMode,
   DEFAULT_CODEX_DISPLAY_MODE,
   DEFAULT_LAUNCH_AGENT,
@@ -23,7 +24,7 @@ import {
 } from '@agentvan/shared';
 import { type FormEvent, type KeyboardEvent, type ReactNode, useEffect, useRef, useState } from 'react';
 import { api } from '../api.ts';
-import { projectLabels, relativeTime } from '../format.ts';
+import { IS_MAC, projectLabels, relativeTime } from '../format.ts';
 import { type LauncherPreset, useStore } from '../store.ts';
 import { ContextNotice } from './ContextNotice.tsx';
 import { Dropdown, MenuHeading, MenuOption, MenuSeparator } from './Dropdown.tsx';
@@ -111,7 +112,6 @@ const BUILTIN_DEFAULTS: LaunchDefaults = {
   launchProfile: DEFAULT_LAUNCH_PROFILE,
   launchCodexDisplayMode: DEFAULT_CODEX_DISPLAY_MODE,
 };
-const IS_MAC = typeof navigator !== 'undefined' && /Mac/.test(navigator.userAgent);
 
 const chip =
   'flex h-7 max-w-[200px] items-center gap-1 rounded-md px-2 text-xs text-muted hover:bg-raised hover:text-text focus-visible:bg-raised focus-visible:outline-none aria-expanded:bg-raised aria-expanded:text-text';
@@ -147,6 +147,7 @@ export function Launcher({ preset }: { preset: LauncherPreset }) {
   const initialAgent: Agent =
     AGENTS.find((a) => a.value === resumed?.agentKind)?.value ?? (shell ? 'claude-code' : initialDefaults.launchAgent);
   const [projects, setProjects] = useState<ProjectDTO[]>([]);
+  const [agentStatuses, setAgentStatuses] = useState<AgentStatusDTO[] | null>(null);
   const [agent, setAgent] = useState<Agent>(initialAgent);
   const claude = !shell && agent === 'claude-code';
   const codex = agent === 'codex';
@@ -204,6 +205,22 @@ export function Launcher({ preset }: { preset: LauncherPreset }) {
       .then(setProjects)
       .catch(() => {});
     if (shell) return;
+    void api
+      .agents()
+      .then((list) => {
+        setAgentStatuses(list);
+        if (touched.current || resuming) return;
+        const currentInstalled = list.find((item) => item.kind === agent)?.installed ?? true;
+        if (!currentInstalled) {
+          const fallback = list.find((item) => item.installed)?.kind;
+          if (fallback) {
+            setAgent(fallback);
+            setModel(fallback === 'claude-code' ? defaultsFor(settings).launchModel : '');
+            setEffort(fallback === 'claude-code' ? defaultsFor(settings).launchEffort : '');
+          }
+        }
+      })
+      .catch(() => {});
     void api
       .settings()
       .then((next) => {
@@ -294,8 +311,10 @@ export function Launcher({ preset }: { preset: LauncherPreset }) {
 
   const labels = projectLabels([...projects.map((p) => p.path), ...(cwd ? [cwd] : [])]);
   const recent = resuming ? [] : projects.slice(0, 8);
+  const selectedAgentStatus = agentStatuses?.find((item) => item.kind === agent);
+  const selectedAgentMissing = !shell && selectedAgentStatus?.installed === false;
 
-  // The directory isn't typed; it's chosen with the native folder picker opened by Electron on desktop, or by the daemon in the browser.
+  // Directories can be typed/pasted directly, picked from recent projects, or chosen via the native folder picker.
   const pickDirectory = async () => {
     if (picking) return;
     setPicking(true);
@@ -358,29 +377,6 @@ export function Launcher({ preset }: { preset: LauncherPreset }) {
     }
   };
 
-  const projectTrigger = (
-    <>
-      <Icon name="folder" size={16} className={cwd ? 'text-muted' : 'text-faint'} />
-      {cwd ? (
-        <>
-          <span className="shrink-0 text-[13px] font-medium text-text">{labels.get(cwd) ?? cwd}</span>
-          <span className="min-w-0 flex-1 truncate font-mono text-[11.5px] text-faint" dir="rtl">
-            <bdi>{cwd}</bdi>
-          </span>
-        </>
-      ) : (
-        <span className="flex-1 text-[13px] text-faint">{picking ? 'Choosing…' : 'Choose a project…'}</span>
-      )}
-      {recent.length > 0 ? (
-        <Icon name="chevron" size={14} className="rotate-90 text-faint" />
-      ) : (
-        <span className="shrink-0 text-xs text-muted">{picking ? 'Choosing…' : cwd ? 'Change' : ''}</span>
-      )}
-    </>
-  );
-  const projectClass =
-    'flex w-full items-center gap-2.5 rounded-lg border border-border bg-bg px-3 py-2.5 text-left hover:bg-raised focus-visible:border-accent focus-visible:outline-none disabled:opacity-60';
-
   const title = shell ? 'New terminal' : resuming ? 'Resume session' : 'New session';
   const openingTerminal = shell && busy;
   const geminiKeyMissing = gemini && settings !== null && !settings.geminiApiKeyMasked;
@@ -417,56 +413,63 @@ export function Launcher({ preset }: { preset: LauncherPreset }) {
         {resumed && claude && <ContextNotice session={resumed} variant="resume" />}
 
         {/* ① Project */}
-        {recent.length > 0 ? (
-          <Dropdown
-            label="Project"
-            trigger={projectTrigger}
-            triggerClassName={projectClass}
-            matchWidth
-            autoFocus={shell || !initialCwd}
-          >
-            {(hide) => (
-              <>
-                <MenuHeading>Recent</MenuHeading>
-                {recent.map((p) => (
-                  <MenuOption
-                    key={p.path}
-                    selected={cwd === p.path}
-                    label={labels.get(p.path) ?? p.name}
-                    hint={<span className="font-mono">{p.path}</span>}
-                    meta={`${p.sessionCount} ${p.sessionCount === 1 ? 'session' : 'sessions'} · ${relativeTime(p.lastActivityAt)}`}
-                    onSelect={() => {
-                      setError(null);
-                      setCwd(p.path);
-                      hide();
-                    }}
-                  />
-                ))}
-                <MenuSeparator />
-                <MenuOption
-                  icon={<Icon name="folder" size={14} className="text-muted" />}
-                  label="Browse for folder…"
-                  onSelect={() => {
-                    hide();
-                    void pickDirectory();
-                  }}
-                />
-              </>
-            )}
-          </Dropdown>
-        ) : (
+        <div className="flex items-center gap-2 rounded-lg border border-border bg-bg px-3 py-1.5 focus-within:border-accent/60">
+          <Icon name="folder" size={16} className={cwd ? 'text-muted' : 'text-faint'} />
+          <input
+            type="text"
+            aria-label="Project directory"
+            value={cwd}
+            onChange={(e) => {
+              setError(null);
+              setCwd(e.target.value);
+            }}
+            data-autofocus={shell || !initialCwd || undefined}
+            placeholder="Paste or type a project path (e.g. ~/projects/app)…"
+            spellCheck={false}
+            className="min-w-0 flex-1 bg-transparent py-1 font-mono text-[12.5px] text-text placeholder:font-sans placeholder:text-faint focus:outline-none"
+          />
+          {recent.length > 0 && (
+            <Dropdown
+              label="Recent projects"
+              trigger={
+                <span className="flex items-center gap-1 text-xs text-muted">
+                  Recent
+                  <Icon name="chevron" size={12} className="rotate-90 text-faint" />
+                </span>
+              }
+              triggerClassName="flex h-7 shrink-0 items-center rounded-md px-2 hover:bg-raised focus-visible:bg-raised focus-visible:outline-none"
+              menuClassName="w-80"
+            >
+              {(hide) => (
+                <>
+                  <MenuHeading>Recent projects</MenuHeading>
+                  {recent.map((p) => (
+                    <MenuOption
+                      key={p.path}
+                      selected={cwd === p.path}
+                      label={labels.get(p.path) ?? p.name}
+                      hint={<span className="font-mono">{p.path}</span>}
+                      meta={`${p.sessionCount} ${p.sessionCount === 1 ? 'session' : 'sessions'} · ${relativeTime(p.lastActivityAt)}`}
+                      onSelect={() => {
+                        setError(null);
+                        setCwd(p.path);
+                        hide();
+                      }}
+                    />
+                  ))}
+                </>
+              )}
+            </Dropdown>
+          )}
           <button
             type="button"
             onClick={() => void pickDirectory()}
             disabled={picking}
-            data-autofocus={shell || !initialCwd || undefined}
-            title={cwd || undefined}
-            aria-label="Project"
-            className={projectClass}
+            className="h-7 shrink-0 rounded-md border border-border bg-panel px-2.5 text-xs font-medium text-muted hover:bg-raised hover:text-text disabled:opacity-60"
           >
-            {projectTrigger}
+            {picking ? 'Choosing…' : 'Browse…'}
           </button>
-        )}
+        </div>
 
         {/* ② Prompt and ③ configuration toolbar */}
         {!shell && (
@@ -503,18 +506,22 @@ export function Launcher({ preset }: { preset: LauncherPreset }) {
                   menuClassName="w-72"
                 >
                   {(hide) =>
-                    AGENTS.map((a) => (
-                      <MenuOption
-                        key={a.value}
-                        selected={agent === a.value}
-                        label={a.label}
-                        hint={agentHint(a.value, settings)}
-                        onSelect={() => {
-                          if (a.value !== agent) pickAgent(a.value);
-                          hide();
-                        }}
-                      />
-                    ))
+                    AGENTS.map((a) => {
+                      const status = agentStatuses?.find((item) => item.kind === a.value);
+                      const installed = status?.installed !== false;
+                      return (
+                        <MenuOption
+                          key={a.value}
+                          selected={agent === a.value}
+                          label={installed ? a.label : `${a.label} (not installed)`}
+                          hint={installed ? agentHint(a.value, settings) : 'CLI not detected on PATH.'}
+                          onSelect={() => {
+                            if (a.value !== agent) pickAgent(a.value);
+                            hide();
+                          }}
+                        />
+                      );
+                    })
                   }
                 </Dropdown>
               )}
@@ -663,7 +670,7 @@ export function Launcher({ preset }: { preset: LauncherPreset }) {
                         }}
                       />
                       <p className="px-2 pt-1.5 pb-1 text-[11px] leading-snug text-faint">
-                        Measured on this machine. AgentVan memory works with every profile.
+                        Typical baseline estimates; actual tokens vary by installed MCP servers and connectors. AgentVan memory works with every profile.
                       </p>
                     </>
                   )}
@@ -751,6 +758,12 @@ export function Launcher({ preset }: { preset: LauncherPreset }) {
             </div>
             <LoadPicker selection={current} options={options} loading={optionsLoading} onChange={setSelection} />
           </div>
+        )}
+
+        {selectedAgentMissing && (
+          <p role="alert" className="-mt-2 rounded-md border border-attention/40 bg-attention-soft px-3 py-2 text-xs text-attention">
+            <strong>{agentLabel}</strong> was not detected on your PATH. Install its CLI or switch to an installed agent above.
+          </p>
         )}
 
         {geminiKeyMissing && (

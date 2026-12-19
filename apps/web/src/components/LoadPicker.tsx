@@ -107,7 +107,7 @@ export function LoadPicker({
       {connectors.length > 0 && (
         <Group
           title="claude.ai connectors"
-          lead="Their tools are deferred via ToolSearch; each takes little space at startup. All together, about 6,500 tokens on this machine."
+          lead="Their tools are deferred via ToolSearch; each takes little space at startup (typically ~6,500 tokens combined depending on enabled connectors)."
         >
           {connectors.map(serverCheck)}
         </Group>

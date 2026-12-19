@@ -91,6 +91,7 @@ interface State {
   stash: Pane | null;
   launcher: LauncherPreset | null;
   settingsOpen: boolean;
+  shortcutsOpen: boolean;
   /** Terminal whose close button is asking for confirmation; a second close request closes it */
   confirmClose: string | null;
   /** Terminals being closed (kill request in flight) */
@@ -151,6 +152,7 @@ interface State {
   openShellTerminal(cwd: string): Promise<TerminalDTO>;
   openShellLauncher(): void;
   setSettingsOpen(open: boolean): void;
+  setShortcutsOpen(open: boolean): void;
   /** First call asks for confirmation (expires after a few seconds); a second call closes the terminal. */
   requestClose(id: string): void;
   acknowledge(session: SessionDTO): void;
@@ -309,6 +311,7 @@ export const useStore = create<State>((set, get) => ({
   stash: null,
   launcher: null,
   settingsOpen: false,
+  shortcutsOpen: false,
   confirmClose: null,
   closing: {},
   acknowledged: {},
@@ -482,6 +485,9 @@ export const useStore = create<State>((set, get) => ({
   },
   setSettingsOpen(settingsOpen) {
     set({ settingsOpen });
+  },
+  setShortcutsOpen(shortcutsOpen) {
+    set({ shortcutsOpen });
   },
   requestClose(id) {
     const { confirmClose, closing } = get();

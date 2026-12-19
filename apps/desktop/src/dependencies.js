@@ -9,10 +9,11 @@ import path from 'node:path';
  * @typedef {{ text: string, command?: string, link?: string }} Step
  * @typedef {{
  *   id: string, name: string, purpose: string, required: boolean,
- *   found: string | null, version?: string, steps: Step[]
+ *   agent?: boolean, found: string | null, version?: string, steps: Step[]
  * }} Dependency
  * @typedef {{
  *   os: string, deps: Dependency[], missing: number,
+ *   missingRequired: number, installedAgents: number, needsSetup: boolean,
  *   canContinue: boolean, installAll?: Step
  * }} Report
  */
@@ -144,8 +145,9 @@ export async function checkDependencies(env) {
     {
       id: 'claude',
       name: 'Claude Code',
-      purpose: 'The agent AgentVan runs. Without it, past sessions are visible but new ones cannot be started.',
+      purpose: 'Coding agent CLI (also powers optional background summaries and memory extraction).',
       required: false,
+      agent: true,
       found: claude,
       steps: [
         // The installer is downloaded with curl.
@@ -157,16 +159,18 @@ export async function checkDependencies(env) {
     {
       id: 'codex',
       name: 'OpenAI Codex',
-      purpose: 'Optional coding agent for Codex sessions.',
+      purpose: 'Coding agent CLI for OpenAI Codex sessions.',
       required: false,
+      agent: true,
       found: codex,
       steps: [{ text: 'Install Codex CLI:', command: 'npm install -g @openai/codex' }, { text: 'Sign in:', command: 'codex login' }],
     },
     {
       id: 'gemini',
       name: 'Google Gemini CLI',
-      purpose: 'Optional coding agent for Gemini sessions (works with your Gemini API key).',
+      purpose: 'Coding agent CLI for Gemini sessions (works with Google login or a Gemini API key).',
       required: false,
+      agent: true,
       found: gemini,
       steps: [
         { text: 'Install Gemini CLI:', command: 'npm install -g @google/gemini-cli' },
@@ -176,8 +180,9 @@ export async function checkDependencies(env) {
     {
       id: 'agy',
       name: 'Google Antigravity CLI',
-      purpose: 'Optional coding agent for Antigravity sessions.',
+      purpose: 'Coding agent CLI for Antigravity sessions.',
       required: false,
+      agent: true,
       found: agy,
       steps: [
         ...(curl ? [] : [{ text: 'Install curl first (see below).' }]),
@@ -188,7 +193,7 @@ export async function checkDependencies(env) {
     {
       id: 'git',
       name: 'git',
-      purpose: 'Keeps the history of AgentVan memory. Without it, memory works but changes are not versioned.',
+      purpose: 'Keeps the history of AgentVan memory and powers Git worktree orchestration.',
       required: false,
       found: git,
       steps: mac
@@ -198,7 +203,7 @@ export async function checkDependencies(env) {
     {
       id: 'curl',
       name: 'curl',
-      purpose: 'Carries session status from Claude Code to AgentVan. Without it, the panel cannot tell when a session is working or waiting.',
+      purpose: 'Delivers live session status from agent hooks to AgentVan. Without it, status updates rely on transcripts only.',
       required: false,
       found: curl,
       steps: systemPackage('curl'),
@@ -222,11 +227,19 @@ export async function checkDependencies(env) {
       ? { text: 'Or install them all at once:', command: distro.install(missingPkgs.join(' ')) }
       : undefined;
 
+  const missingRequired = deps.filter((d) => d.required && !d.found).length;
+  const installedAgents = deps.filter((d) => d.agent && Boolean(d.found)).length;
+  // Show setup only when a required tool (tmux) is missing or no coding agent CLI is installed at all.
+  const needsSetup = missingRequired > 0 || installedAgents === 0;
+
   return {
     os: mac ? ['macOS', macVersion()].filter(Boolean).join(' ') : (distro?.name ?? 'Linux'),
     deps,
     missing: deps.filter((d) => !d.found).length,
-    canContinue: deps.every((d) => d.found || !d.required),
+    missingRequired,
+    installedAgents,
+    needsSetup,
+    canContinue: missingRequired === 0,
     installAll,
   };
 }
