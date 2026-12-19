@@ -1,0 +1,37 @@
+name: New Agent CLI Adapter
+description: Propose support for an additional interactive coding agent CLI
+title: "[Adapter]: "
+labels: ["adapter", "enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        AgentVan integrates coding CLIs through the common adapter contract (`docs/01-adapter-and-event-model.md`). Filling out the CLI details below helps scope the adapter cleanly.
+  - type: input
+    id: cli_name
+    attributes:
+      label: Agent CLI name & homepage
+      placeholder: e.g. Aider (https://aider.chat) / OpenCode / Goose
+    validations:
+      required: true
+  - type: input
+    id: binary
+    attributes:
+      label: CLI binary & install command
+      placeholder: e.g. `opencode` (`npm i -g ...` or `brew install ...`)
+    validations:
+      required: true
+  - type: textarea
+    id: transcripts
+    attributes:
+      label: Session transcripts & resume flags
+      description: Where does this CLI store local conversation history on disk (if any), and does it support resuming a session via a CLI flag?
+    validations:
+      required: false
+  - type: textarea
+    id: hooks_mcp
+    attributes:
+      label: Lifecycle hooks, headless mode, and MCP support
+      description: Does the CLI support lifecycle hooks (without mutating global user config), MCP server flags/configs, or non-interactive JSON streaming for Orchestrator turns?
+    validations:
+      required: false

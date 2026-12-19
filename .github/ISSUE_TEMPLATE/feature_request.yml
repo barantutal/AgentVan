@@ -1,0 +1,39 @@
+name: Feature Request
+description: Suggest an improvement to the panel, memory engine, context diagnostics, or orchestrator
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or use case
+      description: What workflow friction or missing capability are you running into?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed solution
+      description: How would you expect this to work in AgentVan?
+    validations:
+      required: true
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options:
+        - Terminal Panel & Navigation
+        - Cross-Session Search & Transcripts
+        - Memory Store & MCP Server
+        - Context Inspector & Load Profiles
+        - Multi-CLI Git Worktree Orchestrator
+        - Desktop App / Packaging / CLI
+        - Other
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered
+    validations:
+      required: false

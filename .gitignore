@@ -43,6 +43,7 @@ coverage/
 # Desktop app staging (apps/desktop/scripts/stage.mjs)
 apps/desktop/stage/
 apps/desktop/.cache/
+packages/cli/README.md
 
 # Local scratch and design prototypes
 work/
