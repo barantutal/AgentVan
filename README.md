@@ -21,9 +21,20 @@ Run every coding agent session from a single browser tab or standalone Electron 
 
 ## Quick Start
 
-### Prerequisites
+### Download Prebuilt Desktop App (Recommended)
 
-- **Node.js** `22+`
+Download the latest standalone installer from [**GitHub Releases**](https://github.com/barantutal/AgentVan/releases/latest) (no Node.js installation required):
+
+- **macOS (Apple Silicon / M1–M4):** `AgentVan-<version>-mac-arm64.dmg` (or `.zip`)
+- **macOS (Intel):** `AgentVan-<version>-mac-x64.dmg` (or `.zip`)
+- **Linux (Debian / Ubuntu x64):** `AgentVan-<version>-linux-amd64.deb` (`sudo apt install ./AgentVan-*.deb`)
+- **Linux (Generic x64):** `AgentVan-<version>-linux-x64.tar.gz`
+
+On first launch, the app checks for `tmux`, `git`, `curl`, and supported agent CLIs and shows OS-specific install commands if anything required is missing.
+
+### Prerequisites (Building / Running from Source)
+
+- **Node.js** `22+` (only needed when running from source; packaged desktop builds bundle Electron's Node runtime)
 - **tmux** (required; manages persistent agent terminals)
 - **git** and **curl** (recommended; used for versioned memory, worktree orchestration, and agent lifecycle hooks)
 - At least one coding agent CLI: **Claude Code** (`claude`), **OpenAI Codex** (`codex`), **Google Gemini CLI** (`gemini`), or **Google Antigravity CLI** (`agy`)
@@ -57,14 +68,14 @@ To open the panel in its own Electron window without managing a separate daemon 
 
 ```bash
 npm run desktop             # Build the panel and launch the desktop app
-npm run desktop:dist        # Package macOS zip: apps/desktop/release/AgentVan-<version>-mac-{arm64,x64}.zip
+npm run desktop:dist        # Package macOS .dmg and .zip: apps/desktop/release/AgentVan-<version>-mac-{arm64,x64}.{dmg,zip}
 npm run desktop:dist:linux  # Package Linux x64 (.deb and .tar.gz in apps/desktop/release; requires Docker on first build)
 ```
 
 - The desktop app starts the daemon automatically, authenticates itself, reads your login-shell `PATH` (so `tmux` and agent CLIs are found when launched from Finder/Dock), and logs daemon output to `~/.agentvan/desktop-daemon.log`.
 - If a daemon is already running on port `4777` (e.g., via `npm start`), the desktop app connects to it and leaves it running on quit (`Cmd+Q`). Closing the window hides it to the Dock so notifications continue arriving; waiting session counts appear on the Dock badge.
 - Packaged builds are standalone: they bundle the daemon (`esbuild`), web panel, and native modules, running on Electron's embedded Node runtime. On first launch, `apps/desktop/src/dependencies.js` checks for `tmux`, `git`, `curl`, and agent CLIs, showing OS-specific install commands if anything required is missing.
-- **macOS Gatekeeper note:** Packaged macOS builds are ad-hoc signed (`apps/desktop/scripts/adhoc-sign.cjs`), not Developer ID notarized. On another Mac, allow the app via **System Settings → Privacy & Security → Open Anyway** or run `xattr -dr com.apple.quarantine AgentVan.app`.
+- **macOS signing:** Official GitHub Releases are Developer ID signed and Apple notarized. Local builds without a Developer ID certificate automatically fall back to ad-hoc signing (`apps/desktop/scripts/adhoc-sign.cjs`); if you transfer an unsigned local build to another Mac, allow it via **System Settings → Privacy & Security → Open Anyway** or run `xattr -dr com.apple.quarantine AgentVan.app`.
 
 ### Scripts Reference
 
