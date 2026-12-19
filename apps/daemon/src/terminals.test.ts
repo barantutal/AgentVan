@@ -1,0 +1,237 @@
+import assert from 'node:assert/strict';
+import os from 'node:os';
+import { test } from 'node:test';
+import type { AgentAdapter, LaunchOptions } from './adapters/types.ts';
+import { openDb } from './db.ts';
+import { SessionService } from './sessions.ts';
+import { Store } from './store.ts';
+import { TerminalManager } from './terminals.ts';
+import type { Tmux } from './tmux.ts';
+
+const SID = '11111111-2222-3333-4444-555555555555';
+
+/** In-memory stand-in for the daemon's tmux server. `null` sessions: the server is not running. */
+class FakeTmux {
+  sessions: Set<string> | null = new Set();
+  paths = new Map<string, string>();
+  started: Array<{ id: string; cwd: string; shellCommand?: string; env: Record<string, string> }> = [];
+
+  async listSessions(): Promise<string[] | null> {
+    return this.sessions ? [...this.sessions] : null;
+  }
+
+  async listSessionPaths(): Promise<Map<string, string>> {
+    return new Map(this.paths);
+  }
+
+  async newSession(o: { id: string; cwd: string; shellCommand?: string; env: Record<string, string> }): Promise<void> {
+    this.sessions ??= new Set();
+    if (this.sessions.has(o.id)) throw new Error(`duplicate session: ${o.id}`);
+    this.sessions.add(o.id);
+    this.paths.set(o.id, o.cwd);
+    this.started.push({ id: o.id, cwd: o.cwd, shellCommand: o.shellCommand, env: { ...o.env } });
+  }
+
+  async killSession(id: string): Promise<void> {
+    this.sessions?.delete(id);
+    this.paths.delete(id);
+  }
+}
+
+function fixture() {
+  const store = new Store(openDb(':memory:'));
+  const sessions = new SessionService(store);
+  const tmux = new FakeTmux();
+  const launches: LaunchOptions[] = [];
+  const adapter = {
+    kind: 'claude-code',
+    capabilities: { liveEvents: true, presetSessionId: true, resume: true, contextInjection: true, mcp: true, costReporting: true },
+    buildLaunch(o: LaunchOptions) {
+      launches.push(o);
+      return { command: 'agent', args: o.resume ? ['--resume', o.resume] : ['--session-id', o.sessionId] };
+    },
+  } as unknown as AgentAdapter;
+  const terminals = new TerminalManager(tmux as unknown as Tmux, store, sessions, new Map([['claude-code', adapter]]));
+  return { store, sessions, tmux, launches, terminals };
+}
+
+/** A terminal that was open in the database, created long enough ago to be reconciled. */
+function seedOpen(store: Store, id: string, currentSessionId: string | null) {
+  store.saveTerminal(
+    {
+      id,
+      agentKind: 'claude-code',
+      cwd: os.tmpdir(),
+      profile: 'lean',
+      load: null,
+      currentSessionId,
+      createdAt: '2026-01-01T00:00:00.000Z',
+      closedAt: null,
+    },
+    { model: 'opus', permissionMode: 'acceptEdits' },
+  );
+}
+
+test('after the tmux server is lost, open terminals start again under the same id and resume', async () => {
+  const { store, tmux, launches, terminals } = fixture();
+  seedOpen(store, 'taaaaaaaa', SID);
+  seedOpen(store, 'tbbbbbbbb', null); // never got a session: nothing to resume
+  tmux.sessions = null;
+
+  const live = await terminals.reconcile({ restoreAfter: 1 });
+
+  assert.deepEqual([...live], ['taaaaaaaa']);
+  assert.equal(tmux.started[0]?.id, 'taaaaaaaa');
+  assert.match(tmux.started[0]?.shellCommand ?? '', new RegExp(`--resume ${SID}`));
+  assert.equal(launches[0]?.resume, SID);
+  assert.equal(launches[0]?.profile, 'lean');
+  assert.equal(launches[0]?.model, 'opus');
+  assert.equal(launches[0]?.permissionMode, 'acceptEdits');
+  assert.equal(store.getTerminal('taaaaaaaa')?.closedAt, null);
+  assert.ok(store.getTerminal('tbbbbbbbb')?.closedAt);
+  assert.equal(store.getSession(SID)?.status, 'starting');
+});
+
+test('a missing session while the server runs means the terminal closed; it is not restored', async () => {
+  const { store, tmux, terminals } = fixture();
+  seedOpen(store, 'taaaaaaaa', SID);
+
+  await terminals.reconcile({ restoreAfter: 1 });
+
+  assert.equal(tmux.started.length, 0);
+  assert.ok(store.getTerminal('taaaaaaaa')?.closedAt);
+});
+
+test('while running, the server must be missing on consecutive listings before restoring', async () => {
+  const { store, tmux, terminals } = fixture();
+  seedOpen(store, 'taaaaaaaa', SID);
+  tmux.sessions = null;
+
+  await terminals.reconcile();
+  assert.equal(tmux.started.length, 0);
+  assert.equal(store.getTerminal('taaaaaaaa')?.closedAt, null);
+
+  await terminals.reconcile();
+  assert.deepEqual(
+    tmux.started.map((s) => s.id),
+    ['taaaaaaaa'],
+  );
+});
+
+test('overlapping reconciles share one run instead of restoring twice', async () => {
+  const { store, tmux, terminals } = fixture();
+  seedOpen(store, 'taaaaaaaa', SID);
+  tmux.sessions = null;
+
+  await Promise.all([terminals.reconcile({ restoreAfter: 1 }), terminals.reconcile({ restoreAfter: 1 })]);
+
+  assert.equal(tmux.started.length, 1);
+  assert.equal(store.getTerminal('taaaaaaaa')?.closedAt, null);
+});
+
+test('plain shell terminals can be opened multiple times without agent env and default to home dir', async () => {
+  const { store, tmux, terminals } = fixture();
+
+  const first = await terminals.create({ agentKind: 'shell' });
+  const second = await terminals.create({ agentKind: 'shell', cwd: os.tmpdir() });
+
+  assert.equal(first.sessionId, null);
+  assert.equal(second.sessionId, null);
+  assert.notEqual(first.terminal.id, second.terminal.id);
+  assert.equal(first.terminal.agentKind, 'shell');
+  assert.equal(first.terminal.cwd, os.homedir());
+  assert.equal(second.terminal.cwd, os.tmpdir());
+  assert.equal(tmux.started.length, 2);
+  assert.equal(tmux.started[0]?.shellCommand, undefined);
+  assert.equal(tmux.started[0]?.env.AGENTVAN_TERMINAL_ID, undefined);
+  assert.equal(store.listSessions().length, 0);
+  assert.equal(store.listTerminals({ openOnly: true }).length, 2);
+});
+
+test('plain shell terminals survive tmux server loss and restore in their latest cwd', async () => {
+  const { store, tmux, terminals } = fixture();
+  store.saveTerminal(
+    {
+      id: 'tshell001',
+      agentKind: 'shell',
+      cwd: os.tmpdir(),
+      profile: 'full',
+      load: null,
+      currentSessionId: null,
+      createdAt: '2026-01-01T00:00:00.000Z',
+      closedAt: null,
+    },
+    {},
+  );
+  store.saveTerminal(
+    {
+      id: 'tshell002',
+      agentKind: 'shell',
+      cwd: '/nonexistent-dir-for-agentvan-shell-restore-test',
+      profile: 'full',
+      load: null,
+      currentSessionId: null,
+      createdAt: '2026-01-01T00:00:01.000Z',
+      closedAt: null,
+    },
+    {},
+  );
+  tmux.sessions = null;
+
+  const live = await terminals.reconcile({ restoreAfter: 1 });
+
+  assert.deepEqual([...live].sort(), ['tshell001', 'tshell002']);
+  assert.equal(tmux.started.length, 2);
+  assert.equal(tmux.started[0]?.id, 'tshell001');
+  assert.equal(tmux.started[0]?.cwd, os.tmpdir());
+  assert.equal(tmux.started[1]?.id, 'tshell002');
+  assert.equal(tmux.started[1]?.cwd, os.homedir());
+  assert.equal(store.getTerminal('tshell002')?.cwd, os.homedir());
+  assert.equal(store.getTerminal('tshell001')?.closedAt, null);
+  assert.equal(store.getTerminal('tshell002')?.closedAt, null);
+});
+
+test('reconcile updates live shell terminal cwd from tmux and closes it when exited', async () => {
+  const { store, tmux, terminals } = fixture();
+  store.saveTerminal(
+    {
+      id: 'tshell003',
+      agentKind: 'shell',
+      cwd: os.homedir(),
+      profile: 'full',
+      load: null,
+      currentSessionId: null,
+      createdAt: '2026-01-01T00:00:00.000Z',
+      closedAt: null,
+    },
+    {},
+  );
+  tmux.sessions = new Set(['tshell003']);
+  tmux.paths.set('tshell003', os.tmpdir());
+
+  await terminals.reconcile({ restoreAfter: 1 });
+  assert.equal(store.getTerminal('tshell003')?.cwd, os.tmpdir());
+  assert.equal(store.getTerminal('tshell003')?.closedAt, null);
+
+  tmux.sessions.delete('tshell003');
+  await terminals.reconcile({ restoreAfter: 1 });
+  assert.ok(store.getTerminal('tshell003')?.closedAt);
+});
+
+test('agent hook events cannot bind a session onto a plain shell terminal', async () => {
+  const { store, sessions, terminals } = fixture();
+  const { terminal } = await terminals.create({ agentKind: 'shell', cwd: os.tmpdir() });
+
+  sessions.handleEvent({
+    session: { agentKind: 'claude-code', agentSessionId: SID },
+    terminalId: terminal.id,
+    cwd: os.tmpdir(),
+    transcriptPath: null,
+    at: '2026-01-01T00:00:05.000Z',
+    event: { kind: 'session.started', source: 'new' },
+    raw: {},
+  });
+
+  assert.equal(store.getTerminal(terminal.id)?.currentSessionId, null);
+  assert.equal(store.getSession(SID)?.terminalId, null);
+});

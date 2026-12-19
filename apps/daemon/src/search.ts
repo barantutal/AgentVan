@@ -1,0 +1,167 @@
+import {
+  fold,
+  matchRanges,
+  type SearchResponse,
+  type SearchSessionHit,
+  type SearchSnippet,
+  searchTerms,
+  type TranscriptItem,
+} from '@agentvan/shared';
+import type { DB } from './db.ts';
+
+/** The trigram index can't search terms shorter than three characters. */
+const MIN_TERM = 3;
+const ROW_LIMIT = 500;
+const SESSION_LIMIT = 40;
+const SNIPPETS_PER_SESSION = 3;
+const SNIPPET_RADIUS = 70;
+
+interface Row {
+  session_id: string;
+  item_id: string;
+  kind: 'user' | 'assistant' | 'tool';
+  at: string | null;
+  text: string;
+}
+
+const itemText = (item: TranscriptItem): string | null => {
+  switch (item.kind) {
+    case 'user':
+    case 'assistant':
+      return item.text;
+    case 'tool':
+      return item.summary ? `${item.name}: ${item.summary}` : item.name;
+    case 'marker':
+      return null;
+  }
+};
+
+/** Cuts a short excerpt around the match. Positions are relative to the excerpt. */
+export function makeSnippet(text: string, terms: string[], radius = SNIPPET_RADIUS): Omit<SearchSnippet, 'itemId' | 'kind' | 'at'> {
+  const all = matchRanges(text, terms);
+  const first = all[0];
+  const center = first ? first[0] : 0;
+  const start = Math.max(0, center - radius);
+  const end = Math.min(text.length, (first ? first[1] : 0) + radius);
+  const ranges = all
+    .filter(([a, b]) => b > start && a < end)
+    .map(([a, b]): [number, number] => [Math.max(a, start) - start, Math.min(b, end) - start]);
+  return {
+    // Line breaks become single spaces; the length doesn't change, so positions stay valid.
+    text: text.slice(start, end).replace(/\s/g, ' '),
+    ranges,
+    leading: start > 0,
+    trailing: end < text.length,
+  };
+}
+
+/** Full-text index of transcripts. Design: docs/03-injection.md, J9. */
+export class SearchIndex {
+  private readonly insertMessage;
+  private readonly insertFts;
+
+  constructor(private readonly db: DB) {
+    this.insertMessage = db.prepare(
+      'INSERT OR IGNORE INTO messages (session_id, item_id, kind, at, text) VALUES (?, ?, ?, ?, ?)',
+    );
+    this.insertFts = db.prepare('INSERT INTO messages_fts (rowid, folded) VALUES (?, ?)');
+  }
+
+  /** Adds a session's new items. The same item is never added twice. */
+  add(sessionId: string, items: TranscriptItem[]): number {
+    if (items.length === 0) return 0;
+    let added = 0;
+    this.db.transaction(() => {
+      for (const item of items) {
+        const text = itemText(item);
+        if (!text) continue;
+        const result = this.insertMessage.run(sessionId, item.id, item.kind, item.at, text);
+        if (result.changes === 1) {
+          this.insertFts.run(result.lastInsertRowid, fold(text));
+          added += 1;
+        }
+      }
+    })();
+    return added;
+  }
+
+  /** Deletes a session's old entries when its transcript is to be re-read from the start. */
+  removeSession(sessionId: string): void {
+    this.db.transaction(() => {
+      this.db
+        .prepare('DELETE FROM messages_fts WHERE rowid IN (SELECT id FROM messages WHERE session_id = ?)')
+        .run(sessionId);
+      this.db.prepare('DELETE FROM messages WHERE session_id = ?').run(sessionId);
+    })();
+  }
+
+  /** Indexed message counts of a session */
+  counts(sessionId: string): { user: number; conversational: number } {
+    const row = this.db
+      .prepare(
+        `SELECT COALESCE(SUM(kind = 'user'), 0) AS user,
+                COALESCE(SUM(kind IN ('user', 'assistant')), 0) AS conversational
+           FROM messages WHERE session_id = ?`,
+      )
+      .get(sessionId) as { user: number; conversational: number };
+    return row;
+  }
+
+  count(): number {
+    return (this.db.prepare('SELECT COUNT(*) AS n FROM messages').get() as { n: number }).n;
+  }
+
+  /**
+   * Finds messages containing all terms, grouped by session. Ordered from newest
+   * match to oldest: for "which session did we discuss this in", recency is more
+   * predictable than a statistical relevance score.
+   */
+  search(query: string): SearchResponse {
+    const terms = searchTerms(query);
+    const indexed = terms.filter((t) => [...t].length >= MIN_TERM);
+    const short = terms.filter((t) => [...t].length < MIN_TERM);
+    if (indexed.length === 0) {
+      return { query, tooShort: terms.length > 0, sessions: [], totalHits: 0, truncated: false };
+    }
+
+    // Each term is a quoted phrase; the space between them means AND.
+    const match = indexed.map((t) => `"${t.replace(/"/g, '""')}"`).join(' ');
+    let rows: Row[];
+    try {
+      rows = this.db
+        .prepare(
+          `SELECT m.session_id, m.item_id, m.kind, m.at, m.text
+             FROM messages_fts
+             JOIN messages m ON m.id = messages_fts.rowid
+            WHERE messages_fts MATCH ?
+              AND NOT EXISTS (SELECT 1 FROM removed_history WHERE session_id = m.session_id)
+            ORDER BY m.at DESC, m.id DESC
+            LIMIT ?`,
+        )
+        .all(match, ROW_LIMIT + 1) as Row[];
+    } catch {
+      return { query, tooShort: false, sessions: [], totalHits: 0, truncated: false };
+    }
+    const truncated = rows.length > ROW_LIMIT;
+    if (truncated) rows.length = ROW_LIMIT;
+
+    // Short terms can't be searched in the index; they are checked separately on the rows found.
+    if (short.length) rows = rows.filter((row) => short.every((t) => fold(row.text).includes(t)));
+
+    const bySession = new Map<string, SearchSessionHit>();
+    for (const row of rows) {
+      let hit = bySession.get(row.session_id);
+      if (!hit) {
+        if (bySession.size >= SESSION_LIMIT) continue;
+        hit = { sessionId: row.session_id, hits: 0, snippets: [] };
+        bySession.set(row.session_id, hit);
+      }
+      hit.hits += 1;
+      if (hit.snippets.length < SNIPPETS_PER_SESSION) {
+        hit.snippets.push({ itemId: row.item_id, kind: row.kind, at: row.at, ...makeSnippet(row.text, terms) });
+      }
+    }
+
+    return { query, tooShort: false, sessions: [...bySession.values()], totalHits: rows.length, truncated };
+  }
+}

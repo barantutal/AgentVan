@@ -1,0 +1,132 @@
+import type {
+  DirectiveMode,
+  OrchestrationResource,
+  OrchestrationRun,
+  OrchestrationRunSummary,
+  RepairItem,
+  RunOptions,
+  WorkPlan,
+} from '@agentvan/shared';
+import type {
+  AccountAssignment,
+  AgentModelChoice,
+  IntegrationAccount,
+  IntegrationAuthorization,
+  IntegrationConnection,
+  IntegrationConnectRequest,
+  AgentVanMemoryDTO,
+  AgentVanMemoryResponse,
+  ContextReport,
+  EpisodeResponse,
+  ProjectConfigChange,
+  ProjectConfigDTO,
+  LaunchOptionsDTO,
+  LaunchRequest,
+  LaunchResponse,
+  MemoryActionRequest,
+  MemoryBulkRequest,
+  MemoryBulkResult,
+  MemoryCreateRequest,
+  MemoryFields,
+  MemoryResponse,
+  ProjectDTO,
+  SearchResponse,
+  SettingsDTO,
+  SettingsUpdateRequest,
+  SleepStateDTO,
+  StateSnapshot,
+  TranscriptResponse,
+} from '@agentvan/shared';
+
+export class ApiError extends Error {
+  constructor(
+    readonly status: number,
+    message: string,
+  ) {
+    super(message);
+  }
+}
+
+async function request<T>(path: string, init: { method?: string; body?: unknown } = {}): Promise<T> {
+  const hasBody = init.body !== undefined;
+  const response = await fetch(path, {
+    method: init.method ?? 'GET',
+    credentials: 'same-origin',
+    // No content-type for requests without a body.
+    headers: hasBody ? { 'content-type': 'application/json' } : undefined,
+    body: hasBody ? JSON.stringify(init.body) : undefined,
+  });
+  if (!response.ok) {
+    const detail = (await response.json().catch(() => null)) as { error?: string } | null;
+    throw new ApiError(response.status, detail?.error ?? `Request failed (${response.status})`);
+  }
+  return (await response.json()) as T;
+}
+
+export const api = {
+  runProject: (cwd: string) => request<{ changes: string }>('/api/orchestration/project?cwd=' + encodeURIComponent(cwd)),
+  resources: (cwd: string) => request<OrchestrationResource[]>('/api/orchestration/resources?cwd=' + encodeURIComponent(cwd)),
+  runList: () => request<OrchestrationRunSummary[]>('/api/orchestration/runs'),
+  run: (id: string) => request<OrchestrationRun>('/api/orchestration/runs/' + id),
+  createRun: (body: RunOptions) => request<OrchestrationRun>('/api/orchestration/runs', { method: 'POST', body }),
+  assignRunAccounts: (run: OrchestrationRun, accountAssignments: AccountAssignment[]) =>
+    request<OrchestrationRun>('/api/orchestration/runs/' + run.id, { method: 'POST', body: { action: 'accounts', revision: run.revision, accountAssignments } }),
+  runAction: (run: OrchestrationRun, action: string, plan?: WorkPlan, note?: string, resources?: Pick<RunOptions, 'allowed' | 'model' | 'leader' | 'paid'>) =>
+    request<OrchestrationRun>('/api/orchestration/runs/' + run.id, { method: 'POST', body: { action, revision: run.revision, plan, note, resources } }),
+  steerRun: (id: string, target: string, text: string, mode: DirectiveMode = 'interrupt', revision = 0) =>
+    request<OrchestrationRun>('/api/orchestration/runs/' + id, { method: 'POST', body: { action: 'steer', revision, target, text, mode } }),
+  repairRun: (run: OrchestrationRun, repairItems: RepairItem[], note?: string) =>
+    request<OrchestrationRun>('/api/orchestration/runs/' + run.id, { method: 'POST', body: { action: 'repair', revision: run.revision, repairItems, note } }),
+  updateRunLimits: (
+    run: OrchestrationRun,
+    limits: Partial<Pick<RunOptions, 'parallel' | 'maxTaskDurationSec' | 'maxRetries' | 'maxPaidUsd' | 'maxTokens'>>,
+  ) => request<OrchestrationRun>('/api/orchestration/runs/' + run.id, { method: 'POST', body: { action: 'limits', revision: run.revision, limits } }),
+  agentModels: (agent: string) => request<AgentModelChoice[]>(`/api/agents/${encodeURIComponent(agent)}/models`),
+  state: () => request<StateSnapshot>('/api/state'),
+  removeProjectHistory: (cwd: string) =>
+    request<{ sessionIds: string[] }>('/api/history?cwd=' + encodeURIComponent(cwd), { method: 'DELETE' }),
+  projects: () => request<ProjectDTO[]>('/api/projects'),
+  pickDirectory: (defaultPath?: string) =>
+    request<{ path: string | null }>('/api/pick-directory', { method: 'POST', body: { defaultPath } }),
+  launch: (body: LaunchRequest) => request<LaunchResponse>('/api/terminals', { method: 'POST', body }),
+  killTerminal: (id: string) => request<{ ok: true }>(`/api/terminals/${id}`, { method: 'DELETE' }),
+  markSeen: (sessionId: string) => request<{ ok: true }>(`/api/sessions/${sessionId}/seen`, { method: 'POST', body: {} }),
+  transcript: (sessionId: string, around?: string) =>
+    request<TranscriptResponse>(
+      `/api/sessions/${sessionId}/transcript?limit=400${around ? `&around=${encodeURIComponent(around)}` : ''}`,
+    ),
+  episode: (sessionId: string) => request<EpisodeResponse>(`/api/sessions/${sessionId}/episode`),
+  /** If `model` is given, the summary is written with that model (from scratch if needed) at the given effort */
+  summarize: (sessionId: string, choice?: { model: string; effort?: string }) =>
+    request<EpisodeResponse>(`/api/sessions/${sessionId}/episode`, { method: 'POST', body: choice ?? {} }),
+  settings: () => request<SettingsDTO>('/api/settings'),
+  integrationAccounts: () => request<{ accounts: IntegrationAccount[]; slackRedirectUri: string }>('/api/integrations'),
+  connectIntegration: (body: IntegrationConnectRequest) => request<IntegrationAuthorization>('/api/integrations/connect', { method: 'POST', body }),
+  integrationConnection: (id: string) => request<IntegrationConnection>('/api/integrations/connect/' + encodeURIComponent(id)),
+  disconnectIntegration: (id: string) => request<{ ok: true }>('/api/integrations/' + encodeURIComponent(id), { method: 'DELETE' }),
+  updateSettings: (change: SettingsUpdateRequest) =>
+    request<SettingsDTO>('/api/settings', { method: 'PUT', body: change }),
+  sleepState: () => request<SleepStateDTO>('/api/system/sleep'),
+  setSleepDisabled: (sleepDisabled: boolean) =>
+    request<SleepStateDTO>('/api/system/sleep', { method: 'PUT', body: { sleepDisabled } }),
+  context: (sessionId: string) => request<ContextReport>(`/api/sessions/${sessionId}/context`),
+  launchOptions: (cwd: string) => request<LaunchOptionsDTO>(`/api/launch-options?cwd=${encodeURIComponent(cwd)}`),
+  projectConfig: (cwd: string) => request<ProjectConfigDTO>(`/api/project-config?cwd=${encodeURIComponent(cwd)}`),
+  setProjectConfig: (cwd: string, change: ProjectConfigChange) =>
+    request<ProjectConfigDTO>('/api/project-config', { method: 'POST', body: { cwd, change } }),
+  search: (query: string) => request<SearchResponse>(`/api/search?q=${encodeURIComponent(query)}`),
+  memory: () => request<MemoryResponse>('/api/memory'),
+  agentvanMemory: () => request<AgentVanMemoryResponse>('/api/agentvan-memory'),
+  createMemory: (body: MemoryCreateRequest) => request<AgentVanMemoryDTO>('/api/agentvan-memory', { method: 'POST', body }),
+  editMemory: (id: string, edits: Partial<MemoryFields>) =>
+    request<AgentVanMemoryDTO>('/api/agentvan-memory', { method: 'PUT', body: { id, edits } }),
+  memoryAction: (body: MemoryActionRequest) =>
+    request<AgentVanMemoryDTO>('/api/agentvan-memory/action', { method: 'POST', body }),
+  memoryBulk: (body: MemoryBulkRequest) =>
+    request<MemoryBulkResult>('/api/agentvan-memory/bulk', { method: 'POST', body }),
+};
+
+export function wsUrl(path: string): string {
+  const scheme = location.protocol === 'https:' ? 'wss' : 'ws';
+  return `${scheme}://${location.host}${path}`;
+}

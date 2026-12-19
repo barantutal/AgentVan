@@ -1,0 +1,217 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import {
+  CODEX_DISPLAY_MODES,
+  DEFAULT_ACTIVE_TAB_WINDOW_MINUTES,
+  DEFAULT_CODEX_DISPLAY_MODE,
+  DEFAULT_LAUNCH_AGENT,
+  DEFAULT_LAUNCH_EFFORT,
+  DEFAULT_LAUNCH_MODEL,
+  DEFAULT_LAUNCH_PERMISSION_MODE,
+  DEFAULT_LAUNCH_PROFILE,
+  LAUNCH_AGENTS,
+  LAUNCH_BASE_PROFILES,
+  LAUNCH_PERMISSION_MODES,
+  DEFAULT_HANDOFF_EFFORT,
+  DEFAULT_HANDOFF_MODEL,
+  EFFORT_CHOICES,
+  type GeminiApiKeySource,
+  MAX_ACTIVE_TAB_WINDOW_MINUTES,
+  MIN_ACTIVE_TAB_WINDOW_MINUTES,
+  MODEL_CHOICES,
+  type SettingsDTO,
+  type SettingsUpdateRequest,
+} from '@agentvan/shared';
+import type { DB } from './db.ts';
+
+// Settings changed from the panel. Stored in the `meta` table with a `setting:` prefix;
+// the desktop app and the browser see the same value.
+
+const KEY = {
+  handoffModel: 'setting:handoff_model',
+  handoffEffort: 'setting:handoff_effort',
+  notifyAttention: 'setting:notify_attention',
+  notifyDone: 'setting:notify_done',
+  memoryRequireApproval: 'setting:memory_require_approval',
+  activeTabWindowMinutes: 'setting:active_tab_window_minutes',
+  geminiApiKey: 'setting:gemini_api_key',
+  launchAgent: 'setting:launch_agent',
+  launchModel: 'setting:launch_model',
+  launchEffort: 'setting:launch_effort',
+  launchPermissionMode: 'setting:launch_permission_mode',
+  launchProfile: 'setting:launch_profile',
+  launchCodexDisplayMode: 'setting:launch_codex_display_mode',
+} as const;
+
+/** Launcher defaults stored as plain strings, with the values each may take. */
+const LAUNCH_CHOICES = {
+  launchAgent: LAUNCH_AGENTS,
+  launchModel: ['', ...MODEL_CHOICES.map((c) => c.value)],
+  launchEffort: ['', ...EFFORT_CHOICES.map((c) => c.value)],
+  launchPermissionMode: LAUNCH_PERMISSION_MODES,
+  launchProfile: LAUNCH_BASE_PROFILES,
+  launchCodexDisplayMode: CODEX_DISPLAY_MODES,
+} as const satisfies Partial<Record<keyof SettingsDTO, readonly string[]>>;
+type LaunchKey = keyof typeof LAUNCH_CHOICES;
+const LAUNCH_KEYS = Object.keys(LAUNCH_CHOICES) as LaunchKey[];
+
+const FLAGS = ['notifyAttention', 'notifyDone', 'memoryRequireApproval'] as const;
+
+export class SettingsError extends Error {}
+
+const oneOf =
+  (choices: ReadonlyArray<{ value: string }>) =>
+  (value: unknown): value is string =>
+    typeof value === 'string' && choices.some((c) => c.value === value);
+export const isModel = oneOf(MODEL_CHOICES);
+export const isEffort = oneOf(EFFORT_CHOICES);
+export function isActiveTabWindowMinutes(value: unknown): value is number {
+  return (
+    typeof value === 'number' &&
+    Number.isInteger(value) &&
+    value >= MIN_ACTIVE_TAB_WINDOW_MINUTES &&
+    value <= MAX_ACTIVE_TAB_WINDOW_MINUTES
+  );
+}
+
+function parseDotEnvValue(filePath: string, keyName: string): string | null {
+  let raw: string;
+  try {
+    raw = fs.readFileSync(filePath, 'utf8');
+  } catch {
+    return null;
+  }
+  const re = new RegExp(`^\\s*(?:export\\s+)?${keyName}\\s*=\\s*(.+?)\\s*$`);
+  for (const line of raw.split(/\r?\n/)) {
+    if (!line.trim() || line.trimStart().startsWith('#')) continue;
+    const match = re.exec(line);
+    if (!match?.[1]) continue;
+    let value = match[1].trim();
+    if ((value.startsWith('"') && value.endsWith('"')) || (value.startsWith("'") && value.endsWith("'"))) {
+      value = value.slice(1, -1).trim();
+    }
+    if (value) return value;
+  }
+  return null;
+}
+
+export function maskApiKey(key: string): string {
+  const trimmed = key.trim();
+  if (trimmed.length <= 8) return '••••';
+  return `${trimmed.slice(0, 4)}…${trimmed.slice(-4)}`;
+}
+
+export class Settings {
+  constructor(
+    private readonly db: DB,
+    private readonly env: NodeJS.ProcessEnv = process.env,
+    private readonly homeDir: string = os.homedir(),
+  ) {}
+
+  private read(key: string): string | null {
+    const row = this.db.prepare('SELECT value FROM meta WHERE key = ?').get(key) as { value: string } | undefined;
+    return row?.value ?? null;
+  }
+
+  /** Resolves the active Gemini API key from AgentVan settings, environment, or `.gemini/.env`. */
+  resolveGeminiApiKey(cwd?: string): { key: string | null; source: GeminiApiKeySource } {
+    const stored = this.read(KEY.geminiApiKey)?.trim();
+    if (stored) return { key: stored, source: 'settings' };
+
+    const fromEnv = this.env.GEMINI_API_KEY?.trim();
+    if (fromEnv) return { key: fromEnv, source: 'env' };
+
+    if (cwd) {
+      const fromProject = parseDotEnvValue(path.join(cwd, '.gemini', '.env'), 'GEMINI_API_KEY');
+      if (fromProject) return { key: fromProject, source: 'dotenv' };
+    }
+
+    const geminiHome = this.env.GEMINI_CLI_HOME?.trim() || this.homeDir;
+    const fromHome = parseDotEnvValue(path.join(geminiHome, '.gemini', '.env'), 'GEMINI_API_KEY');
+    if (fromHome) return { key: fromHome, source: 'dotenv' };
+
+    return { key: null, source: null };
+  }
+
+  private launch<K extends LaunchKey>(key: K, fallback: SettingsDTO[K]): SettingsDTO[K] {
+    const value = this.read(KEY[key]);
+    return value !== null && (LAUNCH_CHOICES[key] as readonly string[]).includes(value)
+      ? (value as SettingsDTO[K])
+      : fallback;
+  }
+
+  get(): SettingsDTO {
+    const model = this.read(KEY.handoffModel);
+    const effort = this.read(KEY.handoffEffort);
+    const rawWindow = this.read(KEY.activeTabWindowMinutes);
+    const parsedWindow = rawWindow !== null && /^\d+$/.test(rawWindow) ? Number(rawWindow) : null;
+    const gemini = this.resolveGeminiApiKey();
+    return {
+      handoffModel: isModel(model) ? model : DEFAULT_HANDOFF_MODEL,
+      handoffEffort: isEffort(effort) ? effort : DEFAULT_HANDOFF_EFFORT,
+      // Notifications and memory approval are on unless turned off.
+      notifyAttention: this.read(KEY.notifyAttention) !== '0',
+      notifyDone: this.read(KEY.notifyDone) !== '0',
+      memoryRequireApproval: this.read(KEY.memoryRequireApproval) !== '0',
+      activeTabWindowMinutes: isActiveTabWindowMinutes(parsedWindow) ? parsedWindow : DEFAULT_ACTIVE_TAB_WINDOW_MINUTES,
+      launchAgent: this.launch('launchAgent', DEFAULT_LAUNCH_AGENT),
+      launchModel: this.launch('launchModel', DEFAULT_LAUNCH_MODEL),
+      launchEffort: this.launch('launchEffort', DEFAULT_LAUNCH_EFFORT),
+      launchPermissionMode: this.launch('launchPermissionMode', DEFAULT_LAUNCH_PERMISSION_MODE),
+      launchProfile: this.launch('launchProfile', DEFAULT_LAUNCH_PROFILE),
+      launchCodexDisplayMode: this.launch('launchCodexDisplayMode', DEFAULT_CODEX_DISPLAY_MODE),
+      geminiApiKeyMasked: gemini.key ? maskApiKey(gemini.key) : null,
+      geminiApiKeySource: gemini.source,
+    };
+  }
+
+  update(change: Partial<Record<keyof SettingsUpdateRequest, unknown>>): SettingsDTO {
+    if (change.handoffModel !== undefined && !isModel(change.handoffModel)) throw new SettingsError('Unknown model.');
+    if (change.handoffEffort !== undefined && !isEffort(change.handoffEffort)) {
+      throw new SettingsError('Unknown effort level.');
+    }
+    for (const flag of FLAGS) {
+      if (change[flag] !== undefined && typeof change[flag] !== 'boolean') throw new SettingsError(`${flag} must be true or false.`);
+    }
+    if (change.activeTabWindowMinutes !== undefined && !isActiveTabWindowMinutes(change.activeTabWindowMinutes)) {
+      throw new SettingsError(
+        `activeTabWindowMinutes must be a whole number between ${MIN_ACTIVE_TAB_WINDOW_MINUTES} and ${MAX_ACTIVE_TAB_WINDOW_MINUTES}.`,
+      );
+    }
+    for (const key of LAUNCH_KEYS) {
+      const value = change[key];
+      if (value !== undefined && (typeof value !== 'string' || !(LAUNCH_CHOICES[key] as readonly string[]).includes(value))) {
+        throw new SettingsError(`Unknown value for ${key}.`);
+      }
+    }
+    if (change.geminiApiKey !== undefined) {
+      if (typeof change.geminiApiKey !== 'string') throw new SettingsError('geminiApiKey must be a string.');
+      const trimmed = change.geminiApiKey.trim();
+      if (trimmed.length > 256 || /[\r\n\0]/.test(trimmed)) {
+        throw new SettingsError('Invalid Gemini API key format.');
+      }
+    }
+    const write = this.db.prepare(
+      'INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value',
+    );
+    if (typeof change.handoffModel === 'string') write.run(KEY.handoffModel, change.handoffModel);
+    if (typeof change.handoffEffort === 'string') write.run(KEY.handoffEffort, change.handoffEffort);
+    for (const flag of FLAGS) {
+      if (typeof change[flag] === 'boolean') write.run(KEY[flag], change[flag] ? '1' : '0');
+    }
+    if (typeof change.activeTabWindowMinutes === 'number') {
+      write.run(KEY.activeTabWindowMinutes, String(change.activeTabWindowMinutes));
+    }
+    for (const key of LAUNCH_KEYS) {
+      const value = change[key];
+      if (typeof value === 'string') write.run(KEY[key], value);
+    }
+    if (typeof change.geminiApiKey === 'string') {
+      const trimmed = change.geminiApiKey.trim();
+      if (trimmed) write.run(KEY.geminiApiKey, trimmed);
+      else this.db.prepare('DELETE FROM meta WHERE key = ?').run(KEY.geminiApiKey);
+    }
+    return this.get();
+  }
+}

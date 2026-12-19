@@ -1,0 +1,44 @@
+{
+  "name": "agentvan",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Local-first session panel, cross-session memory store, and Git worktree orchestrator for coding agents",
+  "license": "MIT",
+  "author": "Baran Tutal",
+  "type": "module",
+  "keywords": [
+    "agentvan",
+    "ai-agents",
+    "claude-code",
+    "codex",
+    "gemini-cli",
+    "antigravity",
+    "mcp",
+    "tmux",
+    "local-first",
+    "terminal",
+    "orchestrator"
+  ],
+  "workspaces": [
+    "packages/*",
+    "apps/*"
+  ],
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "dev": "concurrently -k -n daemon,web -c blue,green \"npm run dev -w @agentvan/daemon\" \"npm run dev -w @agentvan/web\"",
+    "build": "npm run build -w @agentvan/web",
+    "start": "npm run build && npm run start -w @agentvan/daemon",
+    "desktop": "npm run build && npm run start -w @agentvan/desktop",
+    "desktop:dist": "npm run build && npm run dist -w @agentvan/desktop",
+    "desktop:dist:linux": "npm run build && npm run dist:linux -w @agentvan/desktop",
+    "typecheck": "npm run typecheck --workspaces --if-present",
+    "test": "npm run test --workspaces --if-present",
+    "check": "npm run typecheck && npm run build && npm test",
+    "postinstall": "node scripts/fix-pty.mjs"
+  },
+  "devDependencies": {
+    "concurrently": "^10.0.7"
+  }
+}

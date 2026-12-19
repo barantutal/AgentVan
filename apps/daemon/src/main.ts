@@ -1,0 +1,228 @@
+import { CliProviders } from './orchestration/providers.ts';
+import { Orchestrator } from './orchestration/service.ts';
+import { createAntigravityAdapter } from './adapters/antigravity/index.ts';
+import { createClaudeCodeAdapter } from './adapters/claude-code/index.ts';
+import { createCodexAdapter } from './adapters/codex/index.ts';
+import { createGeminiAdapter } from './adapters/gemini/index.ts';
+import type { AgentAdapter } from './adapters/types.ts';
+import { loadConfig } from './config.ts';
+import { openDb } from './db.ts';
+import fs from 'node:fs';
+import { EpisodeService } from './episodes.ts';
+import { Extractor } from './extractor.ts';
+import { Indexer } from './indexer.ts';
+import { IntegrationAccounts } from './integrations/accounts.ts';
+import { McpServer } from './mcp.ts';
+import { MemoryStore } from './memory-store.ts';
+import { SearchIndex } from './search.ts';
+import { buildServer } from './server.ts';
+import { SessionService } from './sessions.ts';
+import { Notifier } from './notifier.ts';
+import { Settings } from './settings.ts';
+import { Store } from './store.ts';
+import { ClaudeCliRunner } from './summarizer.ts';
+import { TerminalManager } from './terminals.ts';
+import { Tmux } from './tmux.ts';
+import path from 'node:path';
+import { findBin } from './util.ts';
+import { Watchdog } from './watchdog.ts';
+
+const RECONCILE_MS = 3000;
+const SWEEP_MS = 60_000;
+
+async function main() {
+  const config = loadConfig();
+
+  const tmuxBin = findBin('tmux', ['/opt/homebrew/bin', '/opt/local/bin', '/usr/local/bin']);
+  if (!tmuxBin) {
+    console.error('tmux not found. AgentVan runs terminals on tmux; install tmux first.');
+    process.exit(1);
+  }
+
+  const db = openDb(config.dbPath);
+  const store = new Store(db);
+  const sessions = new SessionService(store);
+  const settings = new Settings(db);
+
+  const mcpConfigPath = path.join(config.home, 'mcp-memory.json');
+  const claude = createClaudeCodeAdapter({
+    projectsDir: config.claudeProjectsDir,
+    pluginDir: config.pluginDir,
+    mcpConfigPath,
+    backupDir: path.join(config.home, 'settings-backups'),
+  });
+  const codex = createCodexAdapter({ port: config.port });
+  const gemini = createGeminiAdapter({
+    port: config.port,
+    settingsDir: config.home,
+    getApiKey: (cwd) => settings.resolveGeminiApiKey(cwd).key,
+    knownProjects: () => [
+      ...new Set(
+        store
+          .listSessions()
+          .map((s) => s.summary?.cwd || s.projectCwd || s.cwd)
+          .filter((p): p is string => Boolean(p)),
+      ),
+    ],
+  });
+  const antigravity = createAntigravityAdapter({ port: config.port });
+  const adapters = new Map<string, AgentAdapter>([
+    [claude.kind, claude],
+    [codex.kind, codex],
+    [gemini.kind, gemini],
+    [antigravity.kind, antigravity],
+  ]);
+  await codex.detect();
+  await gemini.detect();
+  await antigravity.detect();
+
+  const detected = await claude.detect();
+  if (!detected.installed) {
+    console.warn('Warning: `claude` command not found. Past sessions are visible but new sessions cannot be started.');
+  }
+  await claude.install({ port: config.port, pluginDir: config.pluginDir, mcpConfigPath });
+  await gemini.install({ port: config.port, pluginDir: config.pluginDir, mcpConfigPath });
+  await antigravity.install({ port: config.port, pluginDir: config.pluginDir, mcpConfigPath });
+
+  const tmux = new Tmux(tmuxBin, config.tmuxSocket, config.tmuxConfPath);
+  const terminals = new TerminalManager(tmux, store, sessions, adapters);
+
+  // Adopt terminals left from the previous run, mark the ones that have closed. After a
+  // reboot the tmux server is gone; the terminals that were open are started again.
+  await tmux.applyServerOptions();
+  const live = await terminals.reconcile({ restoreAfter: 1 }).catch((err) => {
+    console.warn('[terminals] could not list tmux sessions:', err instanceof Error ? err.message : err);
+    return new Set<string>();
+  });
+  sessions.markStaleAfterRestart(live);
+
+  const search = new SearchIndex(db);
+  const indexers = [...adapters.values()].map(adapter => new Indexer(adapter, store, sessions, search, () => {
+    store.emit('change', { type: 'indexing', indexing: indexer.state });
+  }));
+  const indexer = {
+    get state() {
+      return indexers.reduce((a, i) => ({ done: a.done + i.state.done, total: a.total + i.state.total, running: a.running || i.state.running }), { done: 0, total: 0, running: false });
+    },
+  };
+
+  // Summarization runs on the user's Claude Code login, through headless `claude -p`.
+  const summarizer = detected.bin
+    ? new ClaudeCliRunner(detected.bin, config.summaries.model, path.join(config.home, 'tmp', 'summarizer'))
+    : null;
+  const memory = new MemoryStore(config.memoryDir);
+  const requireMemoryApproval = () => settings.get().memoryRequireApproval;
+  const extractor = summarizer && config.extraction.auto ? new Extractor(summarizer, memory, requireMemoryApproval) : null;
+  const episodes = new EpisodeService(db, store, search, adapters, memory, summarizer, config.summaries, extractor);
+  const memoryChanged = () => store.emit('change', { type: 'memory' });
+  const mcp = new McpServer(memory, db, '0.1.0', memoryChanged, requireMemoryApproval);
+  sessions.onEnded = (id) => episodes.onSessionEnded(id);
+
+  const notifier = new Notifier(store, settings);
+  sessions.onEvent = (prev, row, event) => notifier.sessionEvent(prev, row, event);
+  const accounts = new IntegrationAccounts(db, config.token, config.port);
+  const orchestration = new Orchestrator(
+    db,
+    config.home,
+    new CliProviders(adapters, cwd => settings.resolveGeminiApiKey(cwd).key),
+    accounts,
+    (summary, run) => store.emit('change', { type: 'orchestration', summary, run }),
+  );
+  const app = await buildServer({
+    accounts,
+    orchestration,
+    config,
+    store,
+    sessions,
+    terminals,
+    indexer,
+    adapters,
+    search,
+    episodes,
+    memory,
+    mcp,
+    settings,
+    notifier,
+  });
+
+  try {
+    await app.listen({ host: config.host, port: config.port });
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException).code;
+    if (code === 'EADDRINUSE') {
+      console.error(`Port ${config.port} is in use. Another AgentVan may be running; set a different port with AGENTVAN_PORT.`);
+    } else {
+      console.error(err);
+    }
+    process.exit(1);
+  }
+
+  orchestration.recover();
+  for (const i of indexers) void i.start();
+
+  // Files in the store can also be edited outside the panel: changes are announced to
+  // panels and committed. The daemon's own writes are already committed, so the second
+  // commit is a no-op.
+  fs.mkdirSync(config.memoryDir, { recursive: true });
+  let memoryTimer: NodeJS.Timeout | null = null;
+  let memoryWatcher: fs.FSWatcher | null = null;
+  try {
+    memoryWatcher = fs.watch(config.memoryDir, { recursive: true }, (_event, name) => {
+      if (!name || name.startsWith('.git') || name.endsWith('.tmp')) return;
+      if (memoryTimer) clearTimeout(memoryTimer);
+      memoryTimer = setTimeout(() => {
+        memoryChanged();
+        void memory.commit('edit: change made outside the panel');
+      }, 500);
+    });
+    memoryWatcher.on('error', () => {});
+  } catch {
+    // If the watch couldn't be set up, changes show on the next panel refresh.
+  }
+  const watchdog = new Watchdog(tmux, store, sessions, adapters);
+  const reconcileTimer = setInterval(() => {
+    void terminals
+      .reconcile()
+      .then(() => watchdog.tick())
+      .catch(() => {});
+  }, RECONCILE_MS);
+  const sweepTimer = setInterval(() => {
+    sessions.sweepExternal();
+    episodes.sweep();
+  }, SWEEP_MS);
+
+  const base = `http://${config.host}:${config.dev ? 5173 : config.port}`;
+  console.log('');
+  console.log(`  AgentVan is running${detected.version ? ` · ${detected.version}` : ''}`);
+  console.log(`  Panel:     ${base}/auth?token=${config.token}`);
+  console.log(`  Data:      ${config.home}`);
+  console.log(
+    `  Summaries: ${!summarizer ? 'off (claude not found)' : config.summaries.auto ? `automatic, model ${config.summaries.model}` : 'manual only'}`,
+  );
+  console.log(`  Memory:    ${config.memoryDir}${extractor ? ' · extracting proposals from summaries' : ''}`);
+  console.log('');
+
+  let stopping = false;
+  const shutdown = async () => {
+    if (stopping) return;
+    stopping = true;
+    clearInterval(reconcileTimer);
+    clearInterval(sweepTimer);
+    for (const i of indexers) i.stop();
+    episodes.stop();
+    await orchestration.stop();
+    memoryWatcher?.close();
+    if (memoryTimer) clearTimeout(memoryTimer);
+    // tmux sessions are left alone: terminals outlive the daemon.
+    await app.close().catch(() => {});
+    db.close();
+    process.exit(0);
+  };
+  process.on('SIGINT', () => void shutdown());
+  process.on('SIGTERM', () => void shutdown());
+}
+
+main().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});

@@ -1,0 +1,726 @@
+import { git as orchestrationGit } from './orchestration/workspace.ts';
+import type { Orchestrator } from './orchestration/service.ts';
+import type { IntegrationConnectRequest } from '@agentvan/shared';
+import type { IntegrationAccounts } from './integrations/accounts.ts';
+import { IntegrationError } from './integrations/providers.ts';
+import type { RunOptions } from '@agentvan/shared';
+import { execFile } from 'node:child_process';
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import { ConfigError } from './adapters/claude-code/project-config.ts';
+import type {
+  AgentVanMemoryResponse,
+  ContextReport,
+  ProjectConfigChange,
+  EpisodeResponse,
+  EventsClientMessage,
+  LaunchRequest,
+  MemoryActionRequest,
+  MemoryBulkRequest,
+  MemoryCreateRequest,
+  MemoryFields,
+  MemoryProjectDTO,
+  MemoryResponse,
+  ProjectDTO,
+  SearchResponse,
+  ServerMessage,
+  SettingsDTO,
+  SettingsUpdateRequest,
+  SummarizeRequest,
+  StateSnapshot,
+  TermClientMessage,
+  TranscriptResponse,
+} from '@agentvan/shared';
+import cookie from '@fastify/cookie';
+import fastifyStatic from '@fastify/static';
+import websocket from '@fastify/websocket';
+import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from 'fastify';
+import type { AgentAdapter } from './adapters/types.ts';
+import type { Config } from './config.ts';
+import type { EpisodeService } from './episodes.ts';
+import type { Indexer } from './indexer.ts';
+import type { McpContext, McpServer } from './mcp.ts';
+import { MemoryError, type MemoryStore } from './memory-store.ts';
+import type { SearchIndex } from './search.ts';
+import type { SessionService } from './sessions.ts';
+import type { Notifier } from './notifier.ts';
+import { isEffort, isModel, SettingsError, type Settings } from './settings.ts';
+import { SleepController, SleepError } from './sleep.ts';
+import { type Store, toSessionDTO } from './store.ts';
+import { LaunchError, type TerminalManager } from './terminals.ts';
+import { expandHome } from './util.ts';
+
+const COOKIE = 'agentvan_token';
+const TERMINAL_ID = /^t[0-9a-f]{8}$/;
+
+export interface ServerDeps {
+  accounts: IntegrationAccounts;
+  orchestration: Orchestrator;
+  config: Config;
+  store: Store;
+  sessions: SessionService;
+  terminals: TerminalManager;
+  indexer: Pick<Indexer, 'state'>;
+  adapters: Map<string, AgentAdapter>;
+  search: SearchIndex;
+  episodes: EpisodeService;
+  memory: MemoryStore;
+  mcp: McpServer;
+  settings: Settings;
+  notifier: Notifier;
+  sleep?: SleepController;
+}
+
+function safeEqual(a: string, b: string): boolean {
+  const x = Buffer.from(a);
+  const y = Buffer.from(b);
+  return x.length === y.length && crypto.timingSafeEqual(x, y);
+}
+
+export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
+  const { config, store, sessions, terminals, indexer, adapters, search, episodes, memory, mcp, settings, notifier } = deps;
+  const sleep = deps.sleep ?? new SleepController();
+  const app = Fastify({ logger: false, bodyLimit: 8 * 1024 * 1024 });
+
+  await app.register(cookie);
+  await app.register(websocket, { options: { maxPayload: 1024 * 1024 } });
+
+  // Don't fail clients that send a content-type on a bodyless request (e.g. DELETE).
+  app.addContentTypeParser('application/json', { parseAs: 'string' }, (_req, body, done) => {
+    const text = typeof body === 'string' ? body : '';
+    if (!text.trim()) return done(null, undefined);
+    try {
+      done(null, JSON.parse(text));
+    } catch {
+      const err = new Error('Invalid JSON') as Error & { statusCode?: number };
+      err.statusCode = 400;
+      done(err, undefined);
+    }
+  });
+
+  const allowedHosts = new Set(config.allowedOrigins.map((o) => new URL(o).host));
+  const hasToken = (req: FastifyRequest) => {
+    const value = req.cookies[COOKIE];
+    return typeof value === 'string' && safeEqual(value, config.token);
+  };
+
+  // An exposed web terminal means remote code execution. Three defences:
+  //  1. Host check: blocks access from another domain via DNS rebinding.
+  //  2. Origin check: blocks other sites from sending requests or opening WebSockets to this server.
+  //  3. Token cookie: blocks other users on the same machine.
+  app.addHook('onRequest', async (req, reply) => {
+    const host = req.headers.host ?? '';
+    if (!allowedHosts.has(host)) return reply.code(403).send({ error: 'forbidden host' });
+
+    const url = req.url.split('?')[0] ?? '';
+    const origin = req.headers.origin;
+
+    if (url.startsWith('/hooks/') || url === '/mcp') {
+      // Hooks and MCP calls come from the agent process, not a browser; requests carrying an Origin are rejected.
+      if (origin) return reply.code(403).send({ error: 'forbidden origin' });
+      return;
+    }
+
+    const isApi = url.startsWith('/api/') || url.startsWith('/ws/');
+    if (!isApi) return; // Static files, /auth and the state-validated OAuth callback.
+
+    if (origin && !config.allowedOrigins.includes(origin)) return reply.code(403).send({ error: 'forbidden origin' });
+    if ((url.startsWith('/ws/') || req.method !== 'GET') && !origin) {
+      return reply.code(403).send({ error: 'origin required' });
+    }
+    if (!hasToken(req)) return reply.code(401).send({ error: 'unauthorized' });
+  });
+
+  app.get('/auth', async (req: FastifyRequest<{ Querystring: { token?: string } }>, reply) => {
+    const token = req.query.token ?? '';
+    if (!safeEqual(token, config.token)) return reply.code(401).type('text/plain').send('Invalid token.');
+    reply.setCookie(COOKIE, config.token, {
+      httpOnly: true,
+      sameSite: 'strict',
+      path: '/',
+      maxAge: 60 * 60 * 24 * 365,
+    });
+    return reply.redirect('/');
+  });
+
+  app.get('/api/integrations', async () => ({ accounts: deps.accounts.list(), slackRedirectUri: deps.accounts.redirectUri('slack') }));
+  app.post<{ Body: IntegrationConnectRequest }>('/api/integrations/connect', async (req, reply) => {
+    reply.header('cache-control', 'no-store');
+    try { return deps.accounts.start(req.body); }
+    catch (error) {
+      if (error instanceof IntegrationError) return reply.code(error.status).send({ error: error.message });
+      return reply.code(500).send({ error: 'Could not start authorization.' });
+    }
+  });
+  app.get<{ Params: { id: string } }>('/api/integrations/connect/:id', async (req, reply) => {
+    reply.header('cache-control', 'no-store');
+    return deps.accounts.status(req.params.id);
+  });
+  app.delete<{ Params: { id: string } }>('/api/integrations/:id', async (req) => {
+    deps.accounts.disconnect(req.params.id);
+    return { ok: true };
+  });
+  app.get<{ Params: { provider: string }; Querystring: { state?: string; code?: string } }>('/integrations/callback/:provider', async (req, reply) => {
+    const result = await deps.accounts.complete(req.params.provider, req.query.state, req.query.code);
+    reply.header('cache-control', 'no-store').header('referrer-policy', 'no-referrer').type('text/plain; charset=utf-8');
+    if (result.status === 'failed') return reply.code(400).send(result.error);
+    return reply.send('Account connected. Return to AgentVan to assign it to an agent.');
+  });
+
+  // --- hook intake ---
+
+  app.post('/hooks/:agent', async (req: FastifyRequest<{ Params: { agent: string } }>, reply) => {
+    const adapter = adapters.get(req.params.agent);
+    if (!adapter) return reply.code(404).send();
+    const headers: Record<string, string | undefined> = {};
+    for (const [key, value] of Object.entries(req.headers)) headers[key] = Array.isArray(value) ? value[0] : value;
+    try {
+      for (const envelope of adapter.parseEvent(req.body, headers)) sessions.handleEvent(envelope);
+    } catch (err) {
+      // The hook response must never stall or break the agent.
+      console.error('[hooks] failed to handle event:', err);
+    }
+    // Empty body: the SessionStart command hook's output is added to the context,
+    // so nothing should be written when there is no injection.
+    return reply.code(200).send();
+  });
+
+  // --- state ---
+
+  const snapshot = (): StateSnapshot => ({
+    sessions: store.listSessions().map(toSessionDTO),
+    removedHistory: store.listRemovedHistory(),
+    terminals: store.listTerminals({ openOnly: true }),
+    indexing: indexer.state,
+    episodes: episodes.list(),
+    orchestrationRuns: deps.orchestration?.summaries() ?? [],
+  });
+
+  app.get('/api/state', async () => snapshot());
+
+  app.delete('/api/history', async (req: FastifyRequest<{ Querystring: { cwd?: string } }>, reply) => {
+    const { cwd } = req.query;
+    if (typeof cwd !== 'string') return reply.code(400).send({ error: 'Choose a project to remove from history.' });
+    return { sessionIds: store.removeProjectHistory(cwd) };
+  });
+
+  app.get('/api/projects', async (): Promise<ProjectDTO[]> => {
+    const byPath = new Map<string, ProjectDTO>();
+    for (const row of store.listSessions()) {
+      const dto = toSessionDTO(row);
+      const projectCwd = dto.projectCwd;
+      if (!projectCwd) continue;
+      const existing = byPath.get(projectCwd);
+      if (existing) {
+        existing.sessionCount += 1;
+        if (dto.lastActivityAt && (!existing.lastActivityAt || dto.lastActivityAt > existing.lastActivityAt)) {
+          existing.lastActivityAt = dto.lastActivityAt;
+        }
+      } else {
+        byPath.set(projectCwd, {
+          path: projectCwd,
+          name: path.basename(projectCwd),
+          sessionCount: 1,
+          lastActivityAt: dto.lastActivityAt,
+        });
+      }
+    }
+    return [...byPath.values()]
+      .filter((p) => fs.existsSync(p.path))
+      .sort((a, b) => (b.lastActivityAt ?? '').localeCompare(a.lastActivityAt ?? ''));
+  });
+
+  // When the panel runs in a browser the folder picker is opened by the daemon (the desktop app uses its own dialog).
+  app.post('/api/pick-directory', async (req: FastifyRequest<{ Body: { defaultPath?: unknown } }>, reply) => {
+    if (process.platform !== 'darwin') return reply.code(501).send({ error: 'The folder picker is only supported on macOS.' });
+    const raw = req.body?.defaultPath;
+    const start = typeof raw === 'string' && raw && fs.existsSync(raw) && fs.statSync(raw).isDirectory() ? raw : '';
+    try {
+      return { path: await chooseFolder(start) };
+    } catch (err) {
+      console.error('[pick-directory] could not open folder picker:', err);
+      return reply.code(500).send({ error: 'Could not open the folder picker.' });
+    }
+  });
+
+  app.get('/api/orchestration/project', async (req: FastifyRequest<{ Querystring: { cwd?: string } }>, reply) => {
+    try {
+      const cwd = req.query.cwd;
+      if (!cwd || !path.isAbsolute(cwd)) throw new Error('Choose a Git repository.');
+      const changes = await orchestrationGit(cwd, ['status', '--short', '--untracked-files=normal']);
+      return { changes };
+    } catch (err) { return reply.code(400).send({ error: (err as Error).message }); }
+  });
+  app.get('/api/orchestration/resources', async (req: FastifyRequest<{ Querystring: { cwd?: string } }>) =>
+    deps.orchestration.providers.inventory(req.query.cwd ?? ''));
+  app.get('/api/orchestration/runs', async () => deps.orchestration.summaries());
+  app.get('/api/orchestration/runs/:id', async (req: FastifyRequest<{ Params: { id: string } }>, reply) => {
+    try { return deps.orchestration.get(req.params.id); }
+    catch { return reply.code(404).send({ error: 'Unknown run.' }); }
+  });
+  app.post('/api/orchestration/runs', async (req: FastifyRequest<{ Body: RunOptions }>, reply) => {
+    try { return await deps.orchestration.create(req.body); }
+    catch (err) { return reply.code(400).send({ error: (err as Error).message }); }
+  });
+  app.post('/api/orchestration/runs/:id', async (req: FastifyRequest<{ Params: { id: string }; Body: Parameters<Orchestrator['action']>[1] }>, reply) => {
+    try { return await deps.orchestration.action(req.params.id, req.body); }
+    catch (err) { return reply.code(409).send({ error: (err as Error).message }); }
+  });
+
+  // --- terminals ---
+  app.get('/api/agents/:agent/models', async (req: FastifyRequest<{ Params: { agent: string } }>) => {
+    return await adapters.get(req.params.agent)?.listModels?.() ?? [];
+  });
+
+  app.post('/api/terminals', async (req: FastifyRequest<{ Body: LaunchRequest }>, reply) => {
+    try {
+      return await terminals.create(req.body ?? ({} as LaunchRequest));
+    } catch (err) {
+      if (err instanceof LaunchError) return reply.code(400).send({ error: err.message });
+      console.error('[terminals] launch failed:', err);
+      return reply.code(500).send({ error: 'Could not launch the terminal.' });
+    }
+  });
+
+  app.delete('/api/terminals/:id', async (req: FastifyRequest<{ Params: { id: string } }>, reply) => {
+    if (!TERMINAL_ID.test(req.params.id)) return reply.code(400).send({ error: 'invalid id' });
+    await terminals.kill(req.params.id);
+    return { ok: true };
+  });
+
+  // --- sessions ---
+
+  app.post('/api/sessions/:id/seen', async (req: FastifyRequest<{ Params: { id: string } }>) => {
+    sessions.markSeen(req.params.id);
+    return { ok: true };
+  });
+
+  app.get(
+    '/api/sessions/:id/transcript',
+    async (
+      req: FastifyRequest<{ Params: { id: string }; Querystring: { limit?: string; around?: string } }>,
+      reply: FastifyReply,
+    ): Promise<TranscriptResponse | undefined> => {
+      const row = store.getSession(req.params.id);
+      if (!row?.transcriptPath) return reply.code(404).send({ error: 'No transcript.' });
+      const adapter = adapters.get(row.agentKind);
+      if (!adapter) return reply.code(404).send({ error: 'No adapter.' });
+      const limit = Math.min(1000, Math.max(1, Number(req.query.limit ?? 300) || 300));
+      try {
+        const window = await adapter.readItems(row.transcriptPath, { limit, around: req.query.around || undefined });
+        return { sessionId: row.id, ...window };
+      } catch {
+        return reply.code(404).send({ error: 'Could not read the transcript.' });
+      }
+    },
+  );
+
+  // --- per-session load selection (docs/10-session-load-selection.md) ---
+
+  // The launcher can open a session in any directory, so no known project is required; the directory must exist.
+  app.get('/api/launch-options', async (req: FastifyRequest<{ Querystring: { cwd?: string } }>, reply) => {
+    const raw = req.query.cwd;
+    const cwd = typeof raw === 'string' && raw ? path.resolve(expandHome(raw)) : null;
+    const adapter = [...adapters.values()].find((a) => a.readLaunchOptions);
+    if (!cwd || !adapter?.readLaunchOptions) return reply.code(404).send({ error: 'No options.' });
+    try {
+      if (!fs.statSync(cwd).isDirectory()) throw new Error();
+    } catch {
+      return reply.code(404).send({ error: `Directory not found: ${cwd}` });
+    }
+    return adapter.readLaunchOptions(cwd);
+  });
+
+  // --- project settings ---
+
+  // Only known projects (directories with at least one session) are written to.
+  const knownProject = (cwd: unknown): string | null => {
+    if (typeof cwd !== 'string' || !cwd) return null;
+    return store.listSessions().some((row) => toSessionDTO(row).projectCwd === cwd || row.cwd === cwd) ? cwd : null;
+  };
+  const configAdapter = () => [...adapters.values()].find((a) => a.readProjectConfig && a.applyProjectConfig);
+
+  app.get('/api/project-config', async (req: FastifyRequest<{ Querystring: { cwd?: string } }>, reply) => {
+    const cwd = knownProject(req.query.cwd);
+    const adapter = configAdapter();
+    if (!cwd || !adapter?.readProjectConfig) return reply.code(404).send({ error: 'This directory is not a known project.' });
+    return adapter.readProjectConfig(cwd);
+  });
+
+  app.post(
+    '/api/project-config',
+    async (req: FastifyRequest<{ Body: { cwd?: string; change?: ProjectConfigChange } }>, reply) => {
+      const cwd = knownProject(req.body?.cwd);
+      const adapter = configAdapter();
+      if (!cwd || !adapter?.applyProjectConfig) return reply.code(404).send({ error: 'This directory is not a known project.' });
+      if (!req.body?.change) return reply.code(400).send({ error: 'No change specified.' });
+      try {
+        return adapter.applyProjectConfig(cwd, req.body.change);
+      } catch (err) {
+        if (err instanceof ConfigError) return reply.code(400).send({ error: err.message });
+        console.error('[config] failed to write setting:', err);
+        return reply.code(500).send({ error: 'Could not write the setting.' });
+      }
+    },
+  );
+
+  // --- context inspector ---
+
+  // The report reads the whole transcript; it isn't recomputed while the file is unchanged.
+  const reports = new Map<string, { size: number; report: ContextReport }>();
+  app.get('/api/sessions/:id/context', async (req: FastifyRequest<{ Params: { id: string } }>, reply) => {
+    const row = store.getSession(req.params.id);
+    if (!row?.transcriptPath) return reply.code(404).send({ error: 'This session has no transcript.' });
+    const adapter = adapters.get(row.agentKind);
+    if (!adapter?.inspect) return reply.code(404).send({ error: 'No context breakdown for this agent.' });
+    try {
+      const { size } = await fs.promises.stat(row.transcriptPath);
+      const cached = reports.get(row.id);
+      if (cached?.size === size) return cached.report;
+      const report = await adapter.inspect(row.id, row.transcriptPath);
+      // Keep the few most recently viewed reports.
+      if (reports.size >= 50) reports.clear();
+      reports.set(row.id, { size, report });
+      return report;
+    } catch (err) {
+      console.error('[inspect] failed to build report:', err);
+      return reply.code(500).send({ error: 'Could not build the context breakdown.' });
+    }
+  });
+
+  // --- memory MCP server ---
+
+  app.post('/mcp', async (req, reply) => {
+    // The calling session is found from the terminal id; for calls from outside the panel the project is unknown.
+    const header = req.headers['x-agentvan-terminal'];
+    const terminalId = (Array.isArray(header) ? header[0] : header)?.trim();
+    const terminal = terminalId && TERMINAL_ID.test(terminalId) ? store.getTerminal(terminalId) : null;
+    const session = terminal?.currentSessionId ? store.getSession(terminal.currentSessionId) : null;
+    const ctx: McpContext = {
+      sessionId: session?.id ?? null,
+      cwd: session?.cwd ?? terminal?.cwd ?? null,
+      agentKind: session?.agentKind ?? terminal?.agentKind ?? null,
+    };
+
+    const body = req.body;
+    if (Array.isArray(body)) {
+      const replies = (await Promise.all(body.map((m) => mcp.handle(m, ctx)))).filter((m) => m !== null);
+      return replies.length ? reply.send(replies) : reply.code(202).send();
+    }
+    const response = await mcp.handle(body, ctx);
+    return response === null ? reply.code(202).send() : reply.send(response);
+  });
+  // No server-to-client stream is offered; the transport specifies signalling this with 405.
+  app.get('/mcp', async (_req, reply) => reply.code(405).header('allow', 'POST').send());
+  app.delete('/mcp', async (_req, reply) => reply.code(405).header('allow', 'POST').send());
+
+  // --- AgentVan memory store ---
+
+  const memoryChanged = () => store.emit('change', { type: 'memory' });
+  const guarded = async <T>(reply: FastifyReply, task: () => Promise<T>) => {
+    try {
+      const result = await task();
+      memoryChanged();
+      return result;
+    } catch (err) {
+      if (err instanceof MemoryError) return reply.code(400).send({ error: err.message });
+      console.error('[memory] operation failed:', err);
+      return reply.code(500).send({ error: 'Memory operation failed.' });
+    }
+  };
+
+  app.get(
+    '/api/agentvan-memory',
+    async (): Promise<AgentVanMemoryResponse> => ({ memories: memory.list(), scopes: memory.scopes(), root: memory.root }),
+  );
+
+  app.post('/api/agentvan-memory', async (req: FastifyRequest<{ Body: MemoryCreateRequest }>, reply) =>
+    guarded(reply, () => {
+      const { scope, ...fields } = req.body ?? ({} as MemoryCreateRequest);
+      return memory.create(String(scope ?? ''), fields as MemoryFields);
+    }),
+  );
+
+  app.put('/api/agentvan-memory', async (req: FastifyRequest<{ Body: { id: string; edits: Partial<MemoryFields> } }>, reply) =>
+    guarded(reply, () => memory.edit(String(req.body?.id ?? ''), req.body?.edits ?? {})),
+  );
+
+  app.post('/api/agentvan-memory/action', async (req: FastifyRequest<{ Body: MemoryActionRequest }>, reply) =>
+    guarded(reply, () => {
+      const { id, action, edits } = req.body ?? ({} as MemoryActionRequest);
+      switch (action) {
+        case 'approve':
+          return memory.approve(String(id), edits ?? {});
+        case 'reject':
+          return memory.reject(String(id));
+        case 'archive':
+          return memory.archive(String(id));
+        case 'restore':
+          return memory.restore(String(id));
+        case 'keep':
+          return memory.keep(String(id));
+        default:
+          throw new MemoryError('Unknown action.');
+      }
+    }),
+  );
+
+  app.post('/api/agentvan-memory/bulk', async (req: FastifyRequest<{ Body: MemoryBulkRequest }>, reply) =>
+    guarded(reply, async () => {
+      const { ids, action } = req.body ?? ({} as MemoryBulkRequest);
+      if (action !== 'approve' && action !== 'reject') throw new MemoryError('Unknown action.');
+      if (!Array.isArray(ids) || ids.length === 0) throw new MemoryError('No records given.');
+      return memory.bulk(action, ids.map(String));
+    }),
+  );
+
+  // --- session summary ---
+
+  app.get('/api/sessions/:id/episode', async (req: FastifyRequest<{ Params: { id: string } }>): Promise<EpisodeResponse> =>
+    episodes.get(req.params.id),
+  );
+
+  app.post(
+    '/api/sessions/:id/episode',
+    async (req: FastifyRequest<{ Params: { id: string }; Body: SummarizeRequest | undefined }>, reply) => {
+      const { model, effort } = req.body ?? {};
+      if (model !== undefined && !isModel(model)) return reply.code(400).send({ error: 'Unknown model.' });
+      if (effort !== undefined && (!model || !isEffort(effort))) {
+        return reply.code(400).send({ error: 'Unknown effort level.' });
+      }
+      const result = episodes.request(req.params.id, model, effort);
+      if (!result.ok) return reply.code(400).send({ error: result.reason });
+      return episodes.get(req.params.id);
+    },
+  );
+
+  // --- settings ---
+
+  app.get('/api/settings', async (): Promise<SettingsDTO> => settings.get());
+
+  app.put('/api/settings', async (req: FastifyRequest<{ Body: SettingsUpdateRequest | undefined }>, reply) => {
+    try {
+      const updated = settings.update(req.body ?? {});
+      store.emit('change', { type: 'settings', settings: updated });
+      return updated;
+    } catch (err) {
+      if (err instanceof SettingsError) return reply.code(400).send({ error: err.message });
+      throw err;
+    }
+  });
+
+  // --- macOS sleep control (`sudo pmset -a disablesleep 0|1`) ---
+
+  app.get('/api/system/sleep', async (_req, reply) => {
+    try {
+      return await sleep.get();
+    } catch (err) {
+      if (err instanceof SleepError) return reply.code(err.status).send({ error: err.message });
+      console.error('[sleep] failed to read status:', err);
+      return reply.code(500).send({ error: 'Could not read sleep status.' });
+    }
+  });
+
+  app.put('/api/system/sleep', async (req: FastifyRequest<{ Body: { sleepDisabled?: unknown } | undefined }>, reply) => {
+    if (typeof req.body?.sleepDisabled !== 'boolean') {
+      return reply.code(400).send({ error: 'sleepDisabled must be a boolean.' });
+    }
+    try {
+      const updated = await sleep.set(req.body.sleepDisabled);
+      store.emit('change', { type: 'sleep', sleep: updated });
+      return updated;
+    } catch (err) {
+      if (err instanceof SleepError) return reply.code(err.status).send({ error: err.message });
+      console.error('[sleep] failed to update status:', err);
+      return reply.code(500).send({ error: 'Could not update sleep setting.' });
+    }
+  });
+
+  // --- search ---
+
+  app.get('/api/search', async (req: FastifyRequest<{ Querystring: { q?: string } }>): Promise<SearchResponse> => {
+    const query = String(req.query.q ?? '').slice(0, 200);
+    return search.search(query);
+  });
+
+  // --- built-in memory (read-only) ---
+
+  app.get('/api/memory', async (): Promise<MemoryResponse> => {
+    // Map the agent's project directory name to a working directory by looking at the sessions in it.
+    const slug = (p: string) => p.replace(/[^A-Za-z0-9]/g, '-');
+    const pathByDir = new Map<string, string>();
+    for (const row of store.listSessions()) {
+      const cwd = row.cwd ?? row.summary?.cwd;
+      if (!row.transcriptPath || !cwd) continue;
+      const dir = path.basename(path.dirname(row.transcriptPath));
+      // If the directory name derives from the path itself it's an exact match; otherwise the first one seen will do.
+      if (slug(cwd) === dir || !pathByDir.has(dir)) pathByDir.set(dir, cwd);
+    }
+
+    const projects: MemoryProjectDTO[] = [];
+    let indexLimit = { lines: 200, bytes: 25_000 };
+    for (const adapter of adapters.values()) {
+      if (!adapter.listNativeMemory) continue;
+      if (adapter.nativeMemoryIndexLimit) indexLimit = adapter.nativeMemoryIndexLimit;
+      for (const project of await adapter.listNativeMemory()) {
+        projects.push({
+          dir: project.dir,
+          path: pathByDir.get(project.dir) ?? null,
+          index: project.index,
+          memories: project.memories.map((m) => ({ ...m, id: `${project.dir}/${m.file}`, projectDir: project.dir })),
+        });
+      }
+    }
+    projects.sort((a, b) => b.memories.length - a.memories.length);
+    return { projects, indexLimit };
+  });
+
+  // --- WebSocket ---
+
+  app.get('/ws/events', { websocket: true }, (socket) => {
+    const send = (message: ServerMessage) => {
+      if (socket.readyState === socket.OPEN) socket.send(JSON.stringify(message));
+    };
+    send({ type: 'snapshot', ...snapshot() });
+    store.on('change', send);
+    notifier.panelConnected(socket);
+    socket.on('message', (data: Buffer) => {
+      try {
+        const message = JSON.parse(data.toString()) as EventsClientMessage;
+        if (message?.type === 'hello') notifier.panelCapability(socket, message.canNotify === true);
+      } catch {
+        // unrecognized message
+      }
+    });
+    const closed = () => {
+      store.off('change', send);
+      notifier.panelClosed(socket);
+    };
+    socket.on('close', closed);
+    socket.on('error', closed);
+  });
+
+  app.get(
+    '/ws/term/:id',
+    { websocket: true },
+    (socket, req: FastifyRequest<{ Params: { id: string }; Querystring: { cols?: string; rows?: string } }>) => {
+      const id = req.params.id;
+      const terminal = TERMINAL_ID.test(id) ? store.getTerminal(id) : null;
+      if (!terminal || terminal.closedAt) {
+        socket.close(4404, 'no terminal');
+        return;
+      }
+
+      let term: ReturnType<TerminalManager['attach']>;
+      try {
+        term = terminals.attach(id, Number(req.query.cols ?? 120), Number(req.query.rows ?? 32));
+      } catch (err) {
+        console.error('[term] attach failed:', err);
+        socket.close(4500, 'attach failed');
+        return;
+      }
+
+      let closed = false;
+      term.onData((data) => {
+        if (socket.readyState === socket.OPEN) socket.send(data);
+      });
+      term.onExit(() => {
+        closed = true;
+        // The tmux client can end while the terminal stays open (the tmux server was lost
+        // and the terminal is being restored, or the client was detached): the panel
+        // reconnects, and gets 4404 once the terminal is closed.
+        const open = !store.getTerminal(id)?.closedAt;
+        if (socket.readyState === socket.OPEN) socket.close(open ? 4001 : 1000, open ? 'detached' : 'terminal closed');
+      });
+
+      socket.on('message', (raw) => {
+        let message: TermClientMessage;
+        try {
+          message = JSON.parse(raw.toString()) as TermClientMessage;
+        } catch {
+          return;
+        }
+        if (message.t === 'i' && typeof message.d === 'string') {
+          term.write(message.d);
+          if (message.d.includes('\r')) sessions.userAnswered(id);
+        } else if (message.t === 'r') {
+          const cols = Number(message.cols);
+          const rows = Number(message.rows);
+          if (Number.isFinite(cols) && Number.isFinite(rows) && cols >= 20 && rows >= 5 && cols <= 500 && rows <= 300) {
+            try {
+              term.resize(Math.floor(cols), Math.floor(rows));
+            } catch {
+              // the pty may have closed
+            }
+          }
+        }
+      });
+
+      const detach = () => {
+        if (closed) return;
+        closed = true;
+        // Only this tmux client detaches; the session keeps running.
+        term.kill();
+      };
+      socket.on('close', detach);
+      socket.on('error', detach);
+    },
+  );
+
+  // --- web UI ---
+
+  if (fs.existsSync(path.join(config.webDist, 'index.html'))) {
+    // wildcard must stay on: when off the file list is read once at startup, and newly named (hashed)
+    // files from an `npm run build` run while the daemon is up can't be found.
+    await app.register(fastifyStatic, { root: config.webDist });
+    app.setNotFoundHandler((req, reply) => {
+      const url = req.url.split('?')[0] ?? '';
+      if (
+        req.method === 'GET' &&
+        // Returning index.html for a missing asset leads to a silent blank screen in the browser.
+        !url.startsWith('/assets/') &&
+        !url.startsWith('/api/') &&
+        !url.startsWith('/ws/') &&
+        !url.startsWith('/hooks/') &&
+        url !== '/mcp'
+      ) {
+        return reply.sendFile('index.html');
+      }
+      return reply.code(404).send({ error: 'not found' });
+    });
+  } else {
+    app.get('/', async (_req, reply) =>
+      reply
+        .type('text/plain; charset=utf-8')
+        .send('The web UI is not built. Run `npm run build`, or use `npm run dev` for development.'),
+    );
+  }
+
+  return app;
+}
+
+/** Opens the macOS folder picker; returns null if cancelled. */
+function chooseFolder(defaultPath: string): Promise<string | null> {
+  const script = [
+    'on run argv',
+    'activate',
+    'if (item 1 of argv) is not "" then',
+    'return POSIX path of (choose folder with prompt "Choose project directory" default location (POSIX file (item 1 of argv)))',
+    'end if',
+    'return POSIX path of (choose folder with prompt "Choose project directory")',
+    'end run',
+  ];
+  const args = script.flatMap((line) => ['-e', line]);
+  return new Promise((resolve, reject) => {
+    execFile('/usr/bin/osascript', [...args, defaultPath], { timeout: 10 * 60_000 }, (err, stdout, stderr) => {
+      if (err) {
+        // -128: user cancelled
+        if (/-128/.test(stderr)) return resolve(null);
+        return reject(err);
+      }
+      const picked = stdout.trim();
+      resolve(picked ? picked.replace(/(.)\/+$/, '$1') : null);
+    });
+  });
+}

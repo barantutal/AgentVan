@@ -1,0 +1,85 @@
+{
+  "name": "@agentvan/desktop",
+  "productName": "AgentVan",
+  "version": "0.1.0",
+  "private": true,
+  "description": "AgentVan desktop app",
+  "license": "MIT",
+  "type": "module",
+  "homepage": "https://github.com/barantutal/agentvan",
+  "main": "src/main.js",
+  "scripts": {
+    "start": "electron .",
+    "dist": "node scripts/stage.mjs darwin && electron-builder --mac",
+    "dist:linux": "node scripts/stage.mjs linux && electron-builder --linux --x64"
+  },
+  "devDependencies": {
+    "electron": "45.3.3",
+    "electron-builder": "^26.18.0",
+    "esbuild": "^0.28.2"
+  },
+  "build": {
+    "appId": "dev.agentvan.desktop",
+    "productName": "AgentVan",
+    "directories": {
+      "output": "release",
+      "buildResources": "build"
+    },
+    "files": [
+      "src/**",
+      "package.json"
+    ],
+    "npmRebuild": false,
+    "mac": {
+      "category": "public.app-category.developer-tools",
+      "target": [
+        {
+          "target": "zip",
+          "arch": [
+            "arm64",
+            "x64"
+          ]
+        }
+      ],
+      "identity": null,
+      "icon": "build/icon.png",
+      "artifactName": "AgentVan-${version}-mac-${arch}.${ext}"
+    },
+    "linux": {
+      "target": [
+        "deb",
+        "tar.gz"
+      ],
+      "category": "Development",
+      "icon": "build/icon.png",
+      "executableName": "agentvan",
+      "maintainer": "AgentVan",
+      "artifactName": "AgentVan-${version}-linux-${arch}.${ext}"
+    },
+    "extraResources": [
+      {
+        "from": "stage",
+        "to": "agentvan"
+      }
+    ],
+    "deb": {
+      "depends": [
+        "libgtk-3-0",
+        "libnotify4",
+        "libnss3",
+        "libxss1",
+        "libxtst6",
+        "xdg-utils",
+        "libatspi2.0-0",
+        "libuuid1",
+        "libsecret-1-0",
+        "libasound2t64 | libasound2",
+        "libgbm1",
+        "tmux",
+        "git",
+        "curl"
+      ]
+    },
+    "afterPack": "scripts/adhoc-sign.cjs"
+  }
+}

@@ -1,0 +1,264 @@
+<img src="apps/web/public/logo.svg" width="64" height="64" alt="AgentVan logo">
+
+# AgentVan
+
+A local-first control panel, cross-session memory engine, and Git worktree orchestrator for coding agents (**Claude Code**, **OpenAI Codex**, **Google Gemini CLI**, and **Google Antigravity CLI**).
+
+Run every coding agent session from a single browser tab or standalone Electron desktop app—with persistent `tmux`-backed terminals, live permission/question alerts, instant full-text transcript search, token and cache-rewrite diagnostics, Git-versioned cross-session memory over MCP, and multi-agent worktree orchestration.
+
+---
+
+## Highlights
+
+- **Unified Agent Terminal Panel:** Launch and manage interactive CLI sessions (or plain shells) in tabs, pinned split view, or grid view. Terminals run inside an isolated `tmux` server (`tmux -L agentvan`) and survive closing the browser, desktop window, or daemon.
+- **Live Status & Attention Routing:** Hook-driven state tracking (`working`, `waiting`, `needs permission`, `error`) gathers sessions waiting on your input at the top of the sidebar, updates unread badges, and delivers clickable desktop notifications.
+- **Cross-Agent History & Full-Text Search:** Indexes transcripts across all four supported CLIs into SQLite FTS5. Jump directly to any prompt, reply, or tool call—with diacritic and Turkish suffix folding (`"test"` matches `"testlerde"`, `"sinir"` matches `"sınır"`). Resume past sessions in one click.
+- **Git-Backed Memory Store & MCP Server:** Rolling session summaries and extracted memory proposals (with verified user quotes) live as Markdown files in a local Git repository (`~/.agentvan/memory`). Agents query and propose records via MCP (`memory_search`, `memory_get`, `memory_propose`, `memory_delete`, `episode_search`, `episode_get`) with an approval queue (or optional direct writes).
+- **Multi-CLI Git Worktree Orchestrator:** Assign a goal to a lead CLI, review decomposed tasks and acceptance commands, execute parallel workers in isolated Git worktrees with live step streaming, direct steering, automatic quota rerouting, post-failure scoped repair, and explicit local diff delivery. Supports optional read-only Gmail, Google Calendar, and Slack OAuth integrations.
+- **Context & Token Optimization (Claude Code):** Start lighter with **Load Profiles** (`Full`, `Lean`, `Core`, or item-by-item `Custom`), inspect startup load and cache rewrites ("cold calls") in the **Context Inspector**, manage per-project `.claude/settings.local.json` toggles, and get warned before resuming heavy sessions with expired prompt caches.
+
+---
+
+## Quick Start
+
+### Prerequisites
+
+- **Node.js** `22+`
+- **tmux** (required; manages persistent agent terminals)
+- **git** and **curl** (recommended; used for versioned memory, worktree orchestration, and agent lifecycle hooks)
+- At least one coding agent CLI: **Claude Code** (`claude`), **OpenAI Codex** (`codex`), **Google Gemini CLI** (`gemini`), or **Google Antigravity CLI** (`agy`)
+
+### Run in the Browser
+
+```bash
+npm install
+npm start
+```
+
+On startup, the daemon prints a bootstrap link:
+
+```text
+Panel:  http://127.0.0.1:4777/auth?token=…
+```
+
+Open that link once to store an `HttpOnly` authentication cookie in your browser; after that, `http://127.0.0.1:4777` opens directly.
+
+For development with hot reload, run:
+
+```bash
+npm run dev
+```
+
+This starts the daemon (`127.0.0.1:4777`) and Vite (`http://127.0.0.1:5173`) together.
+
+### Run as a Desktop App (macOS & Linux)
+
+To open the panel in its own Electron window without managing a separate daemon terminal:
+
+```bash
+npm run desktop             # Build the panel and launch the desktop app
+npm run desktop:dist        # Package macOS zip: apps/desktop/release/AgentVan-<version>-mac-{arm64,x64}.zip
+npm run desktop:dist:linux  # Package Linux x64 (.deb and .tar.gz in apps/desktop/release; requires Docker on first build)
+```
+
+- The desktop app starts the daemon automatically, authenticates itself, reads your login-shell `PATH` (so `tmux` and agent CLIs are found when launched from Finder/Dock), and logs daemon output to `~/.agentvan/desktop-daemon.log`.
+- If a daemon is already running on port `4777` (e.g., via `npm start`), the desktop app connects to it and leaves it running on quit (`Cmd+Q`). Closing the window hides it to the Dock so notifications continue arriving; waiting session counts appear on the Dock badge.
+- Packaged builds are standalone: they bundle the daemon (`esbuild`), web panel, and native modules, running on Electron's embedded Node runtime. On first launch, `apps/desktop/src/dependencies.js` checks for `tmux`, `git`, `curl`, and agent CLIs, showing OS-specific install commands if anything required is missing.
+- **macOS Gatekeeper note:** Packaged macOS builds are ad-hoc signed (`apps/desktop/scripts/adhoc-sign.cjs`), not Developer ID notarized. On another Mac, allow the app via **System Settings → Privacy & Security → Open Anyway** or run `xattr -dr com.apple.quarantine AgentVan.app`.
+
+### Scripts Reference
+
+| Command | Description |
+| --- | --- |
+| `npm start` | Builds the web panel and starts the local daemon on `127.0.0.1:4777` |
+| `npm run dev` | Runs daemon and Vite dev server (`127.0.0.1:5173`) in watch mode |
+| `npm run desktop` | Builds the panel and opens the Electron desktop app |
+| `npm run desktop:dist` | Packages standalone macOS (`arm64` + `x64`) archives |
+| `npm run desktop:dist:linux` | Packages standalone Linux `x64` `.deb` and `.tar.gz` archives |
+| `npm test` | Runs unit tests across workspaces |
+| `npm run typecheck` | Runs strict TypeScript checks across workspaces |
+| `npm run check` | Runs `typecheck`, `build`, and `test` end to end |
+
+---
+
+## Supported Coding Agents
+
+AgentVan wraps each CLI through an isolated adapter without modifying your personal global CLI settings.
+
+| Agent CLI | Transcript Indexing & Resume | Live Hooks & Memory MCP | Load Profiles & Context Inspector | Orchestrator Worker / Leader |
+| --- | --- | --- | --- | --- |
+| **Claude Code** (`claude`) | `~/.claude/projects/*/*.jsonl` (`--resume`) | Session-scoped `--plugin-dir` (`~/.agentvan/plugin`) | Yes (Full / Lean / Core / Custom + Inspector + `$` cost) | Yes |
+| **OpenAI Codex** (`codex`) | `$CODEX_HOME/sessions` (`codex resume <uuid>`) | Lifecycle hooks + session-local MCP config override | Context token counts (no load profiles / `$` cost) | Yes |
+| **Google Gemini CLI** (`gemini`) | `~/.gemini/tmp/<hash>/chats/session-*.{json,jsonl}` (`--resume`) | `GEMINI_CLI_SYSTEM_DEFAULTS_PATH` hooks + MCP | Input token counts | Yes |
+| **Google Antigravity** (`agy`) | `~/.gemini/antigravity-cli/brain/<id>/.../transcript_full.jsonl` (`--conversation`) | Plugin at `~/.gemini/config/plugins/agentvan` (active only when `AGENTVAN_TERMINAL_ID` is set) | Token usage | Yes |
+
+### Claude Code
+
+Install via `curl -fsSL https://claude.ai/install.sh | bash` and sign in with `claude`. Hooks and the memory MCP bridge are generated under `~/.agentvan/plugin` and passed via `--plugin-dir` only to panel-launched sessions—your `~/.claude/settings.json` is never modified. Also powers background session summarization (`claude -p`) when installed.
+
+### OpenAI Codex
+
+Install with `npm install -g @openai/codex` and sign in via `codex login`. Choose a model ID (or leave at default), reasoning effort, display mode, and sandbox/approval policy in the launcher. Review AgentVan's hooks with `/hooks` when Codex prompts; workspace trust is never bypassed.
+
+### Google Gemini CLI
+
+Install with `npm install -g @google/gemini-cli` and configure your Gemini API key in **Settings** (or export `GEMINI_API_KEY` / place it in `~/.gemini/.env`, or use Gemini CLI's local Google OAuth login). AgentVan injects a session-scoped `GEMINI_CLI_SYSTEM_DEFAULTS_PATH` so lifecycle hooks and memory MCP work without touching `~/.gemini/settings.json`.
+
+### Google Antigravity CLI
+
+Install with `curl -fsSL https://antigravity.google/cli/install.sh | bash` (shares credentials with Antigravity App via your system keyring or signs in on first run). The launcher discovers models from `agy models` grouped by family with per-model effort levels and execution modes (`auto`, `accept-edits`, `plan`, `manual`). Hooks fire only when `AGENTVAN_TERMINAL_ID` is present, leaving standalone `agy` runs untouched.
+
+---
+
+## Orchestrator Mode
+
+Open **Orchestrator** from the left rail or **New session → Open Orchestrator** to coordinate complex Git changes across one or more CLIs:
+
+1. Select a Git repository on a named branch, describe the goal, pick a lead CLI/model, and choose which CLI accounts and resource ceilings (`parallel` workers, task timeout, max retries, paid spend limit, token ceiling) apply.
+2. Review the leader's proposed task breakdown (with disjoint `owns` file boundaries) and acceptance commands, then approve execution.
+3. Independent tasks execute in isolated Git worktrees while the **Live Agent Board** streams steps, token telemetry, provider-reported cost, and quota status (rerouting pending work automatically if an account hits a rate/quota limit).
+4. Use **Steer agent** at any time to interrupt a running worker with updated guidance or queue instructions for its next turn. If an acceptance check fails on the integrated tree, the leader triages the failure and proposes a scoped repair within approved file boundaries.
+5. Inspect the final combined diff and passing check evidence, then click **Approve local delivery** to apply the patch to your working tree. Reopen **Previous runs** at any time to inspect or resume paused work.
+
+Optional **Connected accounts** (**Settings → Connected accounts**) let you authorize read-only Gmail, Google Calendar, and Slack OAuth integrations (encrypted locally) and grant specific agents lookup access per run. Full details and benchmark scripts: [docs/11-orchestration.md](docs/11-orchestration.md).
+
+---
+
+## Memory & Session Summaries
+
+### Automatic Summaries
+
+When a session ends or stays idle for 15 minutes, AgentVan summarizes its goal, completed work, decisions, and open items into `~/.agentvan/memory/projects/<project>/episodes/…` and displays the summary at the top of the transcript. Summarization uses headless `claude -p` (defaulting to Haiku, typically ~0.2–1.2 cents of quota per session), excludes raw tool outputs, and masks recognized API keys and secrets. Details: [docs/04-session-summary.md](docs/04-session-summary.md).
+
+### Memory Store & MCP
+
+1. Open the **Memory** tab in the sidebar (the badge shows pending proposals extracted from session summaries or proposed by agents).
+2. Inspect each proposal's rationale, verified user quote, and source session, then **Approve**, **Edit**, or **Reject** (rejected proposal names are not re-proposed).
+3. Use **New record** to add durable preferences or project rules directly, or toggle approval requirements in **Settings** if you prefer immediate agent writes/archival.
+4. Panel-launched sessions can search and read approved records in their project and global scopes—and propose additions, updates, or archives—via MCP tools. Every change in `~/.agentvan/memory` is recorded as a local Git commit and remains editable in any text editor. Details: [docs/02-memory-format.md](docs/02-memory-format.md), [docs/05-memory-store.md](docs/05-memory-store.md).
+5. **Built-in Claude Code memory** (`~/.claude/projects/*/memory`) is also viewable and searchable read-only alongside its startup index size.
+
+> Note: Automatic session-start digest injection and prompt-time hints are designed ([docs/03-injection.md](docs/03-injection.md)) and planned next; today agents pull memory on demand via MCP tools.
+
+---
+
+## Spending Fewer Tokens
+
+- **Lean & Core profiles:** Starting a Claude Code session with **Lean** (the default) skips heavy auxiliary built-in tools and unused MCP servers, cutting initial context roughly in half (e.g., `52,853 → 25,569` tokens in measured interactive sessions; `16,431` on **Core**). Pick **Full** when you need connectors like Slack, Gmail, Grafana, or Artifact. Details: [docs/06-lean-profile.md](docs/06-lean-profile.md).
+- **Per-session custom selection:** Expand **Extra / Advanced settings** in the launcher to toggle individual built-in tool groups, `claude.ai` connectors, local MCP servers, and plugins (e.g., *Lean + Jira only*). Details: [docs/10-session-load-selection.md](docs/10-session-load-selection.md).
+- **Project settings:** Permanently disable heavy tools, MCP servers, or plugins a project never needs from **History → ⋯ → Project settings**. Writes atomically to that project's `.claude/settings.local.json` (benefiting external terminal sessions too). Details: [docs/09-settings-management.md](docs/09-settings-management.md).
+- **Resume & compact warnings:** Returning to a >100k-token session after an hour of inactivity warns you before rewriting the expired prompt cache, offering **New session from summary** or `/compact`. Details: [docs/07-resume-warning.md](docs/07-resume-warning.md).
+- **Context inspector:** Click **Context breakdown** in a transcript or the token counter in the terminal header to inspect startup load, growth over turns, cold-call cache rewrites, and largest context items. Details: [docs/08-context-inspector.md](docs/08-context-inspector.md).
+- **Usage measurement:** Run `python3 scripts/token-usage.py` to report real startup loads, profile distributions, and cache rewrites from local transcripts.
+
+---
+
+## Session Switcher & Keyboard Shortcuts
+
+Click the switcher icon next to the grid button to search open agent sessions by title, workspace path, Git branch, or agent CLI. Preview pending questions or latest replies with `↑` / `↓` without clearing unread state.
+
+| Action | macOS Desktop | Browser & Linux |
+| --- | --- | --- |
+| Next / previous visible session | `Ctrl+Tab` / `Ctrl+Shift+Tab` | `Ctrl+Shift+→` / `Ctrl+Shift+←` |
+| Open recent sessions | `Cmd+E` | `Ctrl+Shift+Space` |
+| Jump to next session waiting on you | `Cmd+Shift+J` | `Ctrl+Shift+↓` |
+
+`Ctrl+Tab` also works in the Linux desktop app. Plain shell terminals remain separate from agent session cycling.
+
+---
+
+## Architecture
+
+```text
+Browser / Electron Window (React + Vite + Tailwind + xterm.js)
+        │  HTTP + WebSocket (cookie token + Host/Origin checks)
+Daemon (Node 22 + Fastify, bound to 127.0.0.1 only)
+ ├─ Terminal manager   ── node-pty ── tmux (-L agentvan) ── agent CLIs & shells
+ ├─ Agent adapters     ── Claude Code · OpenAI Codex · Google Gemini · Antigravity
+ ├─ Event intake       ◄── CLI lifecycle hooks (local HTTP POST via curl)
+ ├─ Transcript index   ◄── incremental tailing ──► SQLite + FTS5 (~/.agentvan/agentvan.db)
+ ├─ Memory & MCP       ── Git-backed Markdown (~/.agentvan/memory) + POST /mcp
+ └─ Orchestrator       ── isolated Git worktrees + task planner + verification loop
+```
+
+| Directory | Contents |
+| --- | --- |
+| `packages/shared` | Shared TypeScript types, DTOs, context-weight rules, and search folding |
+| `apps/daemon` | Local Fastify server, SQLite/FTS5 store, `tmux`/`node-pty` manager, memory engine, MCP server, and orchestrator |
+| `apps/daemon/src/adapters` | CLI adapters for Claude Code, OpenAI Codex, Google Gemini, and Google Antigravity |
+| `apps/web` | React + xterm.js web control panel |
+| `apps/desktop` | Electron desktop wrapper, dependency setup screen, and macOS/Linux packaging scripts |
+| `docs` | Architecture and design decision documents (`01`–`11`) |
+| `scripts` | `node-pty` postinstall helper, token-usage analyzer, live CLI verifier, and orchestration benchmark |
+
+---
+
+## Security
+
+Exposing a web terminal over a network is equivalent to remote code execution. AgentVan enforces strict local-only defaults:
+
+- Binds exclusively to `127.0.0.1` (never `0.0.0.0`).
+- Validates the `Host` header against DNS rebinding attacks.
+- Validates the `Origin` header on HTTP and WebSocket routes to prevent cross-site requests and WebSocket hijacking.
+- Requires an `HttpOnly` cookie carrying the random local secret from `~/.agentvan/token` (`0600`).
+
+To reach your panel from another personal device, **do not expose port 4777**—use a private overlay network such as Tailscale. To report a security issue privately, see [SECURITY.md](SECURITY.md).
+
+---
+
+## Configuration
+
+| Environment Variable | Default | Description |
+| --- | --- | --- |
+| `AGENTVAN_PORT` | `4777` | Local port the daemon listens on (`127.0.0.1` only) |
+| `AGENTVAN_HOME` | `~/.agentvan` | Directory for `agentvan.db`, `token`, `memory/`, and generated plugin configs |
+| `AGENTVAN_TMUX_SOCKET` | `agentvan` | Dedicated `tmux -L` socket name for panel terminals |
+| `AGENTVAN_SUMMARIES` | `on` | Set to `off` to disable automatic background session summaries (manual summarizing stays available) |
+| `AGENTVAN_SUMMARY_MODEL` | `haiku` | `claude --model` identifier used for background summaries and proposal extraction |
+| `AGENTVAN_EXTRACTION` | `on` | Set to `off` to disable automatic memory proposal extraction from summaries |
+| `AGENTVAN_WEB_DIST` | `apps/web/dist` | Path to the built web panel assets served by the daemon |
+
+To attach to a panel terminal directly from an external shell: `tmux -L agentvan attach -t <terminal-id>`.
+
+> **Legacy migration note:** Earlier local builds used `~/.agentvan` (`agentvan.db`) or `~/.agency` (`agency.db`). On first start, if `~/.agentvan` does not exist yet, the daemon and desktop app automatically migrate your existing data directory to `~/.agentvan`.
+
+---
+
+## Design Documentation
+
+Overall roadmap and architectural overview: [PLAN.md](PLAN.md).
+
+| Document | Topic |
+| --- | --- |
+| [docs/01-adapter-and-event-model.md](docs/01-adapter-and-event-model.md) | Common adapter interface, terminal/session identity, and status state machine |
+| [docs/02-memory-format.md](docs/02-memory-format.md) | Markdown memory file format, directory layout, and built-in memory relation |
+| [docs/03-injection.md](docs/03-injection.md) | Session-start digest budget, ranking, and prompt-time hint design |
+| [docs/04-session-summary.md](docs/04-session-summary.md) | Rolling headless summarization pipeline and secret masking |
+| [docs/05-memory-store.md](docs/05-memory-store.md) | Git-backed memory store, proposal extraction, approval queue, and MCP tools |
+| [docs/06-lean-profile.md](docs/06-lean-profile.md) | Startup context measurements and Full / Lean / Core load profiles |
+| [docs/07-resume-warning.md](docs/07-resume-warning.md) | Prompt-cache expiration detection, handoff summaries, and `/compact` suggestions |
+| [docs/08-context-inspector.md](docs/08-context-inspector.md) | Per-session context breakdown, growth chart, and cold-call detection |
+| [docs/09-settings-management.md](docs/09-settings-management.md) | Atomic project-level `.claude/settings.local.json` load controls |
+| [docs/10-session-load-selection.md](docs/10-session-load-selection.md) | Per-session custom tool, connector, MCP server, and plugin picker |
+| [docs/11-orchestration.md](docs/11-orchestration.md) | Multi-CLI Git worktree orchestration, connected OAuth accounts, and benchmarks |
+
+---
+
+## Known Limitations
+
+- **External sessions have no live status:** Sessions started outside AgentVan are indexed from their transcripts and searchable, but live status requires launching or resuming (`--resume`) them inside the panel.
+- **Permission-grant transition:** Because Claude Code emits no dedicated event when a permission prompt is accepted, pressing `Enter` in the panel terminal optimistically transitions status back to `working`; `Esc` interrupts before output starts are reconciled within a few seconds by the terminal screen watchdog.
+- **Mouse text selection:** `tmux` captures mouse drag selection into copy mode; hold `Option` (`Alt`) to use native browser selection.
+- **Search scope:** Thinking blocks and raw tool outputs are excluded from FTS5 indexing (only user messages, assistant replies, tool names, and short tool summaries are indexed). Standalone search terms must be at least 3 characters.
+- **Automatic memory push:** Agents can search and read approved memory via MCP today, while automatic session-start digest injection ([docs/03-injection.md](docs/03-injection.md)) is not yet wired up.
+- **Built-in memory import & episode FTS:** Claude Code's own memory files are currently read-only in the panel, and episode summaries are searchable via MCP (`episode_search`) rather than the global transcript search bar.
+
+---
+
+## Contributing
+
+Contributions, bug reports, and new agent adapter proposals are welcome! Please read [CONTRIBUTING.md](CONTRIBUTING.md) and our [Code of Conduct](CODE_OF_CONDUCT.md) before submitting a pull request.
+
+## License
+
+Released under the [MIT License](LICENSE). Bundled variable fonts (`Inter` and `Archivo` under `apps/web/public/fonts/`) are distributed under the [SIL Open Font License 1.1](apps/web/public/fonts/OFL.txt).

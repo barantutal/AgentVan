@@ -1,0 +1,175 @@
+import Database from 'better-sqlite3';
+
+export type DB = Database.Database;
+
+// Each entry is a schema version; never reorder, only append.
+const MIGRATIONS: string[] = [
+  `
+  CREATE TABLE terminals (
+    id          TEXT PRIMARY KEY,
+    agent_kind  TEXT NOT NULL,
+    cwd         TEXT NOT NULL,
+    current_session_id TEXT,
+    created_at  TEXT NOT NULL,
+    closed_at   TEXT
+  );
+
+  CREATE TABLE sessions (
+    id            TEXT PRIMARY KEY,          -- session id assigned by the agent
+    agent_kind    TEXT NOT NULL,
+    cwd           TEXT,
+    terminal_id   TEXT,
+    origin        TEXT NOT NULL,             -- panel | external
+    status        TEXT NOT NULL,
+    unread        INTEGER NOT NULL DEFAULT 0,
+    attention     TEXT,                      -- JSON or NULL
+    hook_seen     INTEGER NOT NULL DEFAULT 0,-- whether at least one live event came from this session
+    last_event_at TEXT,
+    ended_at      TEXT,
+    -- derived from the transcript
+    transcript_path   TEXT,
+    transcript_offset INTEGER NOT NULL DEFAULT 0,
+    summary           TEXT,                  -- TranscriptSummary JSON
+    last_activity_at  TEXT,
+    created_at        TEXT NOT NULL
+  );
+  CREATE INDEX sessions_activity ON sessions (last_activity_at DESC);
+  CREATE INDEX sessions_terminal ON sessions (terminal_id);
+
+  CREATE TABLE events (
+    seq         INTEGER PRIMARY KEY AUTOINCREMENT,
+    session_id  TEXT NOT NULL,
+    terminal_id TEXT,
+    kind        TEXT NOT NULL,
+    payload     TEXT NOT NULL,               -- common event (JSON)
+    raw         TEXT,                        -- raw payload sent by the agent, truncated
+    received_at TEXT NOT NULL
+  );
+  CREATE INDEX events_session ON events (session_id, seq);
+  `,
+  `
+  -- Full-text search. Only what the user wrote, the agent's text replies and a short
+  -- summary of tool calls are indexed; thinking and tool output are not.
+  CREATE TABLE messages (
+    id         INTEGER PRIMARY KEY,
+    session_id TEXT NOT NULL,
+    item_id    TEXT NOT NULL,              -- entry id assigned by the agent
+    kind       TEXT NOT NULL,              -- user | assistant | tool
+    at         TEXT,
+    text       TEXT NOT NULL,
+    UNIQUE (session_id, item_id, kind)
+  );
+  CREATE INDEX messages_session ON messages (session_id);
+  CREATE INDEX messages_at ON messages (at DESC);
+
+  -- Trigram: searching "test" also finds "testlerde" (Turkish suffixes).
+  -- Contentless table: the text lives in messages, only the index is here.
+  -- The indexed text is folded (see shared/fold).
+  CREATE VIRTUAL TABLE messages_fts USING fts5(
+    folded, content='', contentless_delete=1, tokenize='trigram'
+  );
+
+  -- Previously processed transcripts aren't in the message index; re-read them from the start.
+  UPDATE sessions SET transcript_offset = 0;
+  `,
+  `
+  -- Session summaries. The source of truth is the Markdown file under ~/.agentvan/memory;
+  -- this table is its index (docs/02-memory-format.md, section 8).
+  CREATE TABLE episodes (
+    session_id          TEXT PRIMARY KEY,
+    project             TEXT,                 -- project name in the memory store
+    name                TEXT,                 -- file name (without extension)
+    path                TEXT,
+    status              TEXT NOT NULL,        -- ready | failed
+    error               TEXT,
+    attempts            INTEGER NOT NULL DEFAULT 0,
+    content             TEXT,                 -- EpisodeContent JSON
+    summarized_through  TEXT,                 -- id of the last summarized item
+    summarized_messages INTEGER NOT NULL DEFAULT 0,
+    chunks              INTEGER NOT NULL DEFAULT 0,
+    truncated           INTEGER NOT NULL DEFAULT 0,
+    masked_secrets      INTEGER NOT NULL DEFAULT 0,
+    model               TEXT,
+    cost_usd            REAL,
+    created_at          TEXT NOT NULL,
+    updated_at          TEXT NOT NULL
+  );
+
+  CREATE TABLE meta (
+    key   TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+  );
+  `,
+  `
+  -- Log of how memory reaches sessions (docs/03-injection.md, section 6).
+  -- For now only the agent's MCP searches, pulls and proposals are recorded.
+  CREATE TABLE injections (
+    id         INTEGER PRIMARY KEY,
+    at         TEXT NOT NULL,
+    session_id TEXT,
+    channel    TEXT NOT NULL,              -- pull | search | propose | digest | hint
+    memory_id  TEXT,                       -- entry id in the memory store
+    form       TEXT,                       -- body | pointer | full
+    chars      INTEGER NOT NULL DEFAULT 0,
+    detail     TEXT                        -- extra info such as the search query
+  );
+  CREATE INDEX injections_memory ON injections (memory_id, at);
+  CREATE INDEX injections_session ON injections (session_id, at);
+  `,
+  `
+  -- Which load profile the terminal was launched with (docs/06-lean-profile.md)
+  ALTER TABLE terminals ADD COLUMN profile TEXT NOT NULL DEFAULT 'full';
+  `,
+  `
+  -- Per-session load selection for the custom profile, JSON (docs/10-session-load-selection.md)
+  ALTER TABLE terminals ADD COLUMN load TEXT;
+  `,
+  `CREATE TABLE orchestration_runs (id TEXT PRIMARY KEY, body TEXT NOT NULL);`,
+  `CREATE TABLE integration_accounts (
+    id TEXT PRIMARY KEY,
+    provider TEXT NOT NULL,
+    subject TEXT NOT NULL,
+    label TEXT NOT NULL,
+    identity TEXT NOT NULL,
+    credentials TEXT NOT NULL,
+    UNIQUE (provider, subject)
+  );`,
+  `CREATE TABLE removed_history (session_id TEXT PRIMARY KEY);`,
+  `
+  -- Launch options a terminal was started with (model, effort, permission mode), JSON.
+  -- Used to start the terminal again with the same options after a reboot.
+  ALTER TABLE terminals ADD COLUMN launch TEXT;
+  `,
+  `
+  -- Summaries gained the effort, the startup context size and the post-compaction estimate,
+  -- which need the whole transcript; re-read transcripts from the start.
+  UPDATE sessions SET transcript_offset = 0;
+  `,
+  `
+  -- Keep the starting workspace separate from the directory reported by live events.
+  ALTER TABLE sessions ADD COLUMN project_cwd TEXT;
+  UPDATE sessions SET project_cwd = COALESCE(
+    NULLIF(json_extract(summary, '$.cwd'), ''),
+    (SELECT NULLIF(terminals.cwd, '') FROM terminals WHERE terminals.id = sessions.terminal_id),
+    NULLIF(cwd, '')
+  );
+  `,
+];
+
+export function openDb(file: string): DB {
+  const db = new Database(file);
+  db.pragma('journal_mode = WAL');
+  db.pragma('synchronous = NORMAL');
+  db.pragma('foreign_keys = ON');
+
+  const current = db.pragma('user_version', { simple: true }) as number;
+  for (let v = current; v < MIGRATIONS.length; v += 1) {
+    const sql = MIGRATIONS[v];
+    if (!sql) continue;
+    db.transaction(() => {
+      db.exec(sql);
+      db.pragma(`user_version = ${v + 1}`);
+    })();
+  }
+  return db;
+}

@@ -1,0 +1,241 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:" />
+    <meta name="color-scheme" content="light dark" />
+    <title>AgentVan setup</title>
+    <!-- Shown by the desktop app (main.js) when a tool AgentVan needs is missing. -->
+    <style>
+      :root {
+        --bg: #f0f0f0;
+        --panel: #ffffff;
+        --raised: #f2f4f7;
+        --border: #e0e0e0;
+        --text: #1f1f23;
+        --muted: #4b5563;
+        --accent: #2567e8;
+        --accent-text: #ffffff;
+        --done: #17754a;
+        --done-soft: #e7f4ec;
+        --error: #c7382f;
+        --error-soft: #fbeae8;
+        --attention: #9a5b00;
+        --attention-soft: #fff3cd;
+        --code: #191d27;
+        --code-text: #e6e8ee;
+        --lime: #d7e866;
+        --ink: #1f1f23;
+      }
+      @media (prefers-color-scheme: dark) {
+        :root {
+          --bg: #0a0b0d;
+          --panel: #0f1115;
+          --raised: #1a1d23;
+          --border: #1f232a;
+          --text: #eceef2;
+          --muted: #a3a9b4;
+          --accent: #8db0fa;
+          --accent-text: #0b0d12;
+          --done: #4cc38a;
+          --done-soft: rgba(76, 195, 138, 0.12);
+          --error: #f87171;
+          --error-soft: rgba(248, 113, 113, 0.12);
+          --attention: #f2b24c;
+          --attention-soft: rgba(242, 178, 76, 0.12);
+          --code: #15181f;
+        }
+      }
+      * { box-sizing: border-box; }
+      body {
+        margin: 0;
+        background: var(--bg);
+        color: var(--text);
+        font: 14px/1.5 -apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui, sans-serif;
+        -webkit-font-smoothing: antialiased;
+      }
+      main { max-width: 720px; margin: 0 auto; padding: 56px 24px 120px; }
+      header { display: flex; align-items: center; gap: 16px; margin-bottom: 28px; }
+      header svg { flex: none; }
+      h1 { font-size: 22px; line-height: 1.25; margin: 0 0 4px; letter-spacing: -0.01em; }
+      .lead { margin: 0; color: var(--muted); }
+      .os {
+        display: inline-block; margin-left: 6px; padding: 1px 8px; border-radius: 999px;
+        background: var(--raised); border: 1px solid var(--border); color: var(--muted); font-size: 12px;
+      }
+      .card {
+        background: var(--panel); border: 1px solid var(--border); border-radius: 12px;
+        padding: 16px 18px; margin-bottom: 12px;
+      }
+      .row { display: flex; align-items: baseline; gap: 10px; }
+      .name { font-weight: 600; font-size: 15px; }
+      .tag {
+        font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.04em;
+        padding: 2px 8px; border-radius: 999px; margin-left: auto; white-space: nowrap;
+      }
+      .tag.ok { color: var(--done); background: var(--done-soft); }
+      .tag.missing { color: var(--error); background: var(--error-soft); }
+      .tag.optional { color: var(--attention); background: var(--attention-soft); }
+      .purpose { color: var(--muted); margin: 4px 0 0; }
+      .found { color: var(--muted); font-size: 12px; margin: 4px 0 0; font-family: ui-monospace, Menlo, monospace; word-break: break-all; }
+      ol { margin: 12px 0 0; padding-left: 20px; }
+      li { margin: 10px 0 0; }
+      li::marker { color: var(--muted); }
+      .cmd {
+        display: flex; align-items: center; gap: 8px; margin-top: 6px;
+        background: var(--code); color: var(--code-text); border-radius: 8px; padding: 8px 8px 8px 12px;
+      }
+      .cmd code { flex: 1; font: 12.5px/1.5 ui-monospace, Menlo, monospace; white-space: pre-wrap; word-break: break-all; }
+      .cmd button {
+        flex: none; font: inherit; font-size: 12px; color: var(--code-text); background: rgba(255, 255, 255, 0.08);
+        border: 1px solid rgba(255, 255, 255, 0.14); border-radius: 6px; padding: 3px 10px; cursor: pointer;
+      }
+      .cmd button:hover { background: rgba(255, 255, 255, 0.16); }
+      a { color: var(--accent); }
+      .all { margin: 0 0 12px; }
+      footer {
+        position: fixed; left: 0; right: 0; bottom: 0; background: var(--panel); border-top: 1px solid var(--border);
+      }
+      footer div { max-width: 720px; margin: 0 auto; padding: 14px 24px; display: flex; align-items: center; gap: 10px; }
+      footer p { margin: 0 auto 0 0; color: var(--muted); font-size: 13px; }
+      .btn {
+        font: inherit; font-weight: 600; border-radius: 8px; padding: 8px 16px; cursor: pointer;
+        border: 1px solid var(--border); background: var(--raised); color: var(--text);
+      }
+      .btn.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-text); }
+      .btn:disabled { opacity: 0.5; cursor: default; }
+      .btn[hidden] { display: none; }
+      :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+    </style>
+  </head>
+  <body>
+    <main>
+      <header>
+        <svg width="48" height="48" viewBox="0 0 32 32" aria-hidden="true">
+          <rect width="32" height="32" rx="7" fill="#1c1f26" />
+          <rect x="2.2" y="2.2" width="27.6" height="27.6" rx="5.3" fill="#0d1017" />
+          <line x1="11.6" y1="7.4" x2="11.6" y2="10.0" stroke="#9aa3b2" stroke-width="1.3" stroke-linecap="round" />
+          <path d="M5.2 11.9 C5.2 10.46 6.36 9.3 7.8 9.3 H19.7 C20.65 9.3 21.54 9.75 22.1 10.52 L25.55 15.25 C26.04 15.92 26.3 16.73 26.3 17.56 V19.6 C26.3 20.65 25.45 21.5 24.4 21.5 H6.9 C5.96 21.5 5.2 20.74 5.2 19.8 Z" fill="#f0f3f8" />
+          <circle cx="11.6" cy="6.6" r="1.25" fill="#d7e866" />
+          <rect x="6.9" y="11.0" width="10.6" height="6.4" rx="1.5" fill="#0d1017" />
+          <path d="M8.8 12.75 L11.0 14.25 L8.8 15.75" fill="none" stroke="#d7e866" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round" />
+          <line x1="12.3" y1="15.75" x2="15.2" y2="15.75" stroke="#d7e866" stroke-width="1.45" stroke-linecap="round" />
+          <path d="M19.1 11.0 H20.15 C20.6 11.0 21.02 11.22 21.28 11.58 L23.95 15.25 C24.22 15.62 23.96 16.15 23.5 16.15 H19.1 C18.77 16.15 18.5 15.88 18.5 15.55 V11.6 C18.5 11.27 18.77 11.0 19.1 11.0 Z" fill="#182235" />
+          <path d="M19.25 11.5 H20.08 L23.1 15.65 H19.25 Z" fill="#8db0fa" />
+          <rect x="24.85" y="17.45" width="1.6" height="1.8" rx="0.65" fill="#d7e866" />
+          <circle cx="10.4" cy="21.6" r="3.15" fill="#0d1017" /><circle cx="10.4" cy="21.6" r="2.15" fill="#d7e866" /><circle cx="10.4" cy="21.6" r="0.88" fill="#0d1017" />
+          <circle cx="21.1" cy="21.6" r="3.15" fill="#0d1017" /><circle cx="21.1" cy="21.6" r="2.15" fill="#d7e866" /><circle cx="21.1" cy="21.6" r="0.88" fill="#0d1017" />
+        </svg>
+        <div>
+          <h1 id="title">AgentVan needs a few tools</h1>
+          <p class="lead">Install the missing ones below, then come back. <span class="os" id="os"></span></p>
+        </div>
+      </header>
+      <div id="all"></div>
+      <div id="deps"></div>
+    </main>
+    <footer>
+      <div>
+        <p id="status" role="status"></p>
+        <button class="btn" id="continue" hidden>Continue without them</button>
+        <button class="btn primary" id="recheck">Check again</button>
+      </div>
+    </footer>
+
+    <script>
+      const desktop = window.agentvanDesktop;
+      const $ = (id) => document.getElementById(id);
+
+      function el(tag, props = {}, children = []) {
+        const node = document.createElement(tag);
+        Object.assign(node, props);
+        for (const child of children) if (child) node.append(child);
+        return node;
+      }
+
+      function commandBox(command) {
+        const button = el('button', { type: 'button', textContent: 'Copy' });
+        button.addEventListener('click', async () => {
+          await desktop.copy(command);
+          button.textContent = 'Copied';
+          setTimeout(() => (button.textContent = 'Copy'), 1500);
+        });
+        return el('div', { className: 'cmd' }, [el('code', { textContent: command }), button]);
+      }
+
+      function step(s) {
+        const text = el('span', { textContent: s.text + ' ' });
+        const link = s.link ? el('a', { href: s.link, target: '_blank', textContent: 'More info' }) : null;
+        return el('li', {}, [text, link, s.command ? commandBox(s.command) : null]);
+      }
+
+      function render(report) {
+        $('os').textContent = 'Guide for ' + report.os;
+        $('title').textContent = report.missing
+          ? `AgentVan needs ${report.missing === 1 ? 'one more tool' : 'a few tools'}`
+          : 'All set';
+
+        $('all').replaceChildren(
+          report.installAll ? el('div', { className: 'card all' }, [el('span', { textContent: report.installAll.text }), commandBox(report.installAll.command)]) : '',
+        );
+
+        $('deps').replaceChildren(
+          // Missing tools first, in their original order.
+          ...[...report.deps].sort((a, b) => Number(!!a.found) - Number(!!b.found)).map((d) => {
+            const tag = d.found
+              ? el('span', { className: 'tag ok', textContent: 'Installed' })
+              : el('span', { className: d.required ? 'tag missing' : 'tag optional', textContent: d.required ? 'Missing · required' : 'Missing' });
+            return el('section', { className: 'card' }, [
+              el('div', { className: 'row' }, [el('span', { className: 'name', textContent: d.name }), tag]),
+              el('p', { className: 'purpose', textContent: d.purpose }),
+              d.found ? el('p', { className: 'found', textContent: d.version ? `${d.version} · ${d.found}` : d.found }) : null,
+              d.found ? null : el('ol', {}, d.steps.map(step)),
+            ]);
+          }),
+        );
+
+        const required = report.deps.filter((d) => d.required && !d.found).map((d) => d.name);
+        $('status').textContent = required.length
+          ? `${required.join(', ')} ${required.length === 1 ? 'is' : 'are'} required to start.`
+          : report.missing
+            ? 'AgentVan can start, with the features above turned off.'
+            : '';
+        $('continue').hidden = !report.canContinue || !report.missing;
+        $('continue').textContent = report.missing === 1 ? 'Continue without it' : 'Continue without them';
+      }
+
+      let starting = false;
+      async function proceed() {
+        if (starting || !(await desktop.setup.continue())) return;
+        starting = true;
+        $('status').textContent = 'Starting AgentVan…';
+        $('recheck').disabled = $('continue').disabled = true;
+      }
+
+      async function recheck() {
+        if (starting) return;
+        const button = $('recheck');
+        button.disabled = true;
+        button.textContent = 'Checking…';
+        try {
+          const report = await desktop.setup.recheck();
+          render(report);
+          // Everything is installed: the app moves on to the panel by itself.
+          if (!report.missing) await proceed();
+        } finally {
+          button.textContent = 'Check again';
+          button.disabled = starting;
+        }
+      }
+
+      $('recheck').addEventListener('click', recheck);
+      $('continue').addEventListener('click', proceed);
+      // Coming back from the terminal after installing something checks again.
+      window.addEventListener('focus', () => {
+        if (!starting && !$('recheck').disabled) void recheck();
+      });
+      desktop.setup.state().then(render);
+    </script>
+  </body>
+</html>

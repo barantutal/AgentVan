@@ -1,0 +1,50 @@
+# Dependencies
+node_modules/
+
+# Build output
+dist/
+release/
+out/
+*.tsbuildinfo
+.vite/
+
+# Logs
+*.log
+npm-debug.log*
+
+# Environment and secrets
+.env
+.env.*
+!.env.example
+
+# Local data (default location is ~/.agentvan, but for local experiments)
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+
+# Claude Code local settings
+.claude/settings.local.json
+**/.claude/settings.local.json
+
+# Test / coverage output
+coverage/
+
+# Editor and OS
+.DS_Store
+.vscode/*
+!.vscode/extensions.json
+.idea/
+*.swp
+*~
+
+# Desktop app staging (apps/desktop/scripts/stage.mjs)
+apps/desktop/stage/
+apps/desktop/.cache/
+
+# Local scratch and design prototypes
+work/
+spike/
+scratch/

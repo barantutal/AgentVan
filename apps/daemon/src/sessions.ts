@@ -1,0 +1,240 @@
+import { type AgentEvent, type AgentKind, type EventEnvelope, isShellTerminal } from '@agentvan/shared';
+import type { TranscriptSummary } from './adapters/types.ts';
+import { applyInterrupt, applyUserAnswered, reduceStatus, type StatusState } from './status.ts';
+import type { SessionRow, Store } from './store.ts';
+import { clipJson, nowIso } from './util.ts';
+
+/** An external session without hooks that stays silent longer than this counts as ended. */
+const EXTERNAL_IDLE_MS = 10 * 60 * 1000;
+
+const statusOf = (row: SessionRow): StatusState => ({ status: row.status, unread: row.unread, attention: row.attention });
+
+function newRow(id: string, agentKind: AgentKind, at: string, over: Partial<SessionRow> = {}): SessionRow {
+  return {
+    id,
+    agentKind,
+    projectCwd: null,
+    cwd: null,
+    terminalId: null,
+    origin: 'external',
+    status: 'unknown',
+    unread: false,
+    attention: null,
+    hookSeen: false,
+    lastEventAt: null,
+    endedAt: null,
+    transcriptPath: null,
+    transcriptOffset: 0,
+    summary: null,
+    createdAt: at,
+    ...over,
+  };
+}
+
+/**
+ * The sole writer of sessions: merges live events, transcript summaries and the
+ * terminal lifecycle into a single session row.
+ * K5: events are the source of status; the transcript only corrects it.
+ */
+export class SessionService {
+  /** Called when a session ends (for follow-up work such as summarization) */
+  onEnded: ((sessionId: string) => void) | null = null;
+  /** Called after each live event has been applied, with the status before it (for notifications) */
+  onEvent: ((prev: StatusState, row: SessionRow, event: AgentEvent) => void) | null = null;
+
+  constructor(private readonly store: Store) {}
+
+  /** The panel launched a session; `starting` until the first event from the agent. */
+  registerLaunch(o: { sessionId: string; terminalId: string; agentKind: AgentKind; cwd: string; resumed: boolean }): void {
+    const at = nowIso();
+    const existing = this.store.getSession(o.sessionId);
+    const row = existing ?? newRow(o.sessionId, o.agentKind, at);
+    row.origin = 'panel';
+    row.terminalId = o.terminalId;
+    row.projectCwd ??= row.summary?.cwd || o.cwd;
+    row.cwd = o.cwd;
+    row.status = 'starting';
+    row.unread = false;
+    row.attention = null;
+    row.endedAt = null;
+    row.lastEventAt = at;
+    this.store.saveSession(row);
+  }
+
+  handleEvent(env: EventEnvelope): void {
+    const id = env.session.agentSessionId;
+    if ((env.session.agentKind === 'codex' || env.session.agentKind === 'gemini' || env.session.agentKind === 'antigravity') && env.terminalId) {
+      const terminal = this.store.getTerminal(env.terminalId);
+      if (!terminal || terminal.closedAt || terminal.agentKind !== env.session.agentKind) return;
+    }
+    const row = this.store.getSession(id) ?? newRow(id, env.session.agentKind, env.at);
+
+    row.hookSeen = true;
+    row.lastEventAt = env.at;
+    row.projectCwd ??= row.summary?.cwd || env.cwd || null;
+    if (env.cwd) row.cwd = env.cwd;
+    if (env.transcriptPath) row.transcriptPath = env.transcriptPath;
+
+    if (env.terminalId) {
+      const terminal = this.store.getTerminal(env.terminalId);
+      if (!terminal || !isShellTerminal(terminal)) {
+        // `/clear` produces a new session id in the same terminal (K1, K3).
+        row.terminalId = env.terminalId;
+        row.origin = 'panel';
+        if (
+          env.event.kind === 'session.started' ||
+          env.session.agentKind === 'codex' ||
+          env.session.agentKind === 'gemini' ||
+          env.session.agentKind === 'antigravity'
+        ) {
+          if (terminal && terminal.currentSessionId !== id) {
+            this.store.saveTerminal({ ...terminal, currentSessionId: id });
+          }
+        }
+      }
+    }
+
+    const prev = statusOf(row);
+    const next = reduceStatus(prev, env.event, env.at);
+    row.status = next.status;
+    row.unread = next.unread;
+    row.attention = next.attention;
+    if (env.event.kind === 'session.ended') row.endedAt = env.at;
+    if (env.event.kind === 'session.started') row.endedAt = null;
+
+    this.store.appendEvent({
+      sessionId: id,
+      terminalId: env.terminalId,
+      kind: env.event.kind,
+      payload: clipJson(env.event, 4000),
+      raw: clipJson(env.raw, 8000),
+      receivedAt: env.at,
+    });
+    this.store.saveSession(row);
+
+    if (env.event.kind === 'session.ended') this.onEnded?.(id);
+    this.onEvent?.(prev, row, env.event);
+  }
+
+  /** The indexer processed new lines of a transcript. */
+  applyTranscript(o: {
+    sessionId: string;
+    agentKind: AgentKind;
+    transcriptPath: string;
+    summary: TranscriptSummary;
+    offset: number;
+    /** File's last modified time; used when the transcript has no timestamps */
+    fileModifiedAt: string;
+    silent?: boolean;
+  }): void {
+    const row =
+      this.store.getSession(o.sessionId) ??
+      newRow(o.sessionId, o.agentKind, o.summary.startedAt ?? o.fileModifiedAt);
+
+    row.transcriptPath = o.transcriptPath;
+    row.transcriptOffset = o.offset;
+    row.summary = o.summary;
+    // Transcript metadata is authoritative, including for sessions discovered mid-turn.
+    if (o.summary.cwd) row.projectCwd = o.summary.cwd;
+    row.cwd ??= o.summary.cwd;
+
+    if (!row.hookSeen && row.origin === 'external') {
+      // No live event source: status is guessed from the last activity alone.
+      const last = Date.parse(o.summary.lastActivityAt ?? o.fileModifiedAt);
+      row.status = Date.now() - last < EXTERNAL_IDLE_MS ? 'unknown' : 'ended';
+      if (row.status === 'ended') row.endedAt ??= o.summary.lastActivityAt ?? o.fileModifiedAt;
+      else row.endedAt = null;
+    } else if (
+      o.summary.lastIsInterrupt &&
+      o.summary.lastInterruptAt &&
+      // Only an interrupt written after the last live event counts; an old
+      // interrupt must not be applied to a newly started turn.
+      (!row.lastEventAt || o.summary.lastInterruptAt > row.lastEventAt)
+    ) {
+      const next = applyInterrupt(statusOf(row));
+      row.status = next.status;
+      row.unread = next.unread;
+      row.attention = next.attention;
+    }
+
+    this.store.saveSession(row, { silent: o.silent });
+  }
+
+  markSeen(sessionId: string): void {
+    const row = this.store.getSession(sessionId);
+    if (!row || !row.unread) return;
+    row.unread = false;
+    this.store.saveSession(row);
+  }
+
+  /** The user pressed Enter in the panel terminal. */
+  userAnswered(terminalId: string): void {
+    const terminal = this.store.getTerminal(terminalId);
+    if (!terminal?.currentSessionId) return;
+    const row = this.store.getSession(terminal.currentSessionId);
+    if (!row || row.status !== 'needs_permission') return;
+    const next = applyUserAnswered(statusOf(row));
+    row.status = next.status;
+    row.unread = next.unread;
+    row.attention = next.attention;
+    this.store.saveSession(row);
+  }
+
+  /** The watchdog saw the turn end without a hook (Esc interrupt). */
+  turnInterrupted(sessionId: string): void {
+    const row = this.store.getSession(sessionId);
+    if (!row) return;
+    const next = applyInterrupt(statusOf(row));
+    if (next.status === row.status) return;
+    row.status = next.status;
+    row.unread = next.unread;
+    row.attention = next.attention;
+    this.store.saveSession(row);
+  }
+
+  /** The tmux session is gone: the terminal closes and its sessions end. */
+  terminalClosed(terminalId: string): void {
+    const at = nowIso();
+    const terminal = this.store.getTerminal(terminalId);
+    if (terminal && !terminal.closedAt) this.store.saveTerminal({ ...terminal, closedAt: at });
+    for (const row of this.store.sessionsOfTerminal(terminalId)) {
+      if (row.status === 'ended') continue;
+      row.status = 'ended';
+      row.attention = null;
+      row.endedAt = at;
+      this.store.saveSession(row);
+      this.onEnded?.(row.id);
+    }
+  }
+
+  /**
+   * The daemon restarted: events may have been missed while it was down. In-flight
+   * statuses can't be verified; `unknown` until the next event.
+   */
+  markStaleAfterRestart(liveTerminalIds: Set<string>): void {
+    for (const row of this.store.listSessions()) {
+      if (row.status === 'ended') continue;
+      if (row.terminalId && liveTerminalIds.has(row.terminalId)) {
+        if (row.status === 'working' || row.status === 'needs_permission' || row.status === 'starting') {
+          row.status = 'unknown';
+          row.attention = null;
+          this.store.saveSession(row, { silent: true });
+        }
+      }
+    }
+  }
+
+  /** Marks external sessions without hooks that have been silent for long as ended. */
+  sweepExternal(): void {
+    const cutoff = Date.now() - EXTERNAL_IDLE_MS;
+    for (const row of this.store.listSessions()) {
+      if (row.status !== 'unknown' || row.terminalId) continue;
+      const last = Date.parse(row.summary?.lastActivityAt ?? row.lastEventAt ?? row.createdAt);
+      if (last < cutoff) {
+        row.status = 'ended';
+        row.endedAt ??= row.summary?.lastActivityAt ?? nowIso();
+        this.store.saveSession(row);
+      }
+    }
+  }
+}

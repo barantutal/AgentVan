@@ -1,0 +1,188 @@
+import { type SessionDTO, searchTerms, type TranscriptItem } from '@agentvan/shared';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { api } from '../api.ts';
+import { clockTime, effortText, formatContext, formatCost, relativeTime, sessionTitle, shortModel } from '../format.ts';
+import { type Find, useStore } from '../store.ts';
+import { EpisodeCard } from './EpisodeCard.tsx';
+import { HighlightTerms } from './Highlight.tsx';
+import { Markdown } from './Markdown.tsx';
+
+function Item({ item, terms, target }: { item: TranscriptItem; terms: string[]; target: boolean }) {
+  const ring = target ? 'ring-2 ring-attention/70 rounded-lg' : '';
+  switch (item.kind) {
+    case 'user':
+      return (
+        <div data-item-id={item.id} className={`rounded-lg border border-border bg-raised px-3.5 py-2.5 ${ring}`}>
+          <div className="mb-1 flex items-center gap-2 text-[11px] font-semibold uppercase tracking-wide text-accent">
+            <span>You</span>
+            <span className="font-normal normal-case tracking-normal text-faint">{clockTime(item.at)}</span>
+          </div>
+          <div className="whitespace-pre-wrap break-words text-[13px]">
+            <HighlightTerms text={item.text} terms={terms} />
+          </div>
+        </div>
+      );
+    case 'assistant':
+      return (
+        <div
+          data-item-id={item.id}
+          className={`px-3.5 text-[13px] leading-relaxed ${target ? `py-2 ${ring}` : ''}`}
+        >
+          <Markdown text={item.text} terms={terms} />
+        </div>
+      );
+    case 'tool':
+      return (
+        <div data-item-id={item.id} className={`flex gap-2 px-3.5 font-mono text-[11.5px] text-muted ${target ? `py-1 ${ring}` : ''}`}>
+          <span className="shrink-0 text-faint">{item.name}</span>
+          <span className="truncate">
+            <HighlightTerms text={item.summary} terms={terms} />
+          </span>
+        </div>
+      );
+    case 'marker':
+      return (
+        <div className="flex items-center gap-3 px-3.5 text-[11px] text-faint">
+          <span className="h-px flex-1 bg-border" />
+          <span>{item.label}</span>
+          <span className="h-px flex-1 bg-border" />
+        </div>
+      );
+  }
+}
+
+/**
+ * Read-only transcript of a session. When opened from search, scrolls to the matching
+ * entry and highlights the terms; the session can be resumed in the panel from here.
+ */
+export function TranscriptView({ session, find }: { session: SessionDTO; find?: Find }) {
+  const openLauncher = useStore((s) => s.openLauncher);
+  const activate = useStore((s) => s.activate);
+  const liveTerminal = useStore((s) => (session.terminalId ? s.terminals[session.terminalId] : undefined));
+  const [items, setItems] = useState<TranscriptItem[] | null>(null);
+  const [window_, setWindow] = useState({ hasBefore: false, hasAfter: false });
+  const [error, setError] = useState<string | null>(null);
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const endRef = useRef<HTMLDivElement>(null);
+
+  const targetId = find?.itemId;
+  const terms = useMemo(() => (find ? searchTerms(find.query).filter((t) => t.length >= 2) : []), [find]);
+
+  useEffect(() => {
+    let cancelled = false;
+    setItems(null);
+    setError(null);
+    api.transcript(session.id, targetId).then(
+      (response) => {
+        if (cancelled) return;
+        setItems(response.items);
+        setWindow({ hasBefore: response.hasBefore, hasAfter: response.hasAfter });
+      },
+      (err: unknown) => {
+        if (!cancelled) setError(err instanceof Error ? err.message : 'Could not read the transcript.');
+      },
+    );
+    return () => {
+      cancelled = true;
+    };
+  }, [session.id, targetId]);
+
+  useEffect(() => {
+    if (!items) return;
+    const target = targetId
+      ? scrollRef.current?.querySelector(`[data-item-id="${CSS.escape(targetId)}"]`)
+      : null;
+    if (target) target.scrollIntoView({ block: 'center' });
+    else endRef.current?.scrollIntoView({ block: 'end' });
+  }, [items, targetId]);
+
+  const maybeLive = session.status !== 'ended';
+
+  return (
+    <section className="flex min-h-0 flex-1 flex-col">
+      <header className="flex shrink-0 items-start gap-3 border-b border-border bg-panel px-4 py-2.5">
+        <div className="min-w-0 flex-1">
+          <h1 className="truncate text-sm font-semibold">{sessionTitle(session)}</h1>
+          <p className="truncate text-xs text-muted">
+            {[
+              session.cwd,
+              relativeTime(session.lastActivityAt),
+              shortModel(session.model),
+              effortText(session.effort),
+              session.contextTokens != null ? `${formatContext(session)} tokens` : '',
+              formatCost(session.costUsd),
+            ]
+              .filter(Boolean)
+              .join(' · ')}
+          </p>
+        </div>
+        {session.contextTokens != null && (
+          <button
+            type="button"
+            onClick={() => activate({ kind: 'session', id: session.id, view: 'context' })}
+            title="Show what fills the context"
+            className="shrink-0 rounded-md border border-border px-3 py-1.5 text-xs text-muted hover:bg-raised hover:text-text"
+          >
+            Context breakdown
+          </button>
+        )}
+        {liveTerminal ? (
+          <button
+            type="button"
+            onClick={() => activate({ kind: 'terminal', id: liveTerminal.id })}
+            className="shrink-0 rounded-md bg-accent px-3 py-1.5 text-xs font-semibold text-accent-text hover:opacity-90"
+          >
+            Go to terminal
+          </button>
+        ) : (
+          session.cwd && (
+            <button
+              type="button"
+              onClick={() =>
+                openLauncher({
+                  cwd: session.cwd ?? undefined,
+                  resumeSessionId: session.id,
+                  resumeTitle: sessionTitle(session),
+                })
+              }
+              className="shrink-0 rounded-md bg-accent px-3 py-1.5 text-xs font-semibold text-accent-text hover:opacity-90"
+            >
+              Resume in panel
+            </button>
+          )
+        )}
+      </header>
+
+      {maybeLive && !session.terminalId && (
+        <p className="border-b border-border bg-raised px-4 py-2 text-xs text-attention">
+          This session may still be open outside the panel. Continuing the same session in two places mixes up the transcript.
+        </p>
+      )}
+      {find && (
+        <p className="border-b border-border bg-raised px-4 py-1.5 text-xs text-muted">
+          Search: <span className="font-medium text-text">{find.query}</span>
+          {targetId && items && !items.some((i) => i.id === targetId) && ' · matching entry not found in this window'}
+        </p>
+      )}
+
+      <div ref={scrollRef} className="min-h-0 flex-1 overflow-y-auto">
+        <div className="mx-auto flex max-w-3xl flex-col gap-3 px-4 py-4">
+          <EpisodeCard session={session} />
+          {error && <p className="text-sm text-error">{error}</p>}
+          {!items && !error && <p className="text-sm text-muted">Loading transcript…</p>}
+          {items && window_.hasBefore && (
+            <p className="text-center text-xs text-faint">Older entries are not shown.</p>
+          )}
+          {items?.length === 0 && <p className="text-sm text-muted">No messages to show in this session.</p>}
+          {items?.map((item) => (
+            <Item key={`${item.kind}-${item.id}`} item={item} terms={terms} target={item.id === targetId} />
+          ))}
+          {items && window_.hasAfter && (
+            <p className="text-center text-xs text-faint">Newer entries are not shown.</p>
+          )}
+          <div ref={endRef} />
+        </div>
+      </div>
+    </section>
+  );
+}

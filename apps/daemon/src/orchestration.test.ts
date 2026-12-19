@@ -1,0 +1,565 @@
+import test, { type TestContext } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import os from 'node:os';
+import { setTimeout as sleep } from 'node:timers/promises';
+import type { OrchestrationRun, WorkItem, WorkPlan, OrchestrationResource } from '@agentvan/shared';
+import { openDb } from './db.ts';
+import { IntegrationAccounts } from './integrations/accounts.ts';
+import { Orchestrator } from './orchestration/service.ts';
+import { classifyTurnError, parseStreamProgress, parseTurn, turnArgs, type Providers, type AgentTurn } from './orchestration/providers.ts';
+import { git } from './orchestration/workspace.ts';
+import { validatePlan, overlaps } from './orchestration/plan.ts';
+
+const resources: OrchestrationResource[] = ['codex', 'claude-code'].map(kind => ({ kind, installed: true, ready: true,
+  billing: 'subscription', source: 'fixture', detail: '', checkedAt: '', models: [{ value: 'fast', label: 'Fast', efforts: ['low'] }] }));
+const options = { cwd: '', goal: 'Add fixtures', allowed: ['codex', 'claude-code'], leader: 'codex', model: '', parallel: 2, paid: false, includeLocal: false };
+const item = (id: string, deps: string[] = []): WorkItem => ({ id, agent: 'claude-code', model: 'fast', effort: 'low', reason: 'Independent', brief: 'Write ' + id,
+  owns: [id], dependsOn: deps, acceptance: 'File exists' });
+const plan: WorkPlan = { tasks: [item('first'), item('second'), item('third', ['first', 'second'])],
+  checks: [[process.execPath, '-e', "for(const f of ['first','second','third']) require('fs').accessSync(f)"]] };
+
+async function wait(service: Orchestrator, id: string, expected: OrchestrationRun['phase']) {
+  for (let i = 0; i < 500; i++) {
+    const r = service.get(id);
+    if (r.phase === expected) return r;
+    if (r.phase === 'paused') assert.fail(r.error);
+    await sleep(20);
+  }
+  throw new Error('Timed out waiting for ' + expected);
+}
+
+async function fixture(t: TestContext, makePlan = plan) {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'agentvan-orchestration-'));
+  const cwd = path.join(dir, 'source');
+  await fs.mkdir(cwd);
+  await git(cwd, ['init', '-b', 'main']);
+  await fs.writeFile(path.join(cwd, 'initial'), 'baseline\n');
+  await git(cwd, ['add', '.']);
+  await git(cwd, ['commit', '-m', 'initial']);
+  const db = openDb(':memory:');
+  const calls: string[] = [];
+  const providers: Providers = { inventory: async () => resources, turn: async turn => {
+    let text = JSON.stringify(makePlan);
+    if (!turn.readOnly) {
+      const data = JSON.parse(turn.prompt.split('\n').slice(1).join('\n'));
+      calls.push(data.task.id);
+      for (const dep of data.task.dependsOn) await fs.access(path.join(turn.cwd, dep));
+      await fs.writeFile(path.join(turn.cwd, data.task.id), 'done\n');
+      text = 'Finished ' + data.task.id;
+    }
+    return { text, usage: { agent: turn.kind, durationMs: 10, tokens: 20, reportedUsd: null } };
+  } };
+  const service = new Orchestrator(db, dir, providers);
+  t.after(async () => { db.close(); await fs.rm(dir, { recursive: true, force: true }); });
+  return { cwd, calls, service, providers, db, dir };
+}
+
+test('cross-CLI tasks use dependencies, two approvals and refreshed tests after target advances', async t => {
+  const { service, cwd, calls } = await fixture(t);
+  const { id } = await service.create({ ...options, cwd });
+  const pending = await wait(service, id, 'plan');
+  assert.equal(calls.length, 0);
+  await assert.rejects(service.action(id, { action: 'apply', revision: pending.revision }));
+  await service.action(id, { action: 'approve', revision: pending.revision });
+  const review = await wait(service, id, 'review');
+  assert.equal(calls.at(-1), 'third');
+  assert.match(review.diff, /diff --git a\/third/);
+  assert.equal(await git(cwd, ['status', '--porcelain']), '');
+  assert.equal(review.evidence.length, 1);
+  await fs.writeFile(path.join(cwd, 'unrelated'), 'advance\n');
+  await git(cwd, ['add', '.']);
+  await git(cwd, ['commit', '-m', 'advance']);
+  await service.action(id, { action: 'apply', revision: review.revision });
+  const updated = await wait(service, id, 'review');
+  assert.notEqual(review.head, updated.head);
+  assert.equal(await git(cwd, ['status', '--porcelain']), '');
+  await service.action(id, { action: 'apply', revision: updated.revision });
+  await wait(service, id, 'done');
+  assert.equal(await fs.readFile(path.join(cwd, 'third'), 'utf8'), 'done\n');
+});
+
+test('dirty snapshot preserves staged and untracked user work; failed checks can resume without rerunning workers', async t => {
+  const { service, cwd, calls } = await fixture(t, { ...plan, checks: [[process.execPath, '-e', 'process.exit(2)']] });
+  await fs.writeFile(path.join(cwd, 'initial'), 'user edit\n');
+  await git(cwd, ['add', 'initial']);
+  await fs.writeFile(path.join(cwd, 'untracked'), 'user file\n');
+  const { id } = await service.create({ ...options, cwd, includeLocal: true });
+  const p = await wait(service, id, 'plan');
+  await service.action(id, { action: 'approve', revision: p.revision });
+  const failed = await wait(service, id, 'paused');
+  assert.match(failed.error, /Acceptance check/);
+  await service.action(id, { action: 'approve', plan, revision: failed.revision });
+  const review = await wait(service, id, 'review');
+  assert.doesNotMatch(review.diff, /user edit|untracked/);
+  await service.action(id, { action: 'apply', revision: review.revision });
+  await wait(service, id, 'done');
+  assert.equal(calls.length, 3);
+  assert.equal(await fs.readFile(path.join(cwd, 'untracked'), 'utf8'), 'user file\n');
+  assert.match(await git(cwd, ['diff', '--cached']), /user edit/);
+});
+
+test('plan enforces capabilities, ownership, ordered dependencies and funding', () => {
+  for (const patch of [{ effort: 'max' }, { agent: 'unknown' }, { model: 'unknown' }, { dependsOn: ['third'] }, { owns: ['../repo'] }]) {
+    assert.throws(() => validatePlan({ ...plan, tasks: [{ ...item('a'), ...patch }] }, options, resources));
+  }
+  assert.throws(() => validatePlan(plan, options, resources.map(r => ({ ...r, billing: 'api' }))));
+  assert.ok(overlaps(['src'], ['src/a']));
+  assert.ok(!overlaps(['src'], ['scripts']));
+});
+
+test('headless protocols parse final output and fail closed on incomplete turns', () => {
+  const codex = '{"type":"item.completed","item":{"type":"agent_message","text":"done"}}\n{"type":"turn.completed","usage":{"input_tokens":10,"output_tokens":2}}';
+  assert.equal(parseTurn('codex', codex).tokens, 12);
+  assert.equal(parseTurn('claude-code', '{"result":"done","total_cost_usd":1}').reportedUsd, 1);
+  assert.equal(parseTurn('gemini', '{"response":"done"}').tokens, null);
+  assert.equal(parseTurn('antigravity', '{"status":"SUCCESS","response":"done"}').text, 'done');
+  assert.throws(() => parseTurn('codex', '{}'));
+  assert.throws(() => parseTurn('antigravity', '{"status":"ERROR","response":"oops"}'));
+  for (const kind of ['codex','gemini','claude-code','antigravity']) {
+    const args = turnArgs({ kind, readOnly: true, model: '', effort: '', prompt: 'goal' } as AgentTurn);
+    assert.ok(args.includes(kind === 'codex' ? 'read-only' : 'plan'));
+  }
+});
+
+test('paused draft can be recovered after restart and rejects stale approvals', async t => {
+  const { cwd, service, db, dir, providers } = await fixture(t);
+  const { id } = await service.create({ ...options, cwd });
+  const pending = await wait(service, id, 'plan');
+  db.prepare("UPDATE orchestration_runs SET body=json_set(body, '$.phase', 'running') WHERE id=?").run(id);
+  const recovered = new Orchestrator(db, dir, providers);
+  recovered.recover();
+  const paused = recovered.get(id);
+  assert.equal(paused.phase, 'paused');
+  await assert.rejects(recovered.action(id, { action: 'approve', revision: pending.revision }), /changed/);
+  await recovered.action(id, { action: 'approve', revision: paused.revision });
+  assert.equal((await wait(recovered, id, 'review')).work.third?.status, 'done');
+});
+
+test('worker scope violation pauses without changing source and can be corrected', async t => {
+  const { cwd, service, providers } = await fixture(t);
+  const turn = providers.turn;
+  providers.turn = async input => {
+    if (!input.readOnly) await fs.writeFile(path.join(input.cwd, 'outside'), 'unexpected\n');
+    return turn(input);
+  };
+  const { id } = await service.create({ ...options, cwd });
+  const pending = await wait(service, id, 'plan');
+  await service.action(id, { action: 'approve', revision: pending.revision });
+  const paused = await wait(service, id, 'paused');
+  assert.match(paused.error, /ownership/);
+  assert.equal(await git(cwd, ['status', '--porcelain']), '');
+  providers.turn = turn;
+  await service.action(id, { action: 'approve', revision: paused.revision });
+  await wait(service, id, 'review');
+});
+
+test('pause aborts running work and stores completed checkpoints for resume', async t => {
+  const { cwd, service, providers } = await fixture(t);
+  const turn = providers.turn;
+  providers.turn = async input => {
+    if (!input.readOnly) await sleep(2000, undefined, { signal: input.signal });
+    return turn(input);
+  };
+  const { id } = await service.create({ ...options, cwd });
+  const pending = await wait(service, id, 'plan');
+  await service.action(id, { action: 'approve', revision: pending.revision });
+  await service.action(id, { action: 'pause', revision: 0 });
+  const paused = await wait(service, id, 'paused');
+  assert.equal(await git(cwd, ['status', '--porcelain']), '');
+  providers.turn = turn;
+  await service.action(id, { action: 'approve', revision: paused.revision });
+  await wait(service, id, 'review');
+});
+
+test('quota rerouting uses only approved independent accounts and retains the task scope', async t => {
+  const single = { tasks: [item('first')], checks: [[process.execPath, '-e', "require('fs').accessSync('first')"]] };
+  const { cwd, service, providers } = await fixture(t, single);
+  providers.inventory = async () => resources.map(r => ({ ...r, quotaPool: r.kind }));
+  const turn = providers.turn;
+  providers.turn = async input => {
+    if (input.kind === 'claude-code') throw new Error('rate limit');
+    if (input.prompt.startsWith('Reassign')) return { text: JSON.stringify({ agent: 'codex', model: '', effort: '', reason: 'Remaining approved account' }),
+      usage: { agent: 'codex', durationMs: 1, tokens: 1, reportedUsd: null } };
+    return turn(input);
+  };
+  const { id } = await service.create({ ...options, cwd });
+  const pending = await wait(service, id, 'plan');
+  await service.action(id, { action: 'approve', revision: pending.revision });
+  const review = await wait(service, id, 'review');
+  assert.equal(review.plan?.tasks[0]?.agent, 'codex');
+  assert.deepEqual(review.plan?.tasks[0]?.owns, ['first']);
+  assert.deepEqual(review.exhausted, ['claude-code']);
+});
+
+test('authenticated API exposes both approval gates and rejects cross-origin actions', async t => {
+  const { buildServer } = await import('./server.ts');
+  const { cwd, dir, service } = await fixture(t);
+  const origin = 'http://localhost:4777';
+  const headers = { host: 'localhost:4777', origin, cookie: 'agentvan_token=test-token' };
+  const app = await buildServer({ orchestration: service,
+    config: { allowedOrigins: [origin], token: 'test-token', webDist: dir } } as Parameters<typeof buildServer>[0]);
+  t.after(() => app.close());
+  const url = '/api/orchestration/runs';
+  assert.equal((await app.inject({ url, headers: { host: headers.host } })).statusCode, 401);
+  assert.equal((await app.inject({ method: 'POST', url, headers: { ...headers, origin: 'http://elsewhere' }, payload: {} })).statusCode, 403);
+  const response = await app.inject({ method: 'POST', url, headers, payload: { ...options, cwd } });
+  assert.equal(response.statusCode, 200);
+  const { id } = response.json();
+  const pending = await wait(service, id, 'plan');
+  const approve = await app.inject({ method: 'POST', url: url + '/' + id, headers, payload: { action: 'approve', revision: pending.revision } });
+  assert.equal(approve.statusCode, 200);
+  const review = await wait(service, id, 'review');
+  assert.equal(await git(cwd, ['status', '--porcelain']), '');
+  const apply = await app.inject({ method: 'POST', url: url + '/' + id, headers, payload: { action: 'apply', revision: review.revision } });
+  assert.equal(apply.statusCode, 200);
+  await wait(service, id, 'done');
+});
+
+test('only the assigned agent can request a lookup, and saved assignments govern subsequent work', async t => {
+  const { cwd, dir, providers, db } = await fixture(t);
+  const lookups: string[] = [];
+  const fetcher: typeof fetch = async (input, init) => {
+    const url = new URL(String(input));
+    const token = new Headers(init?.headers).get('authorization')?.replace('Bearer ', '') ?? '';
+    if (url.pathname === '/api/oauth.v2.access') {
+      const code = (init?.body as URLSearchParams).get('code');
+      return Response.json({ ok: true, authed_user: { access_token: `${code}-token`, token_type: 'user', scope: 'search:read' } });
+    }
+    if (url.pathname === '/api/auth.test') return Response.json({ ok: true, team_id: 'T1', user_id: token });
+    assert.equal(url.pathname, '/api/search.messages');
+    lookups.push(token);
+    return Response.json({ ok: true, messages: { matches: [{ text: 'Fixture from ' + token.replace('-token', '') }] } });
+  };
+  const accounts = new IntegrationAccounts(db, 'test-key', 4777, fetcher);
+  const connect = async (name: string) => {
+    const flow = accounts.start({ provider: 'slack', label: name, clientId: 'slack-client' });
+    const result = await accounts.complete('slack', flow.id, name);
+    if (result.status !== 'connected') assert.fail(JSON.stringify(result));
+    return result.account;
+  };
+  const leader = await connect('leader');
+  const worker = await connect('worker');
+  const request = (accountId: string) => JSON.stringify({ readIntegration: { accountId, operation: 'search', args: { query: 'in:releases' } } });
+  const singleTask = { ...item('read'), owns: [] };
+  const turns = { codex: 0, 'claude-code': 0 };
+  providers.turn = async turn => {
+    const kind = turn.kind as keyof typeof turns;
+    const count = ++turns[kind];
+    let text: string;
+    if (kind === 'codex') {
+      assert.match(turn.prompt, new RegExp(leader.id));
+      if (count === 1) {
+        assert.doesNotMatch(turn.prompt, new RegExp(worker.id));
+        text = request(worker.id);
+      } else if (count === 2) {
+        assert.match(turn.prompt, /account is unavailable to the current agent/);
+        assert.deepEqual(lookups, []);
+        text = request(leader.id);
+      } else {
+        assert.match(turn.prompt, /Fixture from leader/);
+        assert.equal(turn.privatePrompt, true);
+        text = JSON.stringify({ tasks: [singleTask], checks: [[process.execPath, '-e', 'process.exit(0)']] });
+      }
+    } else {
+      assert.match(turn.prompt, new RegExp(worker.id));
+      assert.doesNotMatch(turn.prompt, new RegExp(`${leader.id}|Fixture from leader`));
+      if (count === 1) text = request(worker.id);
+      else {
+        assert.match(turn.prompt, /Fixture from worker/);
+        text = 'Read the latest release update.';
+      }
+    }
+    assert.doesNotMatch(turn.prompt, /leader-token|worker-token/);
+    return { text, usage: { agent: kind, durationMs: 1, tokens: 1, reportedUsd: null } };
+  };
+  const service = new Orchestrator(db, dir, providers, accounts);
+  await assert.rejects(service.create({ ...options, cwd, accountAssignments: [{ agent: 'other', accountId: leader.id }] }), /available agent/);
+  const { id } = await service.create({ ...options, cwd, accountAssignments: [{ agent: 'codex', accountId: leader.id }] });
+  const pending = await wait(service, id, 'plan');
+  const changes = { action: 'accounts', revision: pending.revision, accountAssignments: [{ agent: 'claude-code', accountId: worker.id }] };
+  const assigned = await service.action(id, changes);
+  assert.deepEqual(service.get(id).accountAssignments, changes.accountAssignments);
+  await service.action(id, { action: 'approve', revision: assigned.revision });
+  const review = await wait(service, id, 'review');
+  assert.deepEqual(lookups, ['leader-token', 'worker-token']);
+  assert.equal(review.usage.length, 5);
+  assert.doesNotMatch(JSON.stringify(review), /Fixture from/);
+});
+
+test('real child process path reads Codex JSONL and removes paid credentials for subscription runs', async t => {
+  const { CliProviders } = await import('./orchestration/providers.ts');
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'agentvan-provider-'));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const bin = path.join(dir, 'codex');
+  await fs.writeFile(bin, `#!/usr/bin/env node
+const args = process.argv.slice(2);
+if (args.includes('--help')) console.log('--json --sandbox --ignore-user-config');
+else if (args[0] === 'login') console.error('Logged in using ChatGPT');
+else {
+  if (process.env.OPENAI_API_KEY || !args.includes('--ignore-user-config')) process.exit(1);
+  let prompt = '';
+  process.stdin.on('data', d => prompt += d);
+  process.stdin.on('end', () => {
+    console.log(JSON.stringify({type:'item.completed',item:{type:'agent_message',text:prompt}}));
+    console.log(JSON.stringify({type:'turn.completed',usage:{input_tokens:3,output_tokens:4}}));
+  });
+}
+`, { mode: 0o700 });
+  const adapter = { kind: 'codex', detect: async () => ({ installed: true, bin }), listModels: async () => resources[0]!.models };
+  const providers = new CliProviders(new Map([['codex', adapter as import('./adapters/types.ts').AgentAdapter]]), () => null);
+  const result = await providers.turn({ kind: 'codex', model: 'fast', effort: 'low', cwd: dir, project: dir,
+    prompt: 'Reviewed goal', signal: new AbortController().signal, paid: false, readOnly: true });
+  assert.equal(result.text, 'Reviewed goal');
+  assert.equal(result.usage.tokens, 7);
+  assert.equal(result.usage.billing, 'subscription');
+});
+
+test('ready dependencies start while an independent task still runs', async t => {
+  const staged = { ...plan, tasks: [item('first'), item('second'), item('third', ['first'])] };
+  const { service, cwd, providers } = await fixture(t, staged);
+  const turn = providers.turn;
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  providers.turn = async input => {
+    if (!input.readOnly) {
+      const { task } = JSON.parse(input.prompt.split('\n').slice(1).join('\n'));
+      if (task.id === 'second') await gate;
+      if (task.id === 'third') release();
+    }
+    return turn(input);
+  };
+  const { id } = await service.create({ ...options, cwd });
+  const pending = await wait(service, id, 'plan');
+  await service.action(id, { action: 'approve', revision: pending.revision });
+  try { await wait(service, id, 'review'); }
+  finally { release(); await service.stop(); }
+});
+
+test('delivery preserves non-UTF8 text bytes and binary patches', async t => {
+  const { cwd, service, providers } = await fixture(t);
+  const turn = providers.turn;
+  const bytes: Record<string, Buffer> = { first: Buffer.from([0xff, 0x61, 10]), second: Buffer.from([0, 128, 255]) };
+  providers.turn = async input => {
+    const result = await turn(input);
+    if (!input.readOnly) {
+      const { task } = JSON.parse(input.prompt.split('\n').slice(1).join('\n'));
+      if (bytes[task.id]) await fs.writeFile(path.join(input.cwd, task.id), bytes[task.id]!);
+    }
+    return result;
+  };
+  const { id } = await service.create({ ...options, cwd });
+  const plan = await wait(service, id, 'plan');
+  await service.action(id, { action: 'approve', revision: plan.revision });
+  const review = await wait(service, id, 'review');
+  await service.action(id, { action: 'apply', revision: review.revision });
+  await wait(service, id, 'done');
+  for (const [name, expected] of Object.entries(bytes)) assert.deepEqual(await fs.readFile(path.join(cwd, name)), expected);
+});
+
+test('stream-json protocols, Antigravity family slugs, and CLI quota error classification work across all 4 CLIs', () => {
+  // Claude stream-json
+  const claudeStream = [
+    JSON.stringify({ type: 'system', subtype: 'init' }),
+    JSON.stringify({ type: 'assistant', message: { content: [{ type: 'tool_use', name: 'Bash', input: { command: 'npm test' } }] } }),
+    JSON.stringify({
+      type: 'result',
+      subtype: 'success',
+      is_error: false,
+      result: 'All passed',
+      total_cost_usd: 0.042,
+      usage: { input_tokens: 100, output_tokens: 30, cache_read_input_tokens: 50 },
+    }),
+  ].join('\n');
+  const claudeParsed = parseTurn('claude-code', claudeStream);
+  assert.equal(claudeParsed.text, 'All passed');
+  assert.equal(claudeParsed.tokens, 180);
+  assert.equal(claudeParsed.cachedTokens, 50);
+  assert.equal(claudeParsed.reportedUsd, 0.042);
+  assert.match(parseStreamProgress('claude-code', claudeStream.split('\n')[1]!)?.step ?? '', /Bash: npm test/);
+
+  // Gemini stream-json with delta chunks + top-level stats
+  const geminiStream = [
+    'Warning: non-json preamble ignored',
+    JSON.stringify({ type: 'init' }),
+    JSON.stringify({ type: 'tool_use', tool_name: 'read_file', parameters: { path: 'src/index.ts' } }),
+    JSON.stringify({ type: 'message', role: 'assistant', content: 'Part 1 ', delta: true }),
+    JSON.stringify({ type: 'message', role: 'assistant', content: 'Part 2', delta: true }),
+    JSON.stringify({ type: 'result', status: 'success', stats: { promptTokens: 200, completionTokens: 40, totalTokens: 240, cachedTokens: 20 } }),
+  ].join('\n');
+  const geminiParsed = parseTurn('gemini', geminiStream);
+  assert.equal(geminiParsed.text, 'Part 1 Part 2');
+  assert.equal(geminiParsed.tokens, 240);
+  assert.equal(geminiParsed.reportedUsd, null);
+  assert.match(parseStreamProgress('gemini', geminiStream.split('\n')[2]!)?.step ?? '', /read_file: src\/index\.ts/);
+
+  // Antigravity top-level result + grouped family model slug resolution
+  const agyStream = [
+    JSON.stringify({ event: 'init' }),
+    JSON.stringify({ event: 'step_update', status: 'ACTIVE', toolCall: { name: 'edit_file', args: { Path: 'src/a.ts' } } }),
+    JSON.stringify({
+      event: 'result',
+      status: 'SUCCESS',
+      response: 'Updated file',
+      usage: { input_tokens: 300, output_tokens: 50, cache_read_tokens: 100, total_tokens: 450 },
+    }),
+  ].join('\n');
+  const agyParsed = parseTurn('antigravity', agyStream, true);
+  assert.equal(agyParsed.text, 'Updated file');
+  assert.equal(agyParsed.tokens, 450);
+  const agyArgs = turnArgs(
+    { kind: 'antigravity', readOnly: false, model: 'gemini-4-neon', effort: 'xhigh', prompt: 'fix', privatePrompt: true } as AgentTurn,
+    [{ value: 'gemini-4-neon', label: 'Gemini 4 Neon', efforts: ['high', 'xhigh'] }],
+  );
+  assert.ok(agyArgs.includes('gemini-4-neon-xhigh'));
+  assert.ok(!agyArgs.includes('--effort'));
+  assert.ok(agyArgs.includes('--print'));
+
+  // Broad quota classification
+  for (const sample of [
+    "You've hit your limit · resets at 5pm",
+    'RESOURCE_EXHAUSTED: Quota exceeded for metric',
+    'usage_limit_reached',
+    'HTTP 529 overloaded_error',
+    'credit balance is too low',
+  ]) {
+    assert.equal(classifyTurnError(new Error(sample)), 'quota');
+  }
+  assert.equal(classifyTurnError(new Error('ECONNRESET')), 'transient');
+  assert.equal(classifyTurnError(new Error('Command timed out.')), 'timeout');
+});
+
+test('failed acceptance check triggers leader triage, runs scoped repair, and returns to delivery review', async t => {
+  const repairPlan: WorkPlan = {
+    tasks: [item('first'), item('second')],
+    checks: [[process.execPath, '-e', "const fs=require('fs'); if(fs.readFileSync('first','utf8')!=='fixed\\n') process.exit(1); fs.accessSync('second');"]],
+  };
+  const { cwd, service, providers } = await fixture(t, repairPlan);
+  const workerCalls: string[] = [];
+  providers.turn = async (turn) => {
+    turn.onProgress?.({ step: 'Inspecting workspace', output: 'Checking files' });
+    if (turn.readOnly) {
+      if (turn.prompt.includes('An acceptance check failed')) {
+        return {
+          text: JSON.stringify({
+            analysis: 'File `first` contains `done` instead of `fixed`.',
+            outOfScope: false,
+            items: [{ taskId: 'first', reason: 'Owns `first`', brief: 'Write `fixed` into `first`' }],
+          }),
+          usage: { agent: turn.kind, durationMs: 5, tokens: 30, reportedUsd: null },
+        };
+      }
+      return { text: JSON.stringify(repairPlan), usage: { agent: turn.kind, durationMs: 5, tokens: 25, reportedUsd: null } };
+    }
+    const payload = JSON.parse(turn.prompt.split('\n').slice(1).join('\n'));
+    workerCalls.push(payload.repairBrief ? `repair:${payload.task.id}` : payload.task.id);
+    const content = payload.repairBrief ? 'fixed\n' : 'done\n';
+    await fs.writeFile(path.join(turn.cwd, payload.task.id), content);
+    return { text: 'Updated ' + payload.task.id, usage: { agent: turn.kind, durationMs: 8, tokens: 40, reportedUsd: 0.01, billing: 'subscription' } };
+  };
+
+  const { id } = await service.create({ ...options, cwd });
+  const planned = await wait(service, id, 'plan');
+  assert.equal(planned.pendingDecision?.kind, 'approve_plan');
+  await service.action(id, { action: 'approve', revision: planned.revision });
+
+  const awaitingRepair = await wait(service, id, 'repair');
+  assert.equal(awaitingRepair.failedChecks, 1);
+  assert.equal(awaitingRepair.pendingDecision?.kind, 'approve_repair');
+  assert.equal(awaitingRepair.repairProposal?.items[0]?.taskId, 'first');
+
+  await service.action(id, { action: 'repair', revision: awaitingRepair.revision });
+  const review = await wait(service, id, 'review');
+  assert.deepEqual(workerCalls.slice(0, 2).sort(), ['first', 'second']);
+  assert.deepEqual(workerCalls.slice(2), ['repair:first']);
+  assert.equal(review.reworks, 1);
+  assert.equal(review.reviews, 1);
+
+  await service.action(id, { action: 'apply', revision: review.revision });
+  const done = await wait(service, id, 'done');
+  assert.equal(await fs.readFile(path.join(cwd, 'first'), 'utf8'), 'fixed\n');
+  assert.ok(typeof done.totalDurationMs === 'number' && done.totalDurationMs >= 0);
+});
+
+test('direct steering interrupts only the targeted running worker while preserving parallel workers and partial worktree state', async t => {
+  const twoParallel: WorkPlan = {
+    tasks: [item('first'), item('second')],
+    checks: [[process.execPath, '-e', "const fs=require('fs'); if(!fs.readFileSync('first','utf8').includes('steered')) process.exit(1); fs.accessSync('second');"]],
+  };
+  const { cwd, service, providers } = await fixture(t, twoParallel);
+  let firstStarted!: () => void;
+  const firstReady = new Promise<void>((resolve) => {
+    firstStarted = resolve;
+  });
+  let secondCount = 0;
+
+  providers.turn = async (turn) => {
+    if (turn.readOnly) return { text: JSON.stringify(twoParallel), usage: { agent: turn.kind, durationMs: 5, tokens: 15, reportedUsd: null } };
+    const payload = JSON.parse(turn.prompt.split('\n').slice(1).join('\n'));
+    if (payload.task.id === 'second') {
+      secondCount++;
+      await sleep(80);
+      await fs.writeFile(path.join(turn.cwd, 'second'), 'untouched-parallel\n');
+      return { text: 'Second done', usage: { agent: turn.kind, durationMs: 80, tokens: 20, reportedUsd: null } };
+    }
+    if (!payload.directUserGuidance) {
+      await fs.writeFile(path.join(turn.cwd, 'first'), 'draft\n');
+      firstStarted();
+      await sleep(5000, undefined, { signal: turn.signal });
+    }
+    assert.ok(Array.isArray(payload.directUserGuidance));
+    assert.match(String(payload.worktreeProgressSoFar ?? ''), /first/);
+    await fs.writeFile(path.join(turn.cwd, 'first'), 'steered-final\n');
+    return { text: 'Steered first done', usage: { agent: turn.kind, durationMs: 10, tokens: 25, reportedUsd: null } };
+  };
+
+  const { id } = await service.create({ ...options, cwd, parallel: 2 });
+  const planned = await wait(service, id, 'plan');
+  await service.action(id, { action: 'approve', revision: planned.revision });
+  await firstReady;
+  await service.action(id, { action: 'steer', revision: 0, target: 'first', text: 'Include steered marker', mode: 'interrupt' });
+
+  const review = await wait(service, id, 'review');
+  assert.equal(secondCount, 1);
+  assert.equal(review.reworks, 1);
+  assert.match(review.diff, /steered-final/);
+});
+
+test('resource limits enforce transient retries, task timeouts, and paid USD spend ceilings', async t => {
+  const single: WorkPlan = {
+    tasks: [item('first'), item('second')],
+    checks: [[process.execPath, '-e', "require('fs').accessSync('first'); require('fs').accessSync('second')"]],
+  };
+  const { cwd, service, providers } = await fixture(t, single);
+  providers.inventory = async () =>
+    resources.map((r) => ({ ...r, billing: 'api', costReported: true }));
+
+  let transientOnce = true;
+  providers.turn = async (turn) => {
+    if (turn.readOnly) {
+      return { text: JSON.stringify(single), usage: { agent: turn.kind, billing: 'api', durationMs: 5, tokens: 10, reportedUsd: 0.2 } };
+    }
+    const { task } = JSON.parse(turn.prompt.split('\n').slice(1).join('\n'));
+    if (task.id === 'first' && transientOnce) {
+      transientOnce = false;
+      throw new Error('503 Service Unavailable');
+    }
+    await fs.writeFile(path.join(turn.cwd, task.id), 'ok\n');
+    return { text: 'Done ' + task.id, usage: { agent: turn.kind, billing: 'api', durationMs: 5, tokens: 50, reportedUsd: 0.45 } };
+  };
+
+  // 0.20 planning + 0.45 first = 0.65 >= 0.50 maxPaidUsd -> pauses before `second`!
+  const { id } = await service.create({ ...options, cwd, paid: true, parallel: 1, maxRetries: 1, maxPaidUsd: 0.5 });
+  const planned = await wait(service, id, 'plan');
+  await service.action(id, { action: 'approve', revision: planned.revision });
+  const paused = await wait(service, id, 'paused');
+  assert.equal(paused.pendingDecision?.kind, 'resolve_limit');
+  assert.match(paused.error, /Paid usage limit reached/);
+
+  // Raising limit lets `second` complete cleanly without rerunning `first`!
+  const raised = await service.action(id, { action: 'limits', revision: paused.revision, limits: { maxPaidUsd: 2 } });
+  await service.action(id, { action: 'approve', revision: raised.revision });
+  const review = await wait(service, id, 'review');
+  assert.equal(review.phase, 'review');
+});

@@ -1,0 +1,252 @@
+@import 'tailwindcss';
+@import '@xterm/xterm/css/xterm.css';
+
+/* `dark:` utilities follow the app's selected theme, not the system preference. */
+@custom-variant dark (&:where([data-theme='dark'], [data-theme='dark'] *));
+
+:root {
+  /* Light theme: neutral gray background, white surfaces, single blue accent. */
+  --bg: #f0f0f0;
+  --panel: #ffffff;
+  --raised: #f2f4f7;
+  --hover: #e4ecfc;
+  --border: #e0e0e0;
+  --text: #1f1f23;
+  --muted: #4b5563;
+  --faint: #636b78;
+  --accent: #2567e8;
+  /* Chart series: brand blue on light surfaces */
+  --chart: #2567e8;
+  --accent-text: #ffffff;
+  --working: #1a51c4;
+  --attention: #9a5b00;
+  --done: #17754a;
+  --error: #c7382f;
+  /* Soft backgrounds for status badges */
+  --working-soft: #eef3fd;
+  --attention-soft: #fff3cd;
+  --done-soft: #e7f4ec;
+  --error-soft: #fbeae8;
+  --lime: #d7e866;
+  --ink: #1f1f23;
+  /* Terminal background: same as Clear Dark in TerminalView, in both themes */
+  --term: #191d27;
+  --sh-header: 0 1px 3px rgba(0, 0, 0, 0.12), 0 1px 2px rgba(0, 0, 0, 0.24);
+  --sh-card: 4px 4px 6px -3px rgba(0, 0, 0, 0.19);
+  color-scheme: light;
+}
+
+/* Dark theme: graphite backgrounds, thin lines, light blue accent, lime brand color.
+   data-theme is set on <html> by the early script in index.html and by theme.ts. */
+:root[data-theme='dark'] {
+  --bg: #0a0b0d;
+  --panel: #0f1115;
+  --raised: #1a1d23;
+  --hover: #1e2229;
+  --border: #1f232a;
+  --text: #eceef2;
+  --muted: #a3a9b4;
+  --faint: #7c8390;
+  --accent: #8db0fa;
+  --chart: #8db0fa;
+  --accent-text: #0b0d12;
+  --working: #8db0fa;
+  --attention: #f2b24c;
+  --done: #4cc38a;
+  --error: #f87171;
+  --working-soft: rgba(37, 103, 232, 0.18);
+  --attention-soft: rgba(242, 178, 76, 0.12);
+  --done-soft: rgba(76, 195, 138, 0.12);
+  --error-soft: rgba(248, 113, 113, 0.12);
+  --sh-header: none;
+  --sh-card: 0 24px 48px -24px rgba(0, 0, 0, 0.7);
+  color-scheme: dark;
+}
+
+/* Charcoal sidebar: the same tokens are redefined for a dark background. */
+.shell-dark {
+  --bg: #2c2f2d;
+  --panel: #373a38;
+  --raised: #404541;
+  --hover: #4a4f4b;
+  --border: #535853;
+  --text: #ffffff;
+  --muted: #c9ced6;
+  --faint: #b4bac4;
+  --accent: #9dbbf6;
+  --accent-text: #1f1f23;
+  --working: #9dbbf6;
+  --attention: #f0ad4e;
+  --done: #6fd09a;
+  --error: #f79a93;
+  --working-soft: #2f3d55;
+  --attention-soft: #4a3b24;
+  --done-soft: #2a4636;
+  --error-soft: #4f2f30;
+  color: var(--text);
+  color-scheme: dark;
+}
+
+/* In the dark theme the rail and session list share the content's graphite family, one shade apart. */
+:root[data-theme='dark'] .shell-dark {
+  --bg: #14171b;
+  --panel: #0e1013;
+  --raised: #1a1d23;
+  --hover: #1e2229;
+  --border: #22262d;
+  --text: #eceef2;
+  --muted: #a3a9b4;
+  --faint: #7c8390;
+  --accent: #8db0fa;
+  --working: #8db0fa;
+  --attention: #f2b24c;
+  --done: #4cc38a;
+  --error: #f87171;
+  --working-soft: rgba(37, 103, 232, 0.18);
+  --attention-soft: rgba(242, 178, 76, 0.12);
+  --done-soft: rgba(76, 195, 138, 0.12);
+  --error-soft: rgba(248, 113, 113, 0.12);
+}
+
+/* The rail is one shade darker than the sidebar */
+.rail {
+  background: #232624;
+}
+:root[data-theme='dark'] .rail {
+  background: #0a0b0d;
+}
+
+@font-face {
+  font-family: 'Inter';
+  src: url('/fonts/Inter-Variable.ttf') format('truetype');
+  font-weight: 100 900;
+  font-style: normal;
+  font-display: swap;
+}
+@font-face {
+  font-family: 'Archivo';
+  src: url('/fonts/Archivo-Variable.ttf') format('truetype');
+  font-weight: 100 900;
+  font-style: normal;
+  font-display: swap;
+}
+
+@theme inline {
+  --color-bg: var(--bg);
+  --color-panel: var(--panel);
+  --color-raised: var(--raised);
+  --color-hover: var(--hover);
+  --color-border: var(--border);
+  --color-text: var(--text);
+  --color-muted: var(--muted);
+  --color-faint: var(--faint);
+  --color-accent: var(--accent);
+  --color-accent-text: var(--accent-text);
+  --color-working: var(--working);
+  --color-attention: var(--attention);
+  --color-done: var(--done);
+  --color-error: var(--error);
+  --color-working-soft: var(--working-soft);
+  --color-attention-soft: var(--attention-soft);
+  --color-done-soft: var(--done-soft);
+  --color-error-soft: var(--error-soft);
+  --color-lime: var(--lime);
+  --color-ink: var(--ink);
+  --color-term: var(--term);
+  --shadow-header: var(--sh-header);
+  --shadow-card: var(--sh-card);
+  --font-sans: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui, sans-serif;
+  --font-display: 'Archivo', 'Inter', 'Segoe UI', system-ui, sans-serif;
+  --font-mono: 'SF Mono', ui-monospace, Menlo, Monaco, 'Cascadia Code', monospace;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+}
+
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--text);
+  font-family: var(--font-sans);
+  font-size: 13px;
+  line-height: 1.45;
+  -webkit-font-smoothing: antialiased;
+  overflow: hidden;
+}
+
+button {
+  cursor: pointer;
+}
+
+:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+/* Thin, theme-matching scrollbars */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: var(--border) transparent;
+}
+
+/* Ultra-thin horizontal scrollbar for the terminal tab strip so it isn't clicked by mistake */
+.tab-strip {
+  scrollbar-width: thin;
+  scrollbar-color: color-mix(in srgb, var(--faint) 35%, transparent) transparent;
+}
+@supports selector(::-webkit-scrollbar) {
+  .tab-strip {
+    scrollbar-width: auto;
+    scrollbar-color: auto;
+  }
+  .tab-strip::-webkit-scrollbar {
+    height: 3px;
+  }
+  .tab-strip::-webkit-scrollbar-track {
+    background: transparent;
+  }
+  .tab-strip::-webkit-scrollbar-thumb {
+    background: color-mix(in srgb, var(--faint) 35%, transparent);
+    border-radius: 9999px;
+  }
+  .tab-strip:hover::-webkit-scrollbar-thumb {
+    background: color-mix(in srgb, var(--faint) 65%, transparent);
+  }
+}
+
+.xterm {
+  height: 100%;
+  padding: 6px 4px 4px 8px;
+}
+.xterm .xterm-viewport {
+  background: transparent !important;
+}
+
+@keyframes pulse-dot {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.35;
+  }
+}
+.dot-pulse {
+  animation: pulse-dot 1.4s ease-in-out infinite;
+}
+@media (prefers-reduced-motion: reduce) {
+  .dot-pulse {
+    animation: none;
+  }
+}
+
+@layer base {
+  h1,
+  h2 {
+    font-family: var(--font-display);
+    letter-spacing: -0.01em;
+  }
+}

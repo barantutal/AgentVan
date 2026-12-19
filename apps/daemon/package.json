@@ -1,0 +1,31 @@
+{
+  "name": "@agentvan/daemon",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Local daemon, agent adapters, memory engine, MCP server, and Git worktree orchestrator",
+  "license": "MIT",
+  "type": "module",
+  "scripts": {
+    "dev": "AGENTVAN_DEV=1 tsx watch src/main.ts",
+    "start": "tsx src/main.ts",
+    "typecheck": "tsc --noEmit",
+    "test": "tsx --test src/*.test.ts src/**/*.test.ts"
+  },
+  "dependencies": {
+    "@agentvan/shared": "^0.1.0",
+    "@fastify/cookie": "^11.1.5",
+    "@fastify/static": "^10.1.11",
+    "@fastify/websocket": "^11.3.7",
+    "better-sqlite3": "^13.2.0",
+    "fastify": "^5.12.8",
+    "node-pty": "^1.1.0",
+    "yaml": "^2.9.1"
+  },
+  "devDependencies": {
+    "@types/better-sqlite3": "^9.6.0",
+    "@types/node": "^22.20.5",
+    "@types/ws": "^8.18.2",
+    "tsx": "^4.23.15",
+    "typescript": "^7.0.2"
+  }
+}

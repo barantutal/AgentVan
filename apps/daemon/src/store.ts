@@ -1,0 +1,297 @@
+import { EventEmitter } from 'node:events';
+import type {
+  AgentKind,
+  Attention,
+  CodexDisplayMode,
+  LaunchProfile,
+  LoadSelection,
+  PermissionMode,
+  ServerMessage,
+  SessionDTO,
+  SessionStatus,
+  TerminalDTO,
+} from '@agentvan/shared';
+import { LAUNCH_PROFILES } from '@agentvan/shared';
+import type { TranscriptSummary } from './adapters/types.ts';
+import type { DB } from './db.ts';
+
+export interface SessionRow {
+  id: string;
+  agentKind: AgentKind;
+  projectCwd: string | null;
+  cwd: string | null;
+  terminalId: string | null;
+  origin: 'panel' | 'external';
+  status: SessionStatus;
+  unread: boolean;
+  attention: Attention | null;
+  hookSeen: boolean;
+  lastEventAt: string | null;
+  endedAt: string | null;
+  transcriptPath: string | null;
+  transcriptOffset: number;
+  summary: TranscriptSummary | null;
+  createdAt: string;
+}
+
+interface RawSession {
+  id: string;
+  agent_kind: string;
+  project_cwd: string | null;
+  cwd: string | null;
+  terminal_id: string | null;
+  origin: string;
+  status: string;
+  unread: number;
+  attention: string | null;
+  hook_seen: number;
+  last_event_at: string | null;
+  ended_at: string | null;
+  transcript_path: string | null;
+  transcript_offset: number;
+  summary: string | null;
+  created_at: string;
+}
+
+interface RawTerminal {
+  id: string;
+  agent_kind: string;
+  cwd: string;
+  current_session_id: string | null;
+  created_at: string;
+  closed_at: string | null;
+  profile: string;
+  load: string | null;
+  launch: string | null;
+}
+
+/** Options a terminal was launched with; reused when it is started again after a reboot. */
+export interface TerminalLaunch {
+  model?: string;
+  effort?: string;
+  permissionMode?: PermissionMode;
+  codexDisplayMode?: CodexDisplayMode;
+}
+
+const parseJson = <T>(text: string | null): T | null => {
+  if (!text) return null;
+  try {
+    return JSON.parse(text) as T;
+  } catch {
+    return null;
+  }
+};
+
+function toRow(r: RawSession): SessionRow {
+  return {
+    id: r.id,
+    agentKind: r.agent_kind,
+    projectCwd: r.project_cwd,
+    cwd: r.cwd,
+    terminalId: r.terminal_id,
+    origin: r.origin === 'panel' ? 'panel' : 'external',
+    status: r.status as SessionStatus,
+    unread: r.unread === 1,
+    attention: parseJson<Attention>(r.attention),
+    hookSeen: r.hook_seen === 1,
+    lastEventAt: r.last_event_at,
+    endedAt: r.ended_at,
+    transcriptPath: r.transcript_path,
+    transcriptOffset: r.transcript_offset,
+    summary: parseJson<TranscriptSummary>(r.summary),
+    createdAt: r.created_at,
+  };
+}
+
+const later = (a: string | null, b: string | null) => (!a ? b : !b ? a : a > b ? a : b);
+
+export function toSessionDTO(row: SessionRow): SessionDTO {
+  const s = row.summary;
+  return {
+    id: row.id,
+    agentKind: row.agentKind,
+    projectCwd: row.summary?.cwd || row.projectCwd || row.cwd || null,
+    cwd: row.cwd ?? s?.cwd ?? null,
+    terminalId: row.terminalId,
+    origin: row.origin,
+    status: row.status,
+    unread: row.unread,
+    attention: row.attention,
+    title: s?.title ?? null,
+    firstPrompt: s?.firstPrompt ?? null,
+    lastPrompt: s?.lastPrompt ?? null,
+    lastAssistantText: s?.lastAssistantText ?? null,
+    model: s?.model ?? null,
+    effort: s?.effort ?? null,
+    gitBranch: s?.gitBranch ?? null,
+    permissionMode: s?.permissionMode ?? null,
+    messageCount: s?.messageCount ?? 0,
+    costUsd: s?.costUsd ?? null,
+    contextTokens: s?.contextTokens ?? null,
+    contextEstimated: s?.contextEstimated === true && s.contextTokens != null,
+    startedAt: s?.startedAt ?? row.createdAt,
+    lastActivityAt: later(s?.lastActivityAt ?? null, row.lastEventAt) ?? row.createdAt,
+    lastModelCallAt: s?.lastModelCallAt ?? null,
+    endedAt: row.endedAt,
+    hasTranscript: Boolean(row.transcriptPath && s),
+  };
+}
+
+function toTerminalDTO(r: RawTerminal): TerminalDTO {
+  return {
+    id: r.id,
+    agentKind: r.agent_kind,
+    cwd: r.cwd,
+    profile: (LAUNCH_PROFILES as readonly string[]).includes(r.profile) ? (r.profile as LaunchProfile) : 'full',
+    load: parseJson<LoadSelection>(r.load),
+    currentSessionId: r.current_session_id,
+    createdAt: r.created_at,
+    closedAt: r.closed_at,
+  };
+}
+
+/**
+ * Persistent state and change broadcast. Every write produces a ServerMessage
+ * for the connected panels.
+ */
+export class Store extends EventEmitter<{ change: [ServerMessage] }> {
+  constructor(private readonly db: DB) {
+    super();
+    this.setMaxListeners(100);
+  }
+
+  // --- sessions ---
+
+  getSession(id: string): SessionRow | null {
+    const raw = this.db.prepare('SELECT * FROM sessions WHERE id = ?').get(id) as RawSession | undefined;
+    return raw ? toRow(raw) : null;
+  }
+
+  listSessions(): SessionRow[] {
+    const rows = this.db.prepare('SELECT * FROM sessions ORDER BY last_activity_at DESC').all() as RawSession[];
+    return rows.map(toRow);
+  }
+
+  listRemovedHistory(): string[] {
+    return this.db.prepare<[], string>('SELECT session_id FROM removed_history').pluck().all();
+  }
+
+  /** Removes this project's past sessions from History without touching their source transcripts. */
+  removeProjectHistory(cwd: string): string[] {
+    const sessionIds = this.db
+      .prepare<[string], string>(
+        `INSERT OR IGNORE INTO removed_history (session_id)
+         SELECT id FROM sessions
+         WHERE COALESCE(NULLIF(json_extract(summary, '$.cwd'), ''), project_cwd, cwd, '') = ?
+           AND json_extract(summary, '$.messageCount') > 0
+           AND NOT EXISTS (
+             SELECT 1 FROM terminals WHERE closed_at IS NULL AND current_session_id = sessions.id
+           )
+         RETURNING session_id`,
+      )
+      .pluck()
+      .all(cwd);
+    if (sessionIds.length) this.emit('change', { type: 'history-removed', sessionIds });
+    return sessionIds;
+  }
+
+  sessionsOfTerminal(terminalId: string): SessionRow[] {
+    const rows = this.db.prepare('SELECT * FROM sessions WHERE terminal_id = ?').all(terminalId) as RawSession[];
+    return rows.map(toRow);
+  }
+
+  /** Writes the row and broadcasts the change. `silent` suppresses the broadcast during bulk indexing. */
+  saveSession(row: SessionRow, opts: { silent?: boolean } = {}): void {
+    const lastActivity = later(row.summary?.lastActivityAt ?? null, row.lastEventAt) ?? row.createdAt;
+    this.db
+      .prepare(
+        `INSERT INTO sessions (id, agent_kind, project_cwd, cwd, terminal_id, origin, status, unread, attention, hook_seen,
+                               last_event_at, ended_at, transcript_path, transcript_offset, summary,
+                               last_activity_at, created_at)
+         VALUES (@id, @agent_kind, @project_cwd, @cwd, @terminal_id, @origin, @status, @unread, @attention, @hook_seen,
+                 @last_event_at, @ended_at, @transcript_path, @transcript_offset, @summary,
+                 @last_activity_at, @created_at)
+         ON CONFLICT(id) DO UPDATE SET
+           project_cwd = excluded.project_cwd, cwd = excluded.cwd, terminal_id = excluded.terminal_id, origin = excluded.origin,
+           status = excluded.status, unread = excluded.unread, attention = excluded.attention,
+           hook_seen = excluded.hook_seen, last_event_at = excluded.last_event_at, ended_at = excluded.ended_at,
+           transcript_path = excluded.transcript_path, transcript_offset = excluded.transcript_offset,
+           summary = excluded.summary, last_activity_at = excluded.last_activity_at`,
+      )
+      .run({
+        id: row.id,
+        agent_kind: row.agentKind,
+        project_cwd: row.projectCwd,
+        cwd: row.cwd,
+        terminal_id: row.terminalId,
+        origin: row.origin,
+        status: row.status,
+        unread: row.unread ? 1 : 0,
+        attention: row.attention ? JSON.stringify(row.attention) : null,
+        hook_seen: row.hookSeen ? 1 : 0,
+        last_event_at: row.lastEventAt,
+        ended_at: row.endedAt,
+        transcript_path: row.transcriptPath,
+        transcript_offset: row.transcriptOffset,
+        summary: row.summary ? JSON.stringify(row.summary) : null,
+        last_activity_at: lastActivity,
+        created_at: row.createdAt,
+      });
+    if (!opts.silent) this.emit('change', { type: 'session', session: toSessionDTO(row) });
+  }
+
+  // --- terminals ---
+
+  getTerminal(id: string): TerminalDTO | null {
+    const raw = this.db.prepare('SELECT * FROM terminals WHERE id = ?').get(id) as RawTerminal | undefined;
+    return raw ? toTerminalDTO(raw) : null;
+  }
+
+  listTerminals(opts: { openOnly?: boolean } = {}): TerminalDTO[] {
+    const sql = opts.openOnly
+      ? 'SELECT * FROM terminals WHERE closed_at IS NULL ORDER BY created_at'
+      : 'SELECT * FROM terminals ORDER BY created_at';
+    return (this.db.prepare(sql).all() as RawTerminal[]).map(toTerminalDTO);
+  }
+
+  /** `launch` is only written when the terminal is first inserted. */
+  saveTerminal(t: TerminalDTO, launch?: TerminalLaunch): void {
+    this.db
+      .prepare(
+        `INSERT INTO terminals (id, agent_kind, cwd, current_session_id, created_at, closed_at, profile, load, launch)
+         VALUES (@id, @agentKind, @cwd, @currentSessionId, @createdAt, @closedAt, @profile, @load, @launch)
+         ON CONFLICT(id) DO UPDATE SET
+           cwd = excluded.cwd, current_session_id = excluded.current_session_id, closed_at = excluded.closed_at`,
+      )
+      .run({ ...t, load: t.load ? JSON.stringify(t.load) : null, launch: launch ? JSON.stringify(launch) : null });
+    this.emit('change', { type: 'terminal', terminal: t });
+  }
+
+  terminalLaunch(id: string): TerminalLaunch {
+    const raw = this.db.prepare<[string], string | null>('SELECT launch FROM terminals WHERE id = ?').pluck().get(id);
+    return parseJson<TerminalLaunch>(raw ?? null) ?? {};
+  }
+
+  // --- events ---
+
+  appendEvent(e: {
+    sessionId: string;
+    terminalId: string | null;
+    kind: string;
+    payload: string;
+    raw: string | null;
+    receivedAt: string;
+  }): void {
+    this.db
+      .prepare(
+        `INSERT INTO events (session_id, terminal_id, kind, payload, raw, received_at)
+         VALUES (@sessionId, @terminalId, @kind, @payload, @raw, @receivedAt)`,
+      )
+      .run(e);
+  }
+
+  countEvents(sessionId: string): number {
+    const row = this.db.prepare('SELECT COUNT(*) AS n FROM events WHERE session_id = ?').get(sessionId) as { n: number };
+    return row.n;
+  }
+}

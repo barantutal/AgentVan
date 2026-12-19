@@ -1,0 +1,46 @@
+# Security Policy
+
+Because this application embeds live shell and coding-agent terminals in a browser and desktop window, any unauthorized network access to the local daemon is equivalent to **local user code execution**. Security boundaries are treated as first-class invariants.
+
+## Supported Versions
+
+| Version | Supported |
+| --- | --- |
+| `0.1.x` (`main`) | Yes |
+
+## Reporting a Vulnerability
+
+**Please do not report security vulnerabilities through public GitHub issues, discussions, or pull requests.**
+
+Instead, report vulnerabilities privately through **[GitHub Private Vulnerability Reporting](../../security/advisories/new)** ("Report a vulnerability" under the repository's **Security** tab).
+
+When submitting a report, please include:
+
+1. Affected component (`@agentvan/daemon`, `@agentvan/web`, `@agentvan/desktop`, hooks/MCP endpoint, or an agent adapter).
+2. Operating system, Node.js / Electron version, and browser (if applicable).
+3. Step-by-step reproduction instructions or a minimal proof-of-concept.
+4. Potential impact (e.g., cross-origin request bypass, DNS rebinding, token leakage, path traversal, or scope escape in orchestrated worktrees).
+
+We aim to acknowledge reports within **72 hours** and coordinate remediation and disclosure through the private advisory thread.
+
+## Security Model & Threat Boundaries
+
+### In-Scope Guarantees
+
+1. **Loopback-only binding:** The daemon binds strictly to `127.0.0.1` (`4777` by default) and never listens on `0.0.0.0` or external interfaces.
+2. **DNS rebinding protection:** Incoming HTTP and WebSocket requests have their `Host` header validated against allowed loopback hosts.
+3. **Cross-origin protection (CSRF & CSWSH):** Browser requests and WebSocket upgrades validate the `Origin` header against the local panel origin. Hook and `/mcp` endpoints reject requests carrying a browser `Origin` header.
+4. **Local token authentication:** API and terminal WebSocket routes require an `HttpOnly` cookie matching the 48-hex-character random token stored at `~/.agentvan/token` (`0600` file permissions, `~/.agentvan` directory `0700`).
+5. **Scoped filesystem & worktree writes:**
+   - Memory store paths and `episode_get` / `memory_get` reads are confined to `~/.agentvan/memory`.
+   - Project settings writes only touch `.claude/settings.local.json` in known workspace directories using atomic temp-file renames.
+   - Orchestrator tasks run inside isolated Git worktrees and validate modified paths against each task's approved `owns` boundaries before integration.
+6. **Credential & secret handling:**
+   - Connected-account OAuth credentials (Gmail, Google Calendar, Slack) are stored encrypted locally under `~/.agentvan`.
+   - Summarization and memory extraction mask recognized API keys, tokens, and password assignments before invoking headless models and before committing summaries to `~/.agentvan/memory`.
+
+### Out of Scope / Unsupported Configurations
+
+- Exposing port `4777` (or Vite port `5173`) directly to a LAN or the public internet via port forwarding, reverse proxies without strong authentication, or public tunnel URLs. (For multi-device access, use a private mesh network such as Tailscale.)
+- Malicious processes already running as the same local OS user (which inherently have access to `~/.agentvan/token` and the user's `tmux` socket).
+- Prompt-injection behavior inside an underlying coding agent CLI when launched by the user in permissive/auto approval modes.
