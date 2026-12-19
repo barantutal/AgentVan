@@ -6,6 +6,7 @@ import { contextStamp, currentSession, useStore } from '../store.ts';
 import { CompactNotice, ContextNotice, useContextWeight } from './ContextNotice.tsx';
 import { Icon } from './Icon.tsx';
 import { StatusDot, TONE_BADGE } from './StatusDot.tsx';
+import { SwitchAgent } from './SwitchAgent.tsx';
 import { TerminalView } from './TerminalView.tsx';
 
 interface Props {
@@ -187,6 +188,7 @@ export function TerminalPane({ terminal, focused, tile, shellTitle, sidePanel = 
               )
             )}
             {!tile && session?.costUsd != null && <span className="hidden tabular-nums @min-[560px]/pane:inline">{formatCost(session.costUsd)}</span>}
+            {!shell && session && <SwitchAgent session={session} compact={tile} />}
             <button
               type="button"
               onClick={close}

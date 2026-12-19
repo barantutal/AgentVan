@@ -6,6 +6,7 @@ import { type Find, useStore } from '../store.ts';
 import { EpisodeCard } from './EpisodeCard.tsx';
 import { HighlightTerms } from './Highlight.tsx';
 import { Markdown } from './Markdown.tsx';
+import { SwitchAgent } from './SwitchAgent.tsx';
 
 function Item({ item, terms, target }: { item: TranscriptItem; terms: string[]; target: boolean }) {
   const ring = target ? 'ring-2 ring-attention/70 rounded-lg' : '';
@@ -126,6 +127,7 @@ export function TranscriptView({ session, find }: { session: SessionDTO; find?: 
             Context breakdown
           </button>
         )}
+        <SwitchAgent session={session} />
         {liveTerminal ? (
           <button
             type="button"

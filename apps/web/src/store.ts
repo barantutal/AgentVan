@@ -4,6 +4,7 @@ import {
   type EventsClientMessage,
   type IndexingState,
   type AgentVanMemoryResponse,
+  type LaunchAgent,
   type LaunchRequest,
   type MemoryResponse,
   type OrchestrationRun,
@@ -54,6 +55,7 @@ export interface LauncherPreset {
   cwd?: string;
   resumeSessionId?: string;
   resumeTitle?: string;
+  handoff?: { id: string; source: LaunchAgent; target: LaunchAgent };
   /** Prefilled first prompt for the new session (e.g. continuing from a session summary) */
   prompt?: string;
   /** Description shown under the title */
