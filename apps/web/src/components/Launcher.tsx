@@ -134,6 +134,7 @@ export function Launcher({ preset }: { preset: LauncherPreset }) {
   const setSettingsOpen = useStore((s) => s.setSettingsOpen);
   const storeSettings = useStore((s) => s.settings);
   const tabGroups = useStore((s) => s.tabGroups);
+  const { handoff } = preset;
   const shell = preset.kind === 'shell';
   const resuming = Boolean(preset.resumeSessionId);
   const [groupId, setGroupId] = useState(() => useStore.getState().selectedTabGroupId);
@@ -145,7 +146,7 @@ export function Launcher({ preset }: { preset: LauncherPreset }) {
   const defaultsFor = (from: SettingsDTO | null): LaunchDefaults => from ?? BUILTIN_DEFAULTS;
   const [initialDefaults] = useState(() => defaultsFor(storeSettings));
   const initialAgent: Agent =
-    AGENTS.find((a) => a.value === resumed?.agentKind)?.value ?? (shell ? 'claude-code' : initialDefaults.launchAgent);
+    handoff?.target ?? AGENTS.find((a) => a.value === resumed?.agentKind)?.value ?? (shell ? 'claude-code' : initialDefaults.launchAgent);
   const [projects, setProjects] = useState<ProjectDTO[]>([]);
   const [agentStatuses, setAgentStatuses] = useState<AgentStatusDTO[] | null>(null);
   const [agent, setAgent] = useState<Agent>(initialAgent);
@@ -176,6 +177,23 @@ export function Launcher({ preset }: { preset: LauncherPreset }) {
   const [picking, setPicking] = useState(false);
   const dialogRef = useRef<HTMLDialogElement>(null);
   const [initialCwd] = useState(cwd);
+  const [draft, setDraft] = useState<'loading' | 'ready' | 'empty' | 'failed'>(handoff ? 'loading' : 'ready');
+
+  useEffect(() => {
+    if (!handoff) return;
+    let cancelled = false;
+    api.handoff(handoff.id).then(result => {
+      if (cancelled) return;
+      if (result.cwd !== initialCwd) throw new Error('Project directory changed. Reopen Switch Agent to refresh.');
+      setPrompt(result.prompt);
+      setDraft(result.prompt ? 'ready' : 'empty');
+    }).catch(err => {
+      if (cancelled) return;
+      setDraft('failed');
+      setError(err instanceof Error ? err.message : 'Could not prepare the handoff.');
+    });
+    return () => { cancelled = true; };
+  }, [handoff, initialCwd]);
 
   useEffect(() => {
     if (codex) void api.agentModels('codex').then(setCodexModels).catch(() => {});
@@ -209,7 +227,7 @@ export function Launcher({ preset }: { preset: LauncherPreset }) {
       .agents()
       .then((list) => {
         setAgentStatuses(list);
-        if (touched.current || resuming) return;
+        if (touched.current || resuming || handoff) return;
         const currentInstalled = list.find((item) => item.kind === agent)?.installed ?? true;
         if (!currentInstalled) {
           const fallback = list.find((item) => item.installed)?.kind;
@@ -226,7 +244,7 @@ export function Launcher({ preset }: { preset: LauncherPreset }) {
       .then((next) => {
         setSettings(next);
         if (touched.current) return;
-        const agentNow = AGENTS.find((a) => a.value === resumed?.agentKind)?.value ?? next.launchAgent;
+        const agentNow = handoff?.target ?? AGENTS.find((a) => a.value === resumed?.agentKind)?.value ?? next.launchAgent;
         setAgent(agentNow);
         setModel(agentNow === 'claude-code' ? next.launchModel : '');
         setEffort(agentNow === 'claude-code' ? next.launchEffort : '');
@@ -310,7 +328,7 @@ export function Launcher({ preset }: { preset: LauncherPreset }) {
   };
 
   const labels = projectLabels([...projects.map((p) => p.path), ...(cwd ? [cwd] : [])]);
-  const recent = resuming ? [] : projects.slice(0, 8);
+  const recent = resuming || handoff ? [] : projects.slice(0, 8);
   const selectedAgentStatus = agentStatuses?.find((item) => item.kind === agent);
   const selectedAgentMissing = !shell && selectedAgentStatus?.installed === false;
 
@@ -332,9 +350,12 @@ export function Launcher({ preset }: { preset: LauncherPreset }) {
     }
   };
 
+  const canStart = !busy && !picking && Boolean(cwd.trim()) &&
+    (!handoff || (draft !== 'loading' && draft !== 'failed' && !selectedAgentMissing && Boolean(prompt.trim())));
+
   const submit = async (event?: FormEvent) => {
     event?.preventDefault();
-    if (busy || picking || !cwd.trim()) return;
+    if (!canStart) return;
     setBusy(true);
     setError(null);
     try {
@@ -377,7 +398,7 @@ export function Launcher({ preset }: { preset: LauncherPreset }) {
     }
   };
 
-  const title = shell ? 'New terminal' : resuming ? 'Resume session' : 'New session';
+  const title = handoff ? 'Switch Agent' : shell ? 'New terminal' : resuming ? 'Resume session' : 'New session';
   const openingTerminal = shell && busy;
   const geminiKeyMissing = gemini && settings !== null && !settings.geminiApiKeyMasked;
 
@@ -396,6 +417,12 @@ export function Launcher({ preset }: { preset: LauncherPreset }) {
         <header className="flex items-start gap-3">
           <div className="min-w-0 flex-1">
             <h2 className="text-base font-semibold">{title}</h2>
+            {handoff && (
+              <p className="mt-1 text-[13px] leading-relaxed text-muted">
+                Review the text for private details before sharing it with <strong className="text-text">{agentLabel}</strong>.
+                Switching starts a new session in the same folder. Stop any ongoing edits first.
+              </p>
+            )}
             {resuming && <p className="mt-0.5 truncate text-[13px] text-muted">{preset.resumeTitle}</p>}
             {!resuming && preset.note && <p className="mt-0.5 truncate text-[13px] text-muted">{preset.note}</p>}
           </div>
@@ -418,6 +445,7 @@ export function Launcher({ preset }: { preset: LauncherPreset }) {
           <input
             type="text"
             aria-label="Project directory"
+            readOnly={Boolean(handoff)}
             value={cwd}
             onChange={(e) => {
               setError(null);
@@ -461,14 +489,16 @@ export function Launcher({ preset }: { preset: LauncherPreset }) {
               )}
             </Dropdown>
           )}
-          <button
-            type="button"
-            onClick={() => void pickDirectory()}
-            disabled={picking}
-            className="h-7 shrink-0 rounded-md border border-border bg-panel px-2.5 text-xs font-medium text-muted hover:bg-raised hover:text-text disabled:opacity-60"
-          >
-            {picking ? 'Choosing…' : 'Browse…'}
-          </button>
+          {!handoff && (
+            <button
+              type="button"
+              onClick={() => void pickDirectory()}
+              disabled={picking}
+              className="h-7 shrink-0 rounded-md border border-border bg-panel px-2.5 text-xs font-medium text-muted hover:bg-raised hover:text-text disabled:opacity-60"
+            >
+              {picking ? 'Choosing…' : 'Browse…'}
+            </button>
+          )}
         </div>
 
         {/* ② Prompt and ③ configuration toolbar */}
@@ -479,9 +509,12 @@ export function Launcher({ preset }: { preset: LauncherPreset }) {
                 aria-label="First prompt"
                 value={prompt}
                 onChange={(e) => setPrompt(e.target.value)}
-                rows={preset.prompt ? 12 : 5}
+                rows={preset.prompt || handoff ? 12 : 5}
+                readOnly={draft === 'loading' || draft === 'failed'}
                 data-autofocus={Boolean(initialCwd) || undefined}
-                placeholder="What should the agent work on? Optional — leave empty to start and type in the session."
+                placeholder={handoff
+                  ? draft === 'loading' ? 'Preparing local handoff…' : 'Describe the work to continue…'
+                  : 'What should the agent work on? Optional — leave empty to start and type in the session.'}
                 className="block max-h-[50vh] w-full resize-none bg-transparent px-3.5 pt-3 pb-2 text-[14px] leading-relaxed text-text placeholder:text-faint focus:outline-none"
               />
             )}
@@ -506,7 +539,7 @@ export function Launcher({ preset }: { preset: LauncherPreset }) {
                   menuClassName="w-72"
                 >
                   {(hide) =>
-                    AGENTS.map((a) => {
+                    AGENTS.filter(a => a.value !== handoff?.source).map((a) => {
                       const status = agentStatuses?.find((item) => item.kind === a.value);
                       const installed = status?.installed !== false;
                       return (
@@ -760,6 +793,12 @@ export function Launcher({ preset }: { preset: LauncherPreset }) {
           </div>
         )}
 
+        {draft === 'empty' && (
+          <p role="status" className="-mt-2 text-xs text-attention">
+            No indexed conversation or summary yet. Write a handoff above or reopen Switch Agent after indexing.
+          </p>
+        )}
+
         {selectedAgentMissing && (
           <p role="alert" className="-mt-2 rounded-md border border-attention/40 bg-attention-soft px-3 py-2 text-xs text-attention">
             <strong>{agentLabel}</strong> was not detected on your PATH. Install its CLI or switch to an installed agent above.
@@ -790,7 +829,7 @@ export function Launcher({ preset }: { preset: LauncherPreset }) {
 
         {/* ④ Footer */}
         <footer className="flex items-center gap-2">
-          {!shell && !resuming && (
+          {!shell && !resuming && !handoff && (
             <button
               type="button"
               className="mr-auto text-xs text-muted hover:text-accent"
@@ -804,11 +843,11 @@ export function Launcher({ preset }: { preset: LauncherPreset }) {
           </button>
           <button
             type="submit"
-            disabled={busy || picking || !cwd.trim()}
+            disabled={!canStart}
             title={cwd.trim() ? undefined : 'Choose a project first'}
             className="flex h-8 items-center gap-2 rounded-md bg-accent px-4 text-[13px] font-semibold text-accent-text shadow-sm hover:opacity-90 disabled:opacity-50"
           >
-            {busy ? 'Starting…' : shell ? 'Open terminal' : resuming ? (heavy ? 'Resume anyway' : 'Resume') : 'Start'}
+            {busy ? 'Starting…' : handoff ? `Start with ${agentLabel}` : shell ? 'Open terminal' : resuming ? (heavy ? 'Resume anyway' : 'Resume') : 'Start'}
             {!busy && (
               <kbd className="font-sans text-[11px] font-medium opacity-70">{IS_MAC ? '⌘↵' : 'Ctrl ↵'}</kbd>
             )}

@@ -93,6 +93,7 @@ export const api = {
   launch: (body: LaunchRequest) => request<LaunchResponse>('/api/terminals', { method: 'POST', body }),
   killTerminal: (id: string) => request<{ ok: true }>(`/api/terminals/${id}`, { method: 'DELETE' }),
   markSeen: (sessionId: string) => request<{ ok: true }>(`/api/sessions/${sessionId}/seen`, { method: 'POST', body: {} }),
+  handoff: (id: string) => request<{ cwd: string; prompt: string }>(`/api/sessions/${encodeURIComponent(id)}/handoff`),
   transcript: (sessionId: string, around?: string) =>
     request<TranscriptResponse>(
       `/api/sessions/${sessionId}/transcript?limit=400${around ? `&around=${encodeURIComponent(around)}` : ''}`,

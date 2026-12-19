@@ -41,6 +41,7 @@ import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest }
 import type { AgentAdapter } from './adapters/types.ts';
 import type { Config } from './config.ts';
 import type { EpisodeService } from './episodes.ts';
+import { handoffPrompt, workspaceStatus } from './handoff.ts';
 import type { Indexer } from './indexer.ts';
 import type { McpContext, McpServer } from './mcp.ts';
 import { MemoryError, type MemoryStore } from './memory-store.ts';
@@ -318,6 +319,17 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
   app.post('/api/sessions/:id/seen', async (req: FastifyRequest<{ Params: { id: string } }>) => {
     sessions.markSeen(req.params.id);
     return { ok: true };
+  });
+
+  app.get<{ Params: { id: string } }>('/api/sessions/:id/handoff', async (req, reply) => {
+    reply.header('cache-control', 'no-store');
+    const row = store.getSession(req.params.id);
+    if (!row || !adapters.has(row.agentKind)) return reply.code(404).send({ error: 'Session not found.' });
+    const { cwd } = toSessionDTO(row);
+    if (!cwd) return reply.code(400).send({ error: 'This session has no project directory.' });
+    const status = await workspaceStatus(cwd);
+    const prompt = handoffPrompt(search.handoffMessages(row.id), episodes.get(row.id).episode, status);
+    return { cwd, prompt };
   });
 
   app.get(

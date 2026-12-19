@@ -137,6 +137,14 @@ Optional **Connected accounts** (**Settings → Connected accounts**) let you au
 
 ## Memory & Session Summaries
 
+### Switch Agent
+
+In a terminal or a transcript under **History**, choose **Switch Agent** and select Claude Code, OpenAI Codex, Google Gemini, or Antigravity. Review the draft, edit the next steps, check the target model and permissions, then choose **Start with …**. This opens a fresh session in the same directory. Stop any ongoing edits first, as the original terminal stays open.
+
+AgentVan prepares the draft locally from the first and latest requests, recent conversation excerpts, an existing summary when available, and a short Git status. It works without a quota error or a new summary call. If nothing has been indexed yet, you can write the handoff yourself.
+
+The draft omits tool calls and outputs, clips long messages, and masks recognized secrets. Check for private text and filenames before sharing it with a different provider. The new agent receives the edited prompt and has its own session history and permissions.
+
 ### Automatic Summaries
 
 When a session ends or stays idle for 15 minutes, AgentVan summarizes its goal, completed work, decisions, and open items into `~/.agentvan/memory/projects/<project>/episodes/…` and displays the summary at the top of the transcript. Summarization uses headless `claude -p` (defaulting to Haiku, typically ~0.2–1.2 cents of quota per session), excludes raw tool outputs, and masks recognized API keys and secrets. Details: [docs/04-session-summary.md](docs/04-session-summary.md).

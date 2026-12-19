@@ -95,6 +95,21 @@ export class SearchIndex {
     })();
   }
 
+  /** Keep the opening request and latest user turn even outside the recent window. */
+  handoffMessages(sessionId: string): { kind: 'user' | 'assistant'; text: string }[] {
+    return this.db.prepare<[string], { kind: 'user' | 'assistant'; text: string }>(
+      `WITH conversation AS (
+         SELECT id, kind FROM messages
+         WHERE session_id = ? AND kind IN ('user', 'assistant')
+       )
+       SELECT kind, text FROM messages
+       WHERE id IN (SELECT id FROM conversation ORDER BY id DESC LIMIT 10)
+          OR id = (SELECT MIN(id) FROM conversation WHERE kind = 'user')
+          OR id = (SELECT MAX(id) FROM conversation WHERE kind = 'user')
+       ORDER BY id`,
+    ).all(sessionId);
+  }
+
   /** Indexed message counts of a session */
   counts(sessionId: string): { user: number; conversational: number } {
     const row = this.db
