@@ -37,6 +37,11 @@ function geminiKeyStatus(settings: SettingsDTO | null): string {
 export function SettingsDialog() {
   const close = () => useStore.getState().setSettingsOpen(false);
   const storeSettings = useStore((s) => s.settings);
+  const sleep = useStore((s) => s.sleep);
+  const sleepBusy = useStore((s) => s.sleepBusy);
+  const sleepError = useStore((s) => s.sleepError);
+  const setSleepDisabled = useStore((s) => s.setSleepDisabled);
+  const connected = useStore((s) => s.connected);
   const dialogRef = useRef<HTMLDialogElement>(null);
   const [settings, setSettings] = useState<SettingsDTO | null>(storeSettings);
   const [windowInput, setWindowInput] = useState(() =>
@@ -353,6 +358,46 @@ export function SettingsDialog() {
             locally in AgentVan and never exposed back in plain text.
           </p>
         </fieldset>
+
+        {sleep?.supported && (
+          <fieldset className="border-t border-border pt-3">
+            <legend className="mb-1.5 text-[13px] font-medium">System sleep (macOS)</legend>
+            <div className="flex items-center justify-between gap-3">
+              <div className="min-w-0">
+                <div className="text-[13px] text-text">Prevent system sleep</div>
+                <div className="font-mono text-[11px] text-faint">
+                  {sleepBusy ? 'Updating…' : `pmset disablesleep ${sleep.sleepDisabled ? '1' : '0'}`}
+                </div>
+              </div>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={sleep.sleepDisabled}
+                aria-label="Prevent system sleep"
+                disabled={!connected || sleepBusy}
+                onClick={() => void setSleepDisabled(!sleep.sleepDisabled)}
+                className={`flex h-5 w-9 shrink-0 items-center rounded-full border px-0.5 transition-colors disabled:opacity-50 ${
+                  sleep.sleepDisabled ? 'border-accent bg-accent' : 'border-border bg-raised'
+                }`}
+              >
+                <span
+                  className={`size-3.5 rounded-full transition-transform ${
+                    sleep.sleepDisabled ? 'translate-x-4 bg-accent-text' : 'bg-muted'
+                  }`}
+                />
+              </button>
+            </div>
+            <p className="mt-1.5 text-[11.5px] leading-snug text-faint">
+              Runs <code className="font-mono">sudo pmset -a disablesleep</code> (prompts for admin password). Prevents
+              sleep even when a laptop lid is closed—remember to turn this off before putting your Mac in a bag.
+            </p>
+            {sleepError && (
+              <p role="alert" className="mt-1.5 text-xs text-error">
+                {sleepError}
+              </p>
+            )}
+          </fieldset>
+        )}
 
         <IntegrationAccounts />
 

@@ -93,10 +93,13 @@ export const api = {
   launch: (body: LaunchRequest) => request<LaunchResponse>('/api/terminals', { method: 'POST', body }),
   killTerminal: (id: string) => request<{ ok: true }>(`/api/terminals/${id}`, { method: 'DELETE' }),
   markSeen: (sessionId: string) => request<{ ok: true }>(`/api/sessions/${sessionId}/seen`, { method: 'POST', body: {} }),
-  transcript: (sessionId: string, around?: string) =>
-    request<TranscriptResponse>(
-      `/api/sessions/${sessionId}/transcript?limit=400${around ? `&around=${encodeURIComponent(around)}` : ''}`,
-    ),
+  transcript: (sessionId: string, opts?: { around?: string; limit?: number }) => {
+    const limit = opts?.limit ?? 400;
+    const around = opts?.around;
+    return request<TranscriptResponse>(
+      `/api/sessions/${sessionId}/transcript?limit=${limit}${around ? `&around=${encodeURIComponent(around)}` : ''}`,
+    );
+  },
   episode: (sessionId: string) => request<EpisodeResponse>(`/api/sessions/${sessionId}/episode`),
   /** If `model` is given, the summary is written with that model (from scratch if needed) at the given effort */
   summarize: (sessionId: string, choice?: { model: string; effort?: string }) =>

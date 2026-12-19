@@ -3,7 +3,7 @@ import { type RefObject, useEffect, useId, useMemo, useRef, useState } from 'rea
 import { api } from '../api.ts';
 import { IS_MAC, formatCost, projectLabels, relativeTime, sessionTitle, statusLabel, statusTone } from '../format.ts';
 import { enableNotifications, notificationState } from '../notifications.ts';
-import { currentSession, orderedAgentTerminals, type Pane, type RailView, useStore } from '../store.ts';
+import { currentSession, orderedAgentTerminals, orderedShellTerminals, type Pane, type RailView, useStore } from '../store.ts';
 import { setThemePref, type ThemePref, useThemePref } from '../theme.ts';
 import { Highlight } from './Highlight.tsx';
 import { ResizablePanel } from './ResizablePanel.tsx';
@@ -462,10 +462,10 @@ function SessionsPanel() {
 
         {!query && (
           <>
-            <SectionTitle count={unpinnedTerminals.length}>Open terminals</SectionTitle>
+            <SectionTitle count={unpinnedTerminals.length}>Open sessions</SectionTitle>
             {openTerminals.length === 0 && (
               <p className="px-3 py-1 text-xs text-muted">
-                No open terminals. Start a new session or resume one from history.
+                No open sessions. Start a new session or resume one from history.
               </p>
             )}
             {unpinnedTerminals.map(terminalRow)}
@@ -646,78 +646,82 @@ const THEME_ICON: Record<ThemePref, IconName> = { system: 'monitor', dark: 'moon
 const railButton =
   'relative flex size-10 items-center justify-center rounded-[10px] text-muted transition-colors hover:bg-raised hover:text-text';
 
-function SleepSwitch() {
-  const sleep = useStore((s) => s.sleep);
-  const sleepBusy = useStore((s) => s.sleepBusy);
-  const sleepError = useStore((s) => s.sleepError);
-  const connected = useStore((s) => s.connected);
-  const setSleepDisabled = useStore((s) => s.setSleepDisabled);
-
-  if (!sleep?.supported) return null;
-  const on = sleep.sleepDisabled;
-  const nextValue = on ? '0' : '1';
+function TerminalsSidebarPanel() {
+  const terminals = useStore((s) => s.terminals);
+  const tabOrder = useStore((s) => s.tabOrder);
+  const active = useStore((s) => s.active);
+  const activate = useStore((s) => s.activate);
+  const openShellLauncher = useStore((s) => s.openShellLauncher);
+  const shells = useMemo(() => orderedShellTerminals(terminals, tabOrder), [terminals, tabOrder]);
+  const labels = useMemo(() => projectLabels(shells.map((t) => t.cwd)), [shells]);
 
   return (
-    <div className="shrink-0 border-t border-border px-[18px] py-2.5">
-      <div className="flex items-center gap-2.5">
-        <Icon name="coffee" size={15} className={on ? 'text-attention' : 'text-muted'} />
-        <div className="min-w-0 flex-1">
-          <div className="text-xs font-medium text-text">Disable sleep</div>
-          <div className="font-mono text-[10.5px] text-faint">
-            {sleepBusy ? 'Updating…' : `pmset disablesleep ${on ? '1' : '0'}`}
-          </div>
+    <div className="min-h-0 flex-1 overflow-y-auto px-2.5 pb-3">
+      <SectionTitle count={shells.length}>Open shell terminals</SectionTitle>
+      {shells.length === 0 && (
+        <div className="px-2.5 py-2 text-xs text-muted">
+          <p>No open shell terminals yet. Shell sessions stay alive in tmux across restarts.</p>
+          <button
+            type="button"
+            onClick={openShellLauncher}
+            className="mt-2.5 rounded-md border border-border bg-bg px-2.5 py-1.5 text-xs font-medium text-text hover:bg-raised"
+          >
+            New terminal
+          </button>
         </div>
-        <button
-          type="button"
-          role="switch"
-          aria-checked={on}
-          aria-label="Disable sleep"
-          disabled={!connected || sleepBusy}
-          title={`sudo pmset -a disablesleep ${nextValue}`}
-          onClick={() => void setSleepDisabled(!on)}
-          className={`flex h-5 w-9 shrink-0 items-center rounded-full border px-0.5 transition-colors disabled:opacity-50 ${
-            on ? 'border-accent bg-accent' : 'border-border bg-raised'
-          }`}
-        >
-          <span
-            className={`size-3.5 rounded-full transition-transform ${
-              on ? 'translate-x-4 bg-accent-text' : 'bg-muted'
-            }`}
-          />
-        </button>
-      </div>
-      {sleepError && (
-        <p role="alert" className="mt-1.5 text-[11px] leading-snug text-error">
-          {sleepError}
-        </p>
       )}
+      {shells.map((terminal) => {
+        const selected = active?.kind === 'terminal' && active.id === terminal.id;
+        return (
+          <button
+            key={terminal.id}
+            type="button"
+            onClick={() => activate({ kind: 'terminal', id: terminal.id })}
+            aria-current={selected ? 'true' : undefined}
+            className={`mb-0.5 flex w-full items-start gap-2.5 rounded-[10px] border px-2.5 py-2 text-left transition-colors ${
+              selected ? 'border-hover bg-raised' : 'border-transparent hover:bg-raised'
+            }`}
+          >
+            <span className="mt-[3px] text-muted">
+              <Icon name="terminal" size={14} />
+            </span>
+            <span className="min-w-0 flex-1">
+              <span className={`block truncate text-[13px] text-text ${selected ? 'font-medium' : ''}`}>
+                {labels.get(terminal.cwd) ?? 'Terminal'}
+              </span>
+              <span className="block truncate font-mono text-[11px] text-faint" title={terminal.cwd}>
+                {terminal.cwd}
+              </span>
+            </span>
+          </button>
+        );
+      })}
     </div>
   );
 }
 
-function RailSleepButton() {
+function RailSleepIndicator() {
   const sleep = useStore((s) => s.sleep);
   const sleepBusy = useStore((s) => s.sleepBusy);
   const connected = useStore((s) => s.connected);
   const setSleepDisabled = useStore((s) => s.setSleepDisabled);
 
-  if (!sleep?.supported) return null;
-  const on = sleep.sleepDisabled;
-  const nextValue = on ? '0' : '1';
+  // Only surface in the rail when sleep is actively disabled so users never forget it's on.
+  if (!sleep?.supported || !sleep.sleepDisabled) return null;
 
   return (
     <button
       type="button"
       role="switch"
-      aria-checked={on}
+      aria-checked
       disabled={!connected || sleepBusy}
-      onClick={() => void setSleepDisabled(!on)}
-      aria-label={on ? 'Disable sleep: on (pmset disablesleep 1)' : 'Disable sleep: off (pmset disablesleep 0)'}
-      title={`Disable sleep: ${on ? 'on' : 'off'} (click to run sudo pmset -a disablesleep ${nextValue})`}
-      className={`${railButton} disabled:opacity-50 ${on ? 'bg-raised text-attention hover:text-attention' : ''}`}
+      onClick={() => void setSleepDisabled(false)}
+      aria-label="System sleep is disabled (click to re-enable)"
+      title="macOS sleep is disabled (pmset disablesleep 1). Click to re-enable sleep, or manage in Settings."
+      className={`${railButton} bg-raised text-attention hover:text-attention disabled:opacity-50`}
     >
       <Icon name="coffee" />
-      {on && <span aria-hidden className="absolute right-2 top-2 size-2 rounded-full bg-attention" />}
+      <span aria-hidden className="absolute right-2 top-2 size-2 rounded-full bg-attention" />
     </button>
   );
 }
@@ -863,7 +867,7 @@ function Rail({ view }: { view: RailView }) {
       badge: 0,
       dot: shellCount > 0,
       detail: shellCount > 0 ? `, ${shellCount} open` : '',
-      title: shellCount > 0 ? `Terminals (${shellCount})` : 'Terminals',
+      title: view === 'terminals' ? `Terminals (click to ${sidebarOpen ? 'hide' : 'show'} sidebar)` : shellCount > 0 ? `Terminals (${shellCount})` : 'Terminals',
     },
     {
       value: 'orchestration',
@@ -895,14 +899,13 @@ function Rail({ view }: { view: RailView }) {
       </span>
       {navItems.map((item) => {
         const selected = view === item.value;
-        const hasSidebar = item.value !== 'terminals';
         return (
           <button
             key={item.value}
             type="button"
             onClick={() => showSidebar(item.value)}
             aria-current={selected ? 'page' : undefined}
-            aria-expanded={selected && hasSidebar ? sidebarOpen : undefined}
+            aria-expanded={selected ? sidebarOpen : undefined}
             aria-label={item.label + item.detail}
             title={item.title}
             className={`relative flex size-10 items-center justify-center rounded-xl transition-colors ${
@@ -944,7 +947,7 @@ function Rail({ view }: { view: RailView }) {
 
       <div className="flex-1" />
 
-      {!sidebarOpen && <RailSleepButton />}
+      <RailSleepIndicator />
       <button
         type="button"
         onClick={() => setShortcutsOpen(true)}
@@ -1008,10 +1011,12 @@ export function Sidebar() {
   }, [loadSleep]);
   const toggleSidebar = useStore((s) => s.toggleSidebar);
   const openLauncher = useStore((s) => s.openLauncher);
+  const openShellLauncher = useStore((s) => s.openShellLauncher);
   const openOrchestrator = useStore((s) => s.openOrchestrator);
   const sessionCount = useStore((s) =>
     Object.values(s.sessions).filter((x) => x.messageCount > 0 && !s.removedHistory.has(x.id)).length,
   );
+  const shellCount = useStore((s) => Object.values(s.terminals).filter((t) => isShellTerminal(t)).length);
   const orchCount = useStore((s) => Object.keys(s.orchestrationRuns).length);
 
   const railView: RailView =
@@ -1022,19 +1027,27 @@ export function Sidebar() {
         : tabFilter === 'terminals' && !selectedTabGroupId
           ? 'terminals'
           : 'sessions';
-  const sidebarView: 'sessions' | 'orchestration' | 'memory' =
-    railView === 'memory' ? 'memory' : railView === 'orchestration' ? 'orchestration' : 'sessions';
+  const sidebarView: RailView = railView;
 
   return (
     <>
       <Rail view={railView} />
-      <ResizablePanel side="left" label="Sessions sidebar" open={sidebarOpen} className="shell-dark h-full border-r border-border bg-panel max-[700px]:absolute max-[700px]:left-14 max-[700px]:z-20">
+      <ResizablePanel side="left" label="Navigation sidebar" open={sidebarOpen} className="shell-dark h-full border-r border-border bg-panel max-[700px]:absolute max-[700px]:left-14 max-[700px]:z-20">
         <div className="flex h-12 shrink-0 items-center gap-2 pl-[18px] pr-3">
           <h1 className="text-[15px] font-semibold">
-            {sidebarView === 'sessions' ? 'Sessions' : sidebarView === 'orchestration' ? 'Orchestrator' : 'Memory'}
+            {sidebarView === 'sessions'
+              ? 'Sessions'
+              : sidebarView === 'terminals'
+                ? 'Terminals'
+                : sidebarView === 'orchestration'
+                  ? 'Orchestrator'
+                  : 'Memory'}
           </h1>
           {sidebarView === 'sessions' && sessionCount > 0 && (
             <span className="text-xs tabular-nums text-faint">{sessionCount}</span>
+          )}
+          {sidebarView === 'terminals' && shellCount > 0 && (
+            <span className="text-xs tabular-nums text-faint">{shellCount}</span>
           )}
           {sidebarView === 'orchestration' && orchCount > 0 && (
             <span className="text-xs tabular-nums text-faint">{orchCount}</span>
@@ -1046,6 +1059,17 @@ export function Sidebar() {
                 onClick={() => openLauncher()}
                 aria-label="New session"
                 title="New session"
+                className="flex size-8 items-center justify-center rounded-[9px] border border-border bg-bg text-text hover:bg-raised"
+              >
+                <Icon name="plus" size={16} />
+              </button>
+            )}
+            {sidebarView === 'terminals' && (
+              <button
+                type="button"
+                onClick={openShellLauncher}
+                aria-label="New terminal"
+                title="New terminal"
                 className="flex size-8 items-center justify-center rounded-[9px] border border-border bg-bg text-text hover:bg-raised"
               >
                 <Icon name="plus" size={16} />
@@ -1077,14 +1101,14 @@ export function Sidebar() {
         <div className="flex min-h-0 flex-1 flex-col">
           {sidebarView === 'sessions' ? (
             <SessionsPanel />
+          ) : sidebarView === 'terminals' ? (
+            <TerminalsSidebarPanel />
           ) : sidebarView === 'orchestration' ? (
             <OrchestrationSidebarPanel />
           ) : (
             <MemoryPanel />
           )}
         </div>
-
-        <SleepSwitch />
 
         <div className="flex shrink-0 items-center gap-2 border-t border-border px-[18px] py-3 text-xs text-muted">
           <span aria-hidden className={`size-[7px] shrink-0 rounded-full ${connected ? 'bg-done' : 'bg-error'}`} />

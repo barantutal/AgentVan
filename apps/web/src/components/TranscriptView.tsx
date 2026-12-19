@@ -55,46 +55,79 @@ function Item({ item, terms, target }: { item: TranscriptItem; terms: string[]; 
  * Read-only transcript of a session. When opened from search, scrolls to the matching
  * entry and highlights the terms; the session can be resumed in the panel from here.
  */
+const INITIAL_LIMIT = 400;
+const MAX_LIMIT = 10_000;
+
 export function TranscriptView({ session, find }: { session: SessionDTO; find?: Find }) {
   const openLauncher = useStore((s) => s.openLauncher);
   const activate = useStore((s) => s.activate);
   const liveTerminal = useStore((s) => (session.terminalId ? s.terminals[session.terminalId] : undefined));
   const [items, setItems] = useState<TranscriptItem[] | null>(null);
   const [window_, setWindow] = useState({ hasBefore: false, hasAfter: false });
+  const [limit, setLimit] = useState(INITIAL_LIMIT);
+  const [aroundOverride, setAroundOverride] = useState<string | null | undefined>(undefined);
+  const [loadingMore, setLoadingMore] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
   const endRef = useRef<HTMLDivElement>(null);
+  const shouldAutoScroll = useRef(true);
 
-  const targetId = find?.itemId;
+  const targetId = aroundOverride === undefined ? find?.itemId : (aroundOverride ?? undefined);
   const terms = useMemo(() => (find ? searchTerms(find.query).filter((t) => t.length >= 2) : []), [find]);
 
   useEffect(() => {
+    setLimit(INITIAL_LIMIT);
+    setAroundOverride(undefined);
+    shouldAutoScroll.current = true;
+  }, [session.id, find?.itemId]);
+
+  useEffect(() => {
     let cancelled = false;
-    setItems(null);
+    if (limit === INITIAL_LIMIT && aroundOverride === undefined) {
+      setItems(null);
+    } else {
+      setLoadingMore(true);
+    }
     setError(null);
-    api.transcript(session.id, targetId).then(
+    api.transcript(session.id, { around: targetId, limit }).then(
       (response) => {
         if (cancelled) return;
         setItems(response.items);
         setWindow({ hasBefore: response.hasBefore, hasAfter: response.hasAfter });
+        setLoadingMore(false);
       },
       (err: unknown) => {
-        if (!cancelled) setError(err instanceof Error ? err.message : 'Could not read the transcript.');
+        if (!cancelled) {
+          setError(err instanceof Error ? err.message : 'Could not read the transcript.');
+          setLoadingMore(false);
+        }
       },
     );
     return () => {
       cancelled = true;
     };
-  }, [session.id, targetId]);
+  }, [session.id, targetId, limit, aroundOverride]);
 
   useEffect(() => {
-    if (!items) return;
+    if (!items || !shouldAutoScroll.current) return;
+    shouldAutoScroll.current = false;
     const target = targetId
       ? scrollRef.current?.querySelector(`[data-item-id="${CSS.escape(targetId)}"]`)
       : null;
     if (target) target.scrollIntoView({ block: 'center' });
     else endRef.current?.scrollIntoView({ block: 'end' });
   }, [items, targetId]);
+
+  const loadMore = () => {
+    shouldAutoScroll.current = false;
+    setLimit((current) => Math.min(MAX_LIMIT, Math.round(current * 2.5)));
+  };
+
+  const jumpToLatest = () => {
+    shouldAutoScroll.current = true;
+    setAroundOverride(null);
+    setLimit(INITIAL_LIMIT);
+  };
 
   const maybeLive = session.status !== 'ended';
 
@@ -171,14 +204,46 @@ export function TranscriptView({ session, find }: { session: SessionDTO; find?: 
           {error && <p className="text-sm text-error">{error}</p>}
           {!items && !error && <p className="text-sm text-muted">Loading transcript…</p>}
           {items && window_.hasBefore && (
-            <p className="text-center text-xs text-faint">Older entries are not shown.</p>
+            <div className="flex justify-center">
+              {limit < MAX_LIMIT ? (
+                <button
+                  type="button"
+                  disabled={loadingMore}
+                  onClick={loadMore}
+                  className="rounded-md border border-border bg-panel px-3 py-1.5 text-xs font-medium text-muted hover:bg-raised hover:text-text disabled:opacity-50"
+                >
+                  {loadingMore ? 'Loading older messages…' : 'Load older messages'}
+                </button>
+              ) : (
+                <p className="text-center text-xs text-faint">Showing maximum window ({MAX_LIMIT.toLocaleString()} entries).</p>
+              )}
+            </div>
           )}
           {items?.length === 0 && <p className="text-sm text-muted">No messages to show in this session.</p>}
           {items?.map((item) => (
             <Item key={`${item.kind}-${item.id}`} item={item} terms={terms} target={item.id === targetId} />
           ))}
           {items && window_.hasAfter && (
-            <p className="text-center text-xs text-faint">Newer entries are not shown.</p>
+            <div className="flex items-center justify-center gap-2">
+              {limit < MAX_LIMIT && (
+                <button
+                  type="button"
+                  disabled={loadingMore}
+                  onClick={loadMore}
+                  className="rounded-md border border-border bg-panel px-3 py-1.5 text-xs font-medium text-muted hover:bg-raised hover:text-text disabled:opacity-50"
+                >
+                  {loadingMore ? 'Loading…' : 'Load more around match'}
+                </button>
+              )}
+              <button
+                type="button"
+                disabled={loadingMore}
+                onClick={jumpToLatest}
+                className="rounded-md border border-border bg-panel px-3 py-1.5 text-xs font-medium text-accent hover:bg-raised disabled:opacity-50"
+              >
+                Jump to latest
+              </button>
+            </div>
           )}
           <div ref={endRef} />
         </div>

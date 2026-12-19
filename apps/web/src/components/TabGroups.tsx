@@ -120,12 +120,15 @@ export function TabScopeMenu({
     items[(index + step + items.length) % items.length]?.focus();
   };
 
-  const views: Array<{ value: AgentTabFilter; icon: 'all-tabs' | 'activity' | 'pin' | 'eye-off'; label: string; count: number; title?: string }> = [
-    { value: 'all', icon: 'all-tabs', label: 'All tabs', count: totalCount },
-    { value: 'active', icon: 'activity', label: 'Active', count: activeCount, title: `Active tabs (${activeHint})` },
+  const allViews: Array<{ value: AgentTabFilter; icon: 'all-tabs' | 'activity' | 'pin' | 'eye-off'; label: string; count: number; title?: string }> = [
+    { value: 'all', icon: 'all-tabs', label: 'All sessions', count: totalCount },
+    { value: 'active', icon: 'activity', label: 'Active', count: activeCount, title: `Active sessions (${activeHint})` },
     { value: 'pinned', icon: 'pin', label: 'Pinned', count: pinnedCount },
     { value: 'hidden', icon: 'eye-off', label: 'Hidden', count: hiddenCount },
   ];
+  const views = allViews.filter(
+    (v) => v.value === 'all' || v.value === 'active' || v.count > 0 || (!selectedGroup && selectedFilter === v.value),
+  );
 
   return (
     <div ref={rootRef} className="relative shrink-0">
