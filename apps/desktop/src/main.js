@@ -10,6 +10,7 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, session, shell } from 'electron';
 import { checkDependencies } from './dependencies.js';
+import { createWindowController } from './window.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const READY_TIMEOUT_MS = 30_000;
@@ -24,8 +25,7 @@ if (!app.requestSingleInstanceLock()) {
   app.whenReady().then(start).catch(fail);
 }
 
-/** @type {BrowserWindow | null} */
-let win = null;
+const panel = createWindowController(createWindow);
 /** @type {import('node:child_process').ChildProcess | null} */
 let daemon = null;
 let quitting = false;
@@ -200,18 +200,11 @@ async function daemonDied(message, logPath) {
 // --- window ---
 
 function showWindow() {
-  if (!base) return;
-  if (!win || win.isDestroyed()) createWindow();
-  else {
-    if (win.isMinimized()) win.restore();
-    win.show();
-    win.focus();
-  }
+  if (!quitting) panel.show();
 }
 
-/** @param {string} url */
-function createWindow(url) {
-  win = new BrowserWindow({
+function createWindow() {
+  const win = new BrowserWindow({
     width: 1440,
     height: 920,
     minWidth: 900,
@@ -246,21 +239,18 @@ function createWindow(url) {
     app.dock?.setBadge(waiting ?? '');
   });
 
-  win.once('ready-to-show', () => win?.show());
+  win.once('ready-to-show', () => win.show());
   // Closing the window hides it: the panel keeps running in the background so that
   // notifications still arrive and terminals reconnect instantly when it's reopened.
   win.on('close', (event) => {
     if (quitting || process.platform !== 'darwin') return;
     event.preventDefault();
-    if (win?.isFullScreen()) {
-      win.once('leave-full-screen', () => win?.hide());
+    if (win.isFullScreen()) {
+      win.once('leave-full-screen', () => win.hide());
       win.setFullScreen(false);
-    } else win?.hide();
+    } else win.hide();
   });
-  win.on('closed', () => {
-    win = null;
-  });
-  void win.loadURL(url);
+  return win;
 }
 
 /** @param {string} url */
@@ -309,7 +299,7 @@ async function ensureDependencies(env) {
   let report = await checkDependencies(env);
   if (!report.needsSetup) return env;
 
-  createWindow(pathToFileURL(path.join(here, 'setup.html')).href);
+  panel.load(pathToFileURL(path.join(here, 'setup.html')).href);
   return new Promise((resolve) => {
     ipcMain.handle('agentvan:setup:state', () => report);
     ipcMain.handle('agentvan:setup:recheck', async () => {
@@ -396,12 +386,11 @@ async function start() {
       properties: ['openDirectory', 'createDirectory'],
       defaultPath: typeof defaultPath === 'string' && defaultPath ? defaultPath : undefined,
     };
-    const result = win && !win.isDestroyed() ? await dialog.showOpenDialog(win, options) : await dialog.showOpenDialog(options);
+    const win = panel.current();
+    const result = win ? await dialog.showOpenDialog(win, options) : await dialog.showOpenDialog(options);
     return result.canceled ? null : (result.filePaths[0] ?? null);
   });
-  // The setup screen may already have opened the window.
-  if (win && !win.isDestroyed()) void win.loadURL(base);
-  else createWindow(base);
+  panel.load(base);
 }
 
 /** @param {unknown} err */
