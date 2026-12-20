@@ -74,10 +74,14 @@ export class Tmux {
    * Returns null if the server isn't running. Other errors are thrown: a failed listing
    * must not be read as "every terminal is gone".
    */
-  async listSessions(): Promise<string[] | null> {
+  async listSessions(failed?: Set<string>): Promise<string[] | null> {
     try {
-      const { stdout } = await this.exec(['list-sessions', '-F', '#{session_name}']);
-      return stdout.split('\n').filter(Boolean);
+      const { stdout } = await this.exec(['list-sessions', '-F', '#{session_name}\t#{@agentvan_exit}']);
+      return stdout.split('\n').filter(Boolean).map((line) => {
+        const [name, code] = line.split('\t');
+        if (Number(code) > 0) failed?.add(name!);
+        return name!;
+      });
     } catch (err) {
       if (isNoServer(err)) return null;
       throw err;

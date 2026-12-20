@@ -7,6 +7,8 @@ import { clipJson, nowIso } from './util.ts';
 /** An external session without hooks that stays silent longer than this counts as ended. */
 const EXTERNAL_IDLE_MS = 10 * 60 * 1000;
 
+export type TurnResult = 'done' | 'failed' | 'stopped';
+
 const statusOf = (row: SessionRow): StatusState => ({ status: row.status, unread: row.unread, attention: row.attention });
 
 function newRow(id: string, agentKind: AgentKind, at: string, over: Partial<SessionRow> = {}): SessionRow {
@@ -37,6 +39,17 @@ function newRow(id: string, agentKind: AgentKind, at: string, over: Partial<Sess
  * K5: events are the source of status; the transcript only corrects it.
  */
 export class SessionService {
+  /** Live turn boundaries, including corrections that bypass the hook notifier. */
+  onTurnResult?: (session: string, terminal: string, result: TurnResult) => void;
+
+  private reportTurn(prev: StatusState, row: SessionRow, result: TurnResult) {
+    if (!this.onTurnResult || row.origin !== 'panel' || !row.terminalId ||
+        (prev.status !== 'working' && prev.status !== 'needs_permission')) return;
+    const t = this.store.getTerminal(row.terminalId);
+    if (!t || t.closedAt || t.currentSessionId !== row.id || t.agentKind !== row.agentKind) return;
+    this.onTurnResult(row.id, t.id, result);
+  }
+
   /** Keep the preceding turn too, so late tool results cannot restart it after a fast follow-up. */
   private readonly codexTurns = new Map<string, { current: string; previous?: string }>();
 
@@ -153,6 +166,9 @@ export class SessionService {
 
     if (env.event.kind === 'session.ended') this.onEnded?.(id);
     this.onEvent?.(prev, row, env.event);
+    if (env.event.kind === 'turn.ended') this.reportTurn(prev, row, 'done');
+    if (env.event.kind === 'turn.failed') this.reportTurn(prev, row, 'failed');
+    if (env.event.kind === 'session.ended' && env.event.reason === 'exit') this.reportTurn(prev, row, 'stopped');
   }
 
   /** The indexer processed new lines of a transcript. */
@@ -170,6 +186,7 @@ export class SessionService {
       this.store.getSession(o.sessionId) ??
       newRow(o.sessionId, o.agentKind, o.summary.startedAt ?? o.fileModifiedAt);
 
+    const prev = statusOf(row);
     row.transcriptPath = o.transcriptPath;
     row.transcriptOffset = o.offset;
     row.summary = o.summary;
@@ -199,6 +216,10 @@ export class SessionService {
     }
 
     this.store.saveSession(row, { silent: o.silent });
+    if (!o.silent && prev.status !== row.status) {
+      if (row.status === 'error') this.reportTurn(prev, row, 'failed');
+      if (row.status === 'waiting') this.reportTurn(prev, row, row.unread ? 'done' : 'stopped');
+    }
   }
 
   /** Recover missing hooks from explicit rollout boundaries, never from intermediate agent messages. */
@@ -219,8 +240,8 @@ export class SessionService {
       // Stop usually arrives first. Do not mark an already seen answer unread a second time.
       if (row.status === 'waiting' || row.status === 'error') return;
       if (turn.id) this.rememberTurn(row.id, turn.id);
-      row.status = 'waiting';
-      row.unread = turn.state === 'completed';
+      row.status = turn.state === 'failed' ? 'error' : 'waiting';
+      row.unread = turn.state !== 'aborted';
     }
     row.attention = null;
     row.lastEventAt = turn.at;
@@ -250,18 +271,36 @@ export class SessionService {
   turnInterrupted(sessionId: string): void {
     const row = this.store.getSession(sessionId);
     if (!row) return;
-    const next = applyInterrupt(statusOf(row));
+    const prev = statusOf(row);
+    const next = applyInterrupt(prev);
     if (next.status === row.status) return;
     row.status = next.status;
     row.unread = next.unread;
     row.attention = next.attention;
     this.store.saveSession(row);
+    this.reportTurn(prev, row, 'stopped');
+  }
+
+  /** A non-zero CLI exit leaves the wrapper shell open for inspection. */
+  agentFailed(terminalId: string): void {
+    const t = this.store.getTerminal(terminalId);
+    if (!t?.currentSessionId || t.closedAt) return;
+    const row = this.store.getSession(t.currentSessionId);
+    if (!row || row.terminalId !== terminalId || row.status === 'ended' || row.status === 'error') return;
+    this.handleEvent({
+      session: { agentSessionId: row.id, agentKind: row.agentKind }, terminalId,
+      event: { kind: 'turn.failed' }, at: nowIso(), raw: null, transcriptPath: null, cwd: null,
+    });
   }
 
   /** The tmux session is gone: the terminal closes and its sessions end. */
-  terminalClosed(terminalId: string): void {
+  terminalClosed(terminalId: string, unexpected = false): void {
     const at = nowIso();
     const terminal = this.store.getTerminal(terminalId);
+    if (unexpected && terminal?.currentSessionId) {
+      const row = this.store.getSession(terminal.currentSessionId);
+      if (row?.terminalId === terminalId) this.reportTurn(statusOf(row), row, 'stopped');
+    }
     if (terminal && !terminal.closedAt) this.store.saveTerminal({ ...terminal, closedAt: at });
     for (const row of this.store.sessionsOfTerminal(terminalId)) {
       this.codexTurns.delete(row.id);

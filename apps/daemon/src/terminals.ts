@@ -199,6 +199,7 @@ export class TerminalManager {
       const agent = [spec.command, ...spec.args].map(shellQuote).join(' ');
       const shellCommand =
         `${agent}; code=$?; if [ "$code" -ne 0 ]; then echo; ` +
+        `${shellQuote(this.tmux.bin || 'tmux')} set-option -t ${shellQuote(terminalId)} @agentvan_exit "$code" 2>/dev/null; ` +
         `echo "[agentvan] Agent exited with code $code. Press Enter to close the window."; read _; fi`;
 
       if (sessionId) this.sessions.registerLaunch({ sessionId, terminalId, agentKind: terminal.agentKind, cwd, resumed: Boolean(o.resume) });
@@ -257,7 +258,8 @@ export class TerminalManager {
 
   private async reconcileOnce(restoreAfter: number): Promise<Set<string>> {
     const listedAt = Date.now();
-    const listed = await this.tmux.listSessions();
+    const failed = new Set<string>();
+    const listed = await this.tmux.listSessions(failed);
     if (listed === null) {
       this.serverMissing += 1;
       return this.serverMissing >= restoreAfter ? this.restoreAll() : new Set();
@@ -271,9 +273,10 @@ export class TerminalManager {
       // A terminal created while the list was being taken won't appear in it; don't close it.
       if (Date.parse(terminal.createdAt) >= listedAt - 2000) continue;
       if (!live.has(terminal.id)) {
-        this.sessions.terminalClosed(terminal.id);
+        this.sessions.terminalClosed(terminal.id, true);
         continue;
       }
+      if (!isShellTerminal(terminal) && failed.has(terminal.id)) this.sessions.agentFailed(terminal.id);
       if (isShellTerminal(terminal) && paths) {
         const liveCwd = paths.get(terminal.id);
         if (liveCwd && liveCwd !== terminal.cwd && isDirectory(liveCwd)) {

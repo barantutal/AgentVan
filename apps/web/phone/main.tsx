@@ -5,6 +5,8 @@ import { AnswerQuestions, Continue } from './Continue.tsx';
 import { api, agents, Unpaired } from './api.ts';
 import { ProjectReview } from './ProjectReview.tsx';
 import { HostStatus } from './HostStatus.tsx';
+import { Conversation } from './Conversation.tsx';
+import { SessionStats } from './SessionStats.tsx';
 import { NewTask } from './NewTask.tsx';
 import './style.css';
 
@@ -94,48 +96,6 @@ async function push(state: PhoneState) {
   await api('/api/push', 'POST', sub.toJSON());
 }
 
-type Message = { kind: 'user' | 'assistant'; text: string };
-function Conversation({ session, expanded }: { session: PhoneSession; expanded: boolean }) {
-  const [messages, setMessages] = useState<Message[]>();
-  const [show, setShow] = useState(expanded);
-  const [error, setError] = useState(false);
-  useEffect(() => {
-    if (!show) return;
-    let active = true;
-    setError(false);
-    api<Message[]>('/api/messages/' + encodeURIComponent(session.id)).then(
-      (result) => {
-        if (active) setMessages(result);
-      },
-      () => {
-        if (active) setError(true);
-      },
-    );
-    return () => {
-      active = false;
-    };
-  }, [session.id, session.updated, session.status, show]);
-  return (
-    <details open={show} onToggle={(e) => setShow(e.currentTarget.open)}>
-      <summary>Recent messages</summary>
-      {error ? (
-        <p>Messages unavailable.</p>
-      ) : !messages ? (
-        <p>Loading…</p>
-      ) : !messages.length ? (
-        <p>No messages indexed yet.</p>
-      ) : (
-        messages.map((m, i) => (
-          <article key={i}>
-            <small>{m.kind === 'user' ? 'You' : 'Agent'}</small>
-            <div>{m.text}</div>
-          </article>
-        ))
-      )}
-    </details>
-  );
-}
-
 function Review({
   request,
   skew,
@@ -182,6 +142,7 @@ function Review({
 type Selection =
   | { request: string }
   | { session: string }
+  | { watch: string }
   | { compose: true }
   | { launch: string }
   | { review: true; project?: string; from?: string };
@@ -192,7 +153,11 @@ function App() {
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState('');
   const [selection, select] = useState<Selection | null>(
-    fragment.has('request') ? { request: fragment.get('request')! } : null,
+    fragment.has('request')
+      ? { request: fragment.get('request')! }
+      : fragment.has('watch')
+        ? { watch: fragment.get('watch')! }
+        : null,
   );
   const version = useRef(0);
   const skew = useRef(0);
@@ -228,8 +193,9 @@ function App() {
       if (!document.hidden) void refresh();
     };
     const open = (event: MessageEvent) => {
-      if (event.data?.request) {
-        select({ request: event.data.request });
+      if (event.data?.request || event.data?.watch) {
+        select(event.data.watch ? { watch: event.data.watch } : { request: event.data.request });
+        window.scrollTo(0, 0);
         setNotice('');
         void refresh();
       }
@@ -274,10 +240,13 @@ function App() {
     selection && 'request' in selection ? data?.approvals.find((a) => a.id === selection.request) : undefined;
   const sessionId = selection && 'session' in selection ? selection.session : request?.sessionId;
   const launch = selection && 'launch' in selection ? selection.launch : undefined;
-  const session = data?.sessions.find((s) => (launch ? s.terminalId === launch : s.id === sessionId));
+  const watch = selection && 'watch' in selection ? selection.watch : undefined;
+  const session = data?.sessions.find((s) =>
+    watch ? s.watchId === watch : launch ? s.terminalId === launch : s.id === sessionId,
+  );
   useEffect(() => {
-    if (launch && session) select({ session: session.id });
-  }, [launch, session]);
+    if ((watch || launch) && session) select({ session: session.id });
+  }, [watch, launch, session]);
   const pending = data?.approvals ?? [];
   const sessions =
     data?.sessions
@@ -296,7 +265,10 @@ function App() {
         }}
       >
         <span className="name">
-          <strong>{s.project}</strong>
+          <strong>
+            {s.project}
+            {s.watchId && data?.subscribed && <span className="following"> · Following</span>}
+          </strong>
           <span>
             {agents[s.agent]}
             {a ? ' · ' + a.tool : s.title && ' · ' + s.title}
@@ -366,6 +338,32 @@ function App() {
               </small>
               <h1>{session.project}</h1>
               {session.title && <p>{session.title}</p>}
+              {!request && canPush && session.status !== 'ended' && (
+                <div className="actions follow">
+                  <span>
+                    Turn alerts
+                    <br />
+                    <span>Completion, errors and stops</span>
+                  </span>
+                  <button
+                    aria-pressed={!!session.watchId && data.subscribed}
+                    disabled={busy || offline}
+                    onClick={() => {
+                      const enabled = !(session.watchId && data.subscribed);
+                      void act(
+                        async () => {
+                          if (!data.subscribed) await push(data);
+                          await api('/api/sessions/' + encodeURIComponent(session.id) + '/watch', 'POST', { enabled });
+                        },
+                        enabled ? 'Following this session on this phone.' : 'Turn alerts off for this session.',
+                        true,
+                      );
+                    }}
+                  >
+                    {session.watchId && data.subscribed ? 'Following' : data.subscribed ? 'Follow' : 'Enable & follow'}
+                  </button>
+                </div>
+              )}
               {request ? (
                 <Review
                   key={request.id}
@@ -391,14 +389,14 @@ function App() {
                 ))
               )}
               {!request && session.reviewId && (
-                <button
-                  onClick={() => {
+                <SessionStats
+                  key={session.reviewId + session.id + (session.status === 'working' ? 'working' : session.updated)}
+                  project={session.reviewId}
+                  open={() => {
                     select({ review: true, project: session.reviewId, from: session.id });
                     window.scrollTo(0, 0);
                   }}
-                >
-                  Review project changes
-                </button>
+                />
               )}
               <Conversation key={session.id} session={session} expanded={!request} />
               {!request && session.action && (

@@ -514,3 +514,53 @@ article small {
   font-size: 13px;
   margin-top: 0;
 }
+.follow {
+  justify-content: space-between;
+  margin: 18px 0;
+  font-size: 15px;
+  font-weight: 600;
+}
+.follow span span,
+.stats bdi {
+  font-size: 13px;
+  color: var(--muted);
+  font-weight: 400;
+}
+.follow button {
+  width: auto;
+  flex-shrink: 0;
+  min-height: 44px;
+}
+.follow button[aria-pressed='true'] {
+  border-color: #535e30;
+  background: #22261a;
+  color: var(--lime);
+}
+.name .following {
+  color: var(--lime);
+}
+.stats {
+  text-align: left;
+  background: #14171d;
+  padding: 14px;
+}
+.stats bdi {
+  display: block;
+  margin: 5px 0;
+}
+.stats-link {
+  display: block;
+  color: #a9c5ff;
+}
+.stats .stats-link:not(:first-child) {
+  margin-top: 12px;
+}
+.conversation {
+  max-height: 48vh;
+  overflow-y: auto;
+  overflow-anchor: none;
+  padding-right: 4px;
+}
+.conversation article:last-child {
+  margin-bottom: 0;
+}

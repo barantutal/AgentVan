@@ -16,7 +16,7 @@ Run every coding agent session from a single browser tab or standalone Electron 
 
 - **Unified Agent Terminal Panel:** Launch and manage interactive CLI sessions (or plain shells) in tabs, pinned split view, or grid view. Terminals run inside an isolated `tmux` server (`tmux -L agentvan`) and survive closing the browser, desktop window, or daemon.
 - **Live Status & Attention Routing:** Hook-driven state tracking (`working`, `waiting`, `needs permission`, `error`) gathers sessions waiting on your input at the top of the sidebar, updates unread badges, and delivers clickable desktop notifications.
-- **[Mobile approvals](#mobile-approvals):** Pair a phone over Tailscale to receive Web Push alerts, review recent messages and approve or reject individual Claude Code and Codex permission requests. Enable Continue per device to follow up on a task, answer questions or interrupt the current turn. Grant each phone access to start tasks or review Git changes and orchestration runs in selected projects.
+- **[Mobile approvals](#mobile-approvals):** Pair a phone over Tailscale to follow individual sessions, browse conversations and approve or reject individual Claude Code and Codex permission requests. Enable Continue per device to follow up on a task, answer questions or interrupt the current turn. Grant each phone access to start tasks or review Git changes and orchestration runs in selected projects.
 - **Cross-Agent History & Full-Text Search:** Indexes transcripts and session summaries across all four supported CLIs into SQLite FTS5. Jump directly to any prompt, reply, or tool call—with diacritic and Turkish suffix folding (`"test"` matches `"testlerde"`, `"sinir"` matches `"sınır"`). Resume past sessions in one click.
 - **Git-Backed Memory Store & MCP Server:** Rolling session summaries and extracted memory proposals (with verified user quotes) live as Markdown files in a local Git repository (`~/.agentvan/memory`). Agents query and propose records via MCP (`memory_search`, `memory_get`, `memory_propose`, `memory_delete`, `episode_search`, `episode_get`) with an approval queue (or optional direct writes).
 - **[Review with agent](#review-with-agent):** Let Codex or Claude Code work through your memory inbox in batches. Preview the proposed edits or apply eligible decisions automatically, then focus on the questions that need your judgment.
@@ -276,7 +276,7 @@ Mobile access starts disabled. Use the installed web app on your phone while Age
 
 1. In **Settings → Mobile approvals**, copy the command for your computer. Check that the HTTPS port is free with `tailscale serve status`. With the default AgentVan port, run `tailscale serve --bg --https=8443 http://127.0.0.1:4778`. Use [Tailscale Serve](https://tailscale.com/docs/features/tailscale-serve) with HTTPS, never Funnel. Restrict access to your devices in Tailscale.
 2. Paste the resulting private URL (such as `https://mac.example.ts.net:8443`) into Settings, click **Enable**, then **Pair phone**. Keep the QR and code private. Each code expires after five minutes or five failed attempts.
-3. Scan the QR. On iPhone, use Safari → Share → Add to Home Screen, open the installed app and enter the code shown on the computer. On Android, open the link in Chrome and optionally install it. Tap **Pair this device**, **Enable notifications**, then **Send test notification**. Notifications are optional. Browser push services deliver a generic alert with an opaque request ID.
+3. Scan the QR. On iPhone, use Safari → Share → Add to Home Screen, open the installed app and enter the code shown on the computer. On Android, open the link in Chrome and optionally install it. Tap **Pair this device**, **Enable notifications**, then **Send test notification**. Notifications are optional. Browser push services deliver generic alerts with opaque IDs.
 4. Launch or resume a fresh Claude Code or Codex tab in AgentVan so the CLI loads the new permission hook. Keep the CLI's usual hook trust and approval checks enabled. Review the tool, directory and full input on the phone before tapping **Approve once** or **Reject**.
 
 <details>
@@ -286,7 +286,20 @@ Mobile access starts disabled. Use the installed web app on your phone while Age
 
 </details>
 
-**While you're away.** The phone lists open agent tabs and shows up to six recent indexed messages per session (up to 4,000 characters each). Plan reviews, unsupported dialogs, missing inputs and previews over 32,000 characters stay on the computer. A mobile response goes to the matching live hook. Other CLI policies may still block the action.
+**While you're away.** The phone lists open agent tabs. **Conversation** starts with the latest 12 indexed messages. Scroll up inside it or tap **Load earlier messages** to read older pages. The phone shows up to 4,000 characters per message and marks shortened text. Plan reviews, unsupported dialogs, missing inputs and previews over 32,000 characters stay on the computer. A mobile response goes to the matching live hook. Other CLI policies may still block the action.
+
+**Follow a session.** Open a session and tap **Follow** or **Enable & follow**. This phone will receive an alert when the agent finishes a turn, reports a failure or stops mid-turn. An interrupt also counts as a stop. Tap the alert to open the session while its tab is still active. A finished turn can still require more work. Alerts depend on the agent's lifecycle signals and Web Push delivery.
+
+- Tap **Following** to stop alerts for that session. Following applies to the current session and tab on this phone. A new session in the same tab starts with alerts off.
+- **Turn off notifications** pauses all alerts on the phone, preserving follow choices. **Pause approvals** on desktop affects only approval and question routing.
+- With **Review** access, the session shows tracked files and line counts when you open it and after a turn. The snapshot compares the granted folder with `HEAD` and includes other work in that folder. Tap **Review project changes** to inspect the diff.
+
+<details>
+<summary>Preview turn alerts, changes and conversation history</summary>
+
+<img src="docs/assets/mobile-tracking.png" width="300" alt="A followed phone session with a working tree summary, conversation and follow-up field">
+
+</details>
 
 **Check battery and usage.** On the phone’s **Sessions** screen, expand **Usage limits** to see the latest reported percentages, reset times in your local time zone and laptop charging status. Any paired phone can see these details. Battery readings refresh about every 30 seconds while the phone is connected. The panel hides battery information when macOS or Linux reports no usable laptop battery.
 

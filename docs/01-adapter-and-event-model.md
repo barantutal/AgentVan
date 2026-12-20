@@ -95,7 +95,9 @@ The "idle" status from PLAN.md was removed. In its place there is a separate `un
 
 A tool result clears a pending approval. For Codex, a tool result with a new turn ID can also recover a missed prompt submission. A delayed result or stop for a different turn cannot end the active turn or clear its permission request.
 
-During automatic context compaction Codex emits another `SessionStart` with source `compact`. The turn continues across this event. The phone offers Continue only when the session is waiting. Explicit Codex rollout boundaries (`task_started`, `task_complete`, `turn_aborted`) can correct missed hooks for a live panel session when newer than the last event. Intermediate messages and token counts never signal completion.
+During automatic context compaction Codex emits another `SessionStart` with source `compact`. The turn continues across this event. The phone offers Continue only when the session is waiting. Explicit Codex rollout boundaries (`task_started`, `task_complete`, `turn_aborted`) can correct missed hooks for a live panel session when newer than the last event. A `task_complete` carrying an error marks the turn as failed even when no Stop hook arrives. Intermediate messages and token counts never signal completion.
+
+The mobile listener observes transitions out of `working` or `needs_permission` for the current panel session. It distinguishes completed turns, failures and interrupts, ignores silent transcript backfills and keeps desktop notification settings independent. A nonzero CLI exit sets a session-local tmux option before the wrapper waits for Enter. Reconciliation maps that option to a single failure. A missing active terminal also reports a stop, while explicitly closing the tab in the panel stays quiet.
 
 ### 4.3 States the hooks miss
 

@@ -57,7 +57,8 @@ export function foldLine(summary: TranscriptSummary, line: string): TranscriptIt
     }
     if (p.type === 'task_started' || p.type === 'task_complete' || p.type === 'turn_aborted') {
       const turnId = typeof p.turn_id === 'string' ? p.turn_id : undefined;
-      const state = p.type === 'task_started' ? 'started' : p.type === 'task_complete' ? 'completed' : 'aborted';
+      const state = p.type === 'task_started' ? 'started' : p.type === 'turn_aborted' ? 'aborted'
+        : p.error ? 'failed' : 'completed';
       // An older turn can finish after the next prompt. Never close that newer turn.
       const active = summary.turn?.state === 'started' ? summary.turn.id : undefined;
       if (state !== 'started' && active && turnId && active !== turnId) return [];

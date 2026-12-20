@@ -6,6 +6,7 @@ import type {
   PhoneDiff,
   PhoneRun,
   PhoneRunSummary,
+  PhoneStats,
 } from '@agentvan/shared';
 import { command } from '../orchestration/process.ts';
 import type { Orchestrator } from '../orchestration/service.ts';
@@ -58,7 +59,7 @@ export function preview(patch: string): PhoneDiff {
   return result;
 }
 
-async function changes(cwd: string): Promise<PhoneChanges> {
+async function changes(cwd: string, stats: boolean): Promise<PhoneChanges | PhoneStats> {
   const env = { ...cleanEnv(), GIT_NO_LAZY_FETCH: '1', GIT_TERMINAL_PROMPT: '0' };
   const git = async (args: string[]) =>
     (
@@ -80,6 +81,7 @@ async function changes(cwd: string): Promise<PhoneChanges> {
   const [patch, untracked] = await Promise.all([
     git([
       'diff',
+      ...(stats ? ['--numstat', '-z'] : []),
       '--relative',
       '--no-ext-diff',
       '--no-textconv',
@@ -94,7 +96,20 @@ async function changes(cwd: string): Promise<PhoneChanges> {
     ]),
     git(['ls-files', '--others', '--exclude-standard', '-z', '--', '.']),
   ]);
-  return { diff: preview(patch), untracked: untracked.split('\0').length - 1 };
+  const hidden = untracked.split('\0').length - 1;
+  if (!stats) return { diff: preview(patch), untracked: hidden };
+
+  // Count the entire diff independently of preview limits. Binary files report "-" for both counts.
+  const result: PhoneStats = { count: 0, added: 0, removed: 0, names: [], untracked: hidden };
+  for (const line of patch.split('\0')) {
+    const match = /^(\d+|-)\t(\d+|-)\t(.+)$/s.exec(line);
+    if (!match) continue;
+    result.count++;
+    result.added += Number(match[1]) || 0;
+    result.removed += Number(match[2]) || 0;
+    if (result.names.length < 4) result.names.push(match[3]!);
+  }
+  return result;
 }
 
 function summary(run: OrchestrationRunSummary | OrchestrationRun): PhoneRunSummary {
@@ -154,11 +169,11 @@ export function reviewRoutes(
     identify(req)?.reviews?.find((p) => p.id === req.params.project && available(p));
   const missing = { error: 'Review unavailable. Check project access on desktop.' };
 
-  api.get<{ Params: Project }>('/review/:project/changes', async (req, reply) => {
+  api.get<{ Params: Project; Querystring: { stats?: string } }>('/review/:project/changes', async (req, reply) => {
     const project = projectFor(req);
     if (!project) return reply.code(404).send(missing);
     try {
-      const result = await changes(project.path);
+      const result = await changes(project.path, req.query.stats === '1');
       if (!projectFor(req)) return reply.code(404).send(missing);
       return result;
     } catch {

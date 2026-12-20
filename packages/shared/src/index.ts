@@ -1167,6 +1167,8 @@ export type ReviewSummary = Pick<MemoryReview, 'id' | 'started' | 'status'>;
 
 /** The phone receives a limited view of open panel sessions. */
 export interface PhoneSession {
+  watchId?: string;
+  messageVersion?: number;
   reviewId?: string;
   id: string;
   terminalId: string;
@@ -1177,6 +1179,23 @@ export interface PhoneSession {
   question?: string;
   updated: string;
   action?: { kind: 'message' | 'stop'; token: string };
+}
+
+export const PHONE_PAGE_SIZE = 12;
+
+export interface PhoneMessage {
+  id: number;
+  kind: 'user' | 'assistant';
+  text: string;
+  truncated: boolean;
+}
+
+export interface PhoneStats {
+  count: number;
+  added: number;
+  removed: number;
+  untracked: number;
+  names: string[];
 }
 
 export interface PhoneQuestion {
