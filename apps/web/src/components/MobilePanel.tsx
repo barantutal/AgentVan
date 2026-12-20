@@ -6,6 +6,82 @@ import { api } from '../api.ts';
 const button =
   'rounded-md border border-border bg-raised px-2.5 py-1.5 text-xs text-text hover:bg-hover disabled:opacity-50';
 
+function TaskProjects({
+  device,
+  change,
+}: {
+  device: MobileSettings['devices'][number];
+  change: (action: 'allow-project' | 'remove-project', project: string) => void;
+}) {
+  const [paths, setPaths] = useState<string[]>();
+  const [project, setProject] = useState('');
+  const [error, setError] = useState(false);
+  const choices = paths?.filter((path) => !device.projects.some((p) => p.path === path));
+  return (
+    <details
+      className="mt-2"
+      onToggle={(e) => {
+        if (!e.currentTarget.open) return;
+        setError(false);
+        api.projects().then(
+          (rows) => setPaths(rows.map((p) => p.path)),
+          () => setError(true),
+        );
+      }}
+    >
+      <summary className="cursor-pointer text-text">New tasks · {device.projects.length || 'Off'}</summary>
+      <p className="my-2">
+        Allow this phone to start agents in selected folders. Codex can edit files and run commands in the workspace.
+        Other agents start in manual mode. Agents may access other files and use your account credits.
+      </p>
+      {device.projects.map((p) => (
+        <div key={p.id} className="mb-2 flex items-center justify-between gap-2">
+          <code className="break-all text-text">
+            {p.path} · {p.id.slice(0, 6)}
+          </code>
+          <button className={button} onClick={() => change('remove-project', p.id)}>
+            Remove
+          </button>
+        </div>
+      ))}
+      {error ? (
+        <p role="alert" className="text-error">
+          Could not load projects. Reopen to retry.
+        </p>
+      ) : choices?.length === 0 ? (
+        <p>No more projects. Open a project on desktop first.</p>
+      ) : (
+        <div className="flex gap-2">
+          <select
+            aria-label="Project for new tasks"
+            className="min-w-0 flex-1 rounded-md border border-border bg-bg px-2 text-text"
+            value={project}
+            onChange={(e) => setProject(e.target.value)}
+          >
+            <option value="">{paths ? 'Choose a recent project…' : 'Loading…'}</option>
+            {choices?.map((path) => (
+              <option key={path} value={path}>
+                {path}
+              </option>
+            ))}
+          </select>
+          <button
+            className={button}
+            disabled={!project || !choices?.includes(project)}
+            onClick={() => {
+              change('allow-project', project);
+              setProject('');
+            }}
+          >
+            Allow
+          </button>
+        </div>
+      )}
+      {project && <code className="mt-1 block break-all">{project}</code>}
+    </details>
+  );
+}
+
 export function MobilePanel() {
   const [state, setState] = useState<MobileSettings>();
   const [url, setUrl] = useState('');
@@ -31,13 +107,13 @@ export function MobilePanel() {
     return () => clearInterval(timer);
   }, [invite, state]);
 
-  async function run(action: Parameters<typeof api.mobileAction>[0] | 'pair', id?: string) {
+  async function run(action: Parameters<typeof api.mobileAction>[0] | 'pair', id?: string, project?: string) {
     setBusy(true);
     setError('');
     try {
       if (action === 'pair') setInvite(await api.mobilePair());
       else {
-        setState(await api.mobileAction(action, { id, origin: url.trim().replace(/\/$/, '') }));
+        setState(await api.mobileAction(action, { id, project, origin: url.trim().replace(/\/$/, '') }));
         setInvite(undefined);
       }
     } catch (e) {
@@ -87,20 +163,23 @@ export function MobilePanel() {
             instructions to agents, answer supported questions and interrupt active turns.
           </p>
           {state.devices.map((device) => (
-            <div key={device.id} className="flex items-center justify-between gap-2">
-              <div className="min-w-0 break-words">
-                <b className="text-text">{device.name}</b> · {device.subscribed ? 'Push on' : 'Push off'}
-                <div>Paired {new Date(device.paired).toLocaleString()}</div>
+            <div key={device.id} className="rounded-lg border border-border p-2">
+              <div className="flex items-center justify-between gap-2">
+                <div className="min-w-0 break-words">
+                  <b className="text-text">{device.name}</b> · {device.subscribed ? 'Push on' : 'Push off'}
+                  <div>Paired {new Date(device.paired).toLocaleString()}</div>
+                </div>
+                <button
+                  className={button}
+                  onClick={() => run(device.canContinue ? 'deny-continue' : 'allow-continue', device.id)}
+                >
+                  {device.canContinue ? 'Disable Continue' : 'Allow Continue'}
+                </button>
+                <button className={button} onClick={() => run('revoke', device.id)}>
+                  Revoke
+                </button>
               </div>
-              <button
-                className={button}
-                onClick={() => run(device.canContinue ? 'deny-continue' : 'allow-continue', device.id)}
-              >
-                {device.canContinue ? 'Disable Continue' : 'Allow Continue'}
-              </button>
-              <button className={button} onClick={() => run('revoke', device.id)}>
-                Revoke
-              </button>
+              <TaskProjects device={device} change={(action, project) => run(action, device.id, project)} />
             </div>
           ))}
           {invite && (

@@ -16,7 +16,7 @@ Run every coding agent session from a single browser tab or standalone Electron 
 
 - **Unified Agent Terminal Panel:** Launch and manage interactive CLI sessions (or plain shells) in tabs, pinned split view, or grid view. Terminals run inside an isolated `tmux` server (`tmux -L agentvan`) and survive closing the browser, desktop window, or daemon.
 - **Live Status & Attention Routing:** Hook-driven state tracking (`working`, `waiting`, `needs permission`, `error`) gathers sessions waiting on your input at the top of the sidebar, updates unread badges, and delivers clickable desktop notifications.
-- **[Mobile approvals](#mobile-approvals):** Pair a phone over Tailscale to receive Web Push alerts, review recent messages and approve or reject individual Claude Code and Codex permission requests. Enable Continue per device to follow up on a task, answer questions or interrupt the current turn.
+- **[Mobile approvals](#mobile-approvals):** Pair a phone over Tailscale to receive Web Push alerts, review recent messages and approve or reject individual Claude Code and Codex permission requests. Enable Continue per device to follow up on a task, answer questions or interrupt the current turn. Choose which projects each phone can start tasks in.
 - **Cross-Agent History & Full-Text Search:** Indexes transcripts and session summaries across all four supported CLIs into SQLite FTS5. Jump directly to any prompt, reply, or tool call—with diacritic and Turkish suffix folding (`"test"` matches `"testlerde"`, `"sinir"` matches `"sınır"`). Resume past sessions in one click.
 - **Git-Backed Memory Store & MCP Server:** Rolling session summaries and extracted memory proposals (with verified user quotes) live as Markdown files in a local Git repository (`~/.agentvan/memory`). Agents query and propose records via MCP (`memory_search`, `memory_get`, `memory_propose`, `memory_delete`, `episode_search`, `episode_get`) with an approval queue (or optional direct writes).
 - **[Review with agent](#review-with-agent):** Let Codex or Claude Code work through your memory inbox in batches. Preview the proposed edits or apply eligible decisions automatically, then focus on the questions that need your judgment.
@@ -300,6 +300,21 @@ Mobile access starts disabled. Use the installed web app on your phone while Age
 
 <img src="docs/assets/mobile-continue.png" width="300" alt="Recent conversation and a follow-up message in AgentVan on a phone">
 <img src="docs/assets/mobile-question.png" width="300" alt="Two options selected in a Claude Code question">
+
+</details>
+
+**Start a new task.** In desktop **Settings → Mobile approvals**, expand **New tasks** under a trusted phone. Choose a project from recent sessions and click **Allow**. Repeat for each project you want to use. Each phone starts with an empty list. Continue and New tasks are independent.
+
+1. On the phone, tap **+ New task**. If you just changed access, tap **Refresh choices** or reopen the form.
+2. Choose a project and an installed agent, enter a prompt of up to 4,000 characters and tap **Start task**. AgentVan opens a desktop tab and shows the session on the phone when it connects. Check the desktop for sign-in, project trust or hook review if it takes a while.
+3. Codex starts with workspace write and approval on request. It can edit files and run commands inside the sandbox. Claude Code, Gemini CLI and Antigravity start in manual mode. Mobile approvals and Continue support Claude Code and Codex. Other agents may need your attention on desktop.
+
+Use **Remove** beside a project to prevent future launches. Existing sessions keep running. The folder sets the starting directory. Agent permissions and CLI configuration determine which files and tools it can use.
+
+<details>
+<summary>Preview a new task on a phone</summary>
+
+<img src="docs/assets/mobile-new-task.png" width="300" alt="AgentVan task form with the project, Codex, a test request and the Start task button">
 
 </details>
 

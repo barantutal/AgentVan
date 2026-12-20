@@ -2,6 +2,8 @@ import React, { useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import type { PhoneApproval, PhoneSession, PhoneState } from '@agentvan/shared';
 import { AnswerQuestions, Continue } from './Continue.tsx';
+import { api, agents, Unpaired } from './api.ts';
+import { NewTask } from './NewTask.tsx';
 import './style.css';
 
 const fragment = new URLSearchParams(location.hash.slice(1));
@@ -15,29 +17,9 @@ const labels: Record<string, string> = {
   ended: 'Ended',
   unknown: 'Unknown',
 };
-const agents: Record<string, string> = {
-  'claude-code': 'Claude Code',
-  codex: 'Codex',
-  gemini: 'Gemini',
-  antigravity: 'Antigravity',
-};
 const appleBrowser = /iPhone|iPad/.test(navigator.userAgent) && !matchMedia('(display-mode: standalone)').matches;
 const canPush = 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window;
 if (canPush) void navigator.serviceWorker.register('/sw.js').catch(() => {});
-
-class Unpaired extends Error {}
-async function api<T>(path: string, method = 'GET', body?: unknown): Promise<T> {
-  const response = await fetch(path, {
-    method,
-    cache: 'no-store',
-    signal: AbortSignal.timeout(9000),
-    headers: body ? { 'Content-Type': 'application/json' } : {},
-    body: body ? JSON.stringify(body) : undefined,
-  });
-  if (response.status === 401) throw new Unpaired();
-  if (!response.ok) throw new Error((await response.json().catch(() => null))?.error || 'Could not reach AgentVan.');
-  return response.json();
-}
 
 function Pair({ refresh }: { refresh: () => void }) {
   const [code, setCode] = useState(fragment.get('pair') || '');
@@ -195,7 +177,7 @@ function Review({
   );
 }
 
-type Selection = { request: string } | { session: string };
+type Selection = { request: string } | { session: string } | { compose: true } | { launch: string };
 function App() {
   const [data, setData] = useState<PhoneState>();
   const [paired, setPaired] = useState<boolean>();
@@ -221,6 +203,7 @@ function App() {
       if (n !== version.current) return;
       if (e instanceof Unpaired) {
         setPaired(false);
+        select((current) => (current && 'request' in current ? current : null));
         setData(undefined);
         setOffline(false);
       } else setOffline(true);
@@ -283,7 +266,11 @@ function App() {
   const request =
     selection && 'request' in selection ? data?.approvals.find((a) => a.id === selection.request) : undefined;
   const sessionId = selection && 'session' in selection ? selection.session : request?.sessionId;
-  const session = data?.sessions.find((s) => s.id === sessionId);
+  const launch = selection && 'launch' in selection ? selection.launch : undefined;
+  const session = data?.sessions.find((s) => (launch ? s.terminalId === launch : s.id === sessionId));
+  useEffect(() => {
+    if (launch && session) select({ session: session.id });
+  }, [launch, session]);
   const pending = data?.approvals ?? [];
   const sessions =
     data?.sessions
@@ -342,7 +329,24 @@ function App() {
           >
             ‹ All sessions
           </button>
-          {!session ? (
+          {'compose' in selection ? (
+            <NewTask
+              offline={offline}
+              started={(terminalId) => {
+                select((current) => (current && 'compose' in current ? { launch: terminalId } : current));
+                window.scrollTo(0, 0);
+                void refresh();
+              }}
+            />
+          ) : launch && !session ? (
+            <>
+              <h1>Starting task…</h1>
+              <p role="status">
+                Waiting for the agent to connect. If this takes a while, check the desktop for sign-in, project trust or
+                hook review.
+              </p>
+            </>
+          ) : !session ? (
             <p>This request or session is no longer active.</p>
           ) : (
             <>
@@ -409,7 +413,20 @@ function App() {
         </>
       ) : (
         <>
-          <h1>Sessions</h1>
+          <div className="actions session-heading">
+            <h1>Sessions</h1>
+            <button
+              className="primary"
+              disabled={offline || busy}
+              onClick={() => {
+                setNotice('');
+                select({ compose: true });
+                window.scrollTo(0, 0);
+              }}
+            >
+              + New task
+            </button>
+          </div>
           {pending.length > 0 && (
             <section>
               <small>Needs you · {pending.length}</small>
@@ -425,7 +442,7 @@ function App() {
               {sessions.map((s) => row(s))}
             </section>
           )}
-          {!data.sessions.length && <p>No open sessions. Launch an agent on your computer to get started.</p>}
+          {!data.sessions.length && <p>No open sessions. Start a new task here or open an agent on desktop.</p>}
           <footer>
             {data.subscribed && canPush && (
               <button

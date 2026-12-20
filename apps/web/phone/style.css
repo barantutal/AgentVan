@@ -296,3 +296,34 @@ article {
 article small {
   margin-bottom: 5px;
 }
+.session-heading,
+.task .actions {
+  justify-content: space-between;
+}
+.session-heading h1 {
+  margin: 0;
+}
+.session-heading button {
+  width: auto;
+  padding-inline: 16px;
+}
+.task label {
+  font-weight: 600;
+  color: #f1f3f7;
+}
+.task select {
+  display: block;
+  width: 100%;
+  min-height: 48px;
+  margin: 8px 0 18px;
+  padding: 10px;
+  background: #16191f;
+  color: inherit;
+  font: inherit;
+  border: 1px solid #343b46;
+  border-radius: 12px;
+}
+.task span {
+  font-size: 13px;
+  color: var(--muted);
+}

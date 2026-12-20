@@ -1166,6 +1166,7 @@ export type ReviewSummary = Pick<MemoryReview, 'id' | 'started' | 'status'>;
 /** The phone receives a limited view of open panel sessions. */
 export interface PhoneSession {
   id: string;
+  terminalId: string;
   agent: AgentKind;
   project: string;
   title: string;
@@ -1200,12 +1201,25 @@ export interface PhoneState {
   now: number;
 }
 
+export interface PhoneTaskOptions {
+  projects: { id: string; name: string }[];
+  agents: LaunchAgent[];
+  ticket: string;
+}
+
 export interface MobileSettings {
   origin: string | null;
   port: number;
   running: boolean;
   routing: boolean;
-  devices: { id: string; name: string; paired: number; subscribed: boolean; canContinue: boolean }[];
+  devices: {
+    id: string;
+    name: string;
+    paired: number;
+    subscribed: boolean;
+    canContinue: boolean;
+    projects: { id: string; path: string }[];
+  }[];
   pending: number;
 }
 
