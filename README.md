@@ -16,7 +16,7 @@ Run every coding agent session from a single browser tab or standalone Electron 
 
 - **Unified Agent Terminal Panel:** Launch and manage interactive CLI sessions (or plain shells) in tabs, pinned split view, or grid view. Terminals run inside an isolated `tmux` server (`tmux -L agentvan`) and survive closing the browser, desktop window, or daemon.
 - **Live Status & Attention Routing:** Hook-driven state tracking (`working`, `waiting`, `needs permission`, `error`) gathers sessions waiting on your input at the top of the sidebar, updates unread badges, and delivers clickable desktop notifications.
-- **[Mobile approvals](#mobile-approvals):** Pair a phone over Tailscale to follow individual sessions, browse conversations and approve or reject individual Claude Code and Codex permission requests. Enable Continue per device to follow up on a task, answer questions or interrupt the current turn. Grant each phone access to start tasks or review Git changes and orchestration runs in selected projects.
+- **[Mobile approvals](#mobile-approvals):** Pair a phone over Tailscale to follow individual sessions, browse conversations and approve or reject individual Claude Code and Codex permission requests. Enable Continue per device to send follow-ups or interrupt the current turn in all four CLIs, and answer supported Claude Code questions. Grant each phone access to start tasks or review Git changes and orchestration runs in selected projects.
 - **Cross-Agent History & Full-Text Search:** Indexes transcripts and session summaries across all four supported CLIs into SQLite FTS5. Jump directly to any prompt, reply, or tool call—with diacritic and Turkish suffix folding (`"test"` matches `"testlerde"`, `"sinir"` matches `"sınır"`). Resume past sessions in one click.
 - **Git-Backed Memory Store & MCP Server:** Rolling session summaries and extracted memory proposals (with verified user quotes) live as Markdown files in a local Git repository (`~/.agentvan/memory`). Agents query and propose records via MCP (`memory_search`, `memory_get`, `memory_propose`, `memory_delete`, `episode_search`, `episode_get`) with an approval queue (or optional direct writes).
 - **[Review with agent](#review-with-agent):** Let Codex or Claude Code work through your memory inbox in batches. Preview the proposed edits or apply eligible decisions automatically, then focus on the questions that need your judgment.
@@ -136,7 +136,7 @@ AgentVan wraps each CLI through an isolated adapter without modifying your perso
 | --- | --- | --- | --- | --- |
 | **Claude Code** (`claude`) | `~/.claude/projects/*/*.jsonl` (`--resume`) | Session-scoped `--plugin-dir` (`~/.agentvan/plugin`) | Yes (Full / Lean / Core / Custom + Inspector + `$` cost) | Yes |
 | **OpenAI Codex** (`codex`) | `$CODEX_HOME/sessions` (`codex resume <uuid>`) | Lifecycle hooks + session-local MCP config override | Context token counts (no load profiles / `$` cost) | Yes |
-| **Google Gemini CLI** (`gemini`) | `~/.gemini/tmp/<hash>/chats/session-*.{json,jsonl}` (`--resume`) | `GEMINI_CLI_SYSTEM_DEFAULTS_PATH` hooks + MCP | Input token counts | Yes |
+| **Google Gemini CLI** (`gemini`) | `~/.gemini/tmp/<hash>/chats/session-*.{json,jsonl}` (`--resume`) | System defaults for hooks + MCP, optional local hooks extension | Input token counts | Yes |
 | **Google Antigravity** (`agy`) | `~/.gemini/antigravity-cli/brain/<id>/.../transcript_full.jsonl` (`--conversation`) | Plugin at `~/.gemini/config/plugins/agentvan` (active only when `AGENTVAN_TERMINAL_ID` is set) | Token usage | Yes |
 
 ### Claude Code
@@ -149,7 +149,15 @@ Install with `npm install -g @openai/codex` and sign in via `codex login`. Choos
 
 ### Google Gemini CLI
 
-Install with `npm install -g @google/gemini-cli` and configure your Gemini API key in **Settings** (or export `GEMINI_API_KEY` / place it in `~/.gemini/.env`, or use Gemini CLI's local Google OAuth login). AgentVan injects a session-scoped `GEMINI_CLI_SYSTEM_DEFAULTS_PATH` so lifecycle hooks and memory MCP work without touching `~/.gemini/settings.json`.
+Install with `npm install -g @google/gemini-cli` and configure your Gemini API key in **Settings** (or export `GEMINI_API_KEY` / place it in `~/.gemini/.env`, or use Gemini CLI's local Google OAuth login). AgentVan sets `GEMINI_CLI_SYSTEM_DEFAULTS_PATH` for panel sessions to provide lifecycle hooks and memory MCP without editing `~/.gemini/settings.json`.
+
+If Gemini reports **Skipping system defaults** because it requires root-owned files, enable live status and mobile Continue with the local hooks extension. Start AgentVan once, review `~/.agentvan/gemini-hooks/hooks/hooks.json`, then run the following command and confirm the link in Gemini.
+
+```sh
+gemini extensions link "${AGENTVAN_HOME:-$HOME/.agentvan}/gemini-hooks"
+```
+
+Open a fresh Gemini tab in AgentVan. The link follows updates to the generated extension. It forwards lifecycle events only in AgentVan terminals and does not configure memory MCP or authentication. To remove the link, run `gemini extensions uninstall agentvan-hooks`.
 
 ### Google Antigravity CLI
 
@@ -315,10 +323,10 @@ Mobile access starts disabled. Use the installed web app on your phone while Age
 
 **Continue a session.** In desktop **Settings → Mobile approvals**, choose **Allow Continue** next to a trusted phone. This is off by default, including for phones paired before the upgrade. Refresh the phone if needed. Use **Disable Continue** to remove this access while keeping approvals.
 
-- In a **Ready** Claude Code or Codex session, review recent messages, then use **Send message** to reply to the agent or give it the next instruction. Enter up to 1,000 characters on one line. AgentVan checks for an empty prompt and verifies the visible text before submitting it. If the CLI is displaying a dialog, a local draft, or an unfamiliar layout, check the desktop. An unconfirmed message can remain as a draft.
+- In a **Ready** Claude Code, Codex, Gemini CLI or Antigravity CLI session, review recent messages, then use **Send message** to reply to the agent or give it the next instruction. Enter up to 1,000 characters on one line. AgentVan checks for an empty prompt and verifies the visible text before submitting it. If the CLI is displaying a dialog, a local draft, or an unfamiliar layout, check the desktop. An unconfirmed message can remain as a draft.
 - For a supported Claude Code `AskUserQuestion` request, tap **Answer** and choose options or write your own response. Submit all answers together. Questions with previews and plan approvals still need desktop review. For ordinary conversational questions, use **Send message** after the agent finishes its turn.
 - In a **Working** session, select **Stop current turn** and confirm. AgentVan sends Escape when the CLI displays its interrupt hint. The tab stays open and any changes already made remain. Some CLIs restore the interrupted prompt as a draft.
-- Messages and interrupts require a live panel session with working lifecycle hooks. They use the current CLI permission mode. A request for a changed session or a closed terminal is rejected. **Pause approvals** routes permission requests and structured questions to the desktop. Message and interrupt access is controlled separately per phone.
+- Messages and interrupts require a live panel session with working lifecycle hooks. If Gemini shows a system defaults warning, see [Gemini CLI setup](#google-gemini-cli). They use the current CLI permission mode. A request for a changed session or a closed terminal is rejected. **Pause approvals** routes permission requests and structured questions to the desktop. Message and interrupt access is controlled separately per phone.
 
 <details>
 <summary>Preview a follow-up and a multiple-choice question</summary>
@@ -332,7 +340,7 @@ Mobile access starts disabled. Use the installed web app on your phone while Age
 
 1. On the phone, tap **+ New task**. If you just changed access, tap **Refresh choices** or reopen the form.
 2. Choose a project and an installed agent, enter a prompt of up to 4,000 characters and tap **Start task**. AgentVan opens a desktop tab and shows the session on the phone when it connects. Check the desktop for sign-in, project trust or hook review if it takes a while.
-3. Codex starts with workspace write and approval on request. It can edit files and run commands inside the sandbox. Claude Code, Gemini CLI and Antigravity start in manual mode. Mobile approvals and Continue support Claude Code and Codex. Other agents may need your attention on desktop.
+3. Codex starts with workspace write and approval on request. It can edit files and run commands inside the sandbox. Claude Code, Gemini CLI and Antigravity start in manual mode. Continue supports all four CLIs. Approve or reject Gemini and Antigravity tool requests on the desktop. Mobile approvals support Claude Code and Codex.
 
 Use **Remove** beside a project to prevent future launches. Existing sessions keep running. The folder sets the starting directory. Agent permissions and CLI configuration determine which files and tools it can use.
 

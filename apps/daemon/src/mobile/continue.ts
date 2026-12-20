@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import type { PhoneSession } from '@agentvan/shared';
 import type { Store } from '../store.ts';
 import type { TerminalManager } from '../terminals.ts';
+import { supportsContinue } from './composer.ts';
 
 type Action = NonNullable<PhoneSession['action']>;
 type Ticket = Action & { terminal: string; updated: string; validUntil: number; busy: boolean };
@@ -38,7 +39,7 @@ export class Continue {
       row.origin === 'panel' &&
       row.hookSeen &&
       row.agentKind === t.agentKind &&
-      ['claude-code', 'codex'].includes(t.agentKind) &&
+      supportsContinue(t.agentKind) &&
       row.lastEventAt === ticket.updated &&
       row.status === (ticket.kind === 'message' ? 'waiting' : 'working')
     );

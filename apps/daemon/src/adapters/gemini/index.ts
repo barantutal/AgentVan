@@ -272,11 +272,12 @@ function resolveProjectCwd(filePath: string, knownProjects?: () => string[]): st
   return null;
 }
 
-function buildSystemDefaults(port: number, withApiKeyAuth: boolean): object {
+function buildSystemDefaults(port: number, withApiKeyAuth: boolean) {
   const hookCommand =
+    `if [ -n "\${AGENTVAN_TERMINAL_ID:-}" ]; then ` +
     `curl -s -o /dev/null -m 2 -X POST -H 'content-type: application/json' ` +
     `-H "X-AgentVan-Terminal: \${AGENTVAN_TERMINAL_ID:-}" --data-binary @- ` +
-    `http://127.0.0.1:${port}/hooks/gemini || true; printf '{}'`;
+    `http://127.0.0.1:${port}/hooks/gemini || true; fi; printf '{}'`;
 
   const entry = (name: string) => [
     {
@@ -412,6 +413,21 @@ export function createGeminiAdapter(opts: GeminiAdapterOptions): AgentAdapter {
       fs.mkdirSync(opts.settingsDir, { recursive: true, mode: 0o700 });
       fs.writeFileSync(defaultSettingsPath, `${JSON.stringify(buildSystemDefaults(ctx.port, false), null, 2)}\n`, { mode: 0o600 });
       fs.writeFileSync(apiKeySettingsPath, `${JSON.stringify(buildSystemDefaults(ctx.port, true), null, 2)}\n`, { mode: 0o600 });
+
+      // Recent Gemini CLIs require root-owned system defaults. Offer the same
+      // lifecycle hooks as a local extension the user can review and link once.
+      const extension = path.join(opts.settingsDir, 'gemini-hooks');
+      fs.mkdirSync(path.join(extension, 'hooks'), { recursive: true, mode: 0o700 });
+      fs.writeFileSync(
+        path.join(extension, 'gemini-extension.json'),
+        JSON.stringify({ name: 'agentvan-hooks', version: '1.0.0' }) + '\n',
+        { mode: 0o600 },
+      );
+      fs.writeFileSync(
+        path.join(extension, 'hooks', 'hooks.json'),
+        JSON.stringify({ hooks: buildSystemDefaults(ctx.port, false).hooks }, null, 2) + '\n',
+        { mode: 0o600 },
+      );
     },
 
     buildLaunch(o): LaunchSpec {

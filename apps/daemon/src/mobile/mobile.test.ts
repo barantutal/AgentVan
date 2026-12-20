@@ -38,7 +38,7 @@ const headers = { host, origin };
 const id = '01812345-9da3-7801-a345-111111112222';
 const terminalId = 't12345678';
 
-function fixture(t: TestContext) {
+function fixture(t: TestContext, agentKind = 'codex') {
   const home = mkdtempSync(join(tmpdir(), 'agentvan-mobile-'));
   const config = loadConfig({ AGENTVAN_HOME: home, AGENTVAN_WEB_DIST: home });
   mkdirSync(join(home, 'phone'));
@@ -57,7 +57,7 @@ function fixture(t: TestContext) {
   const approvals = new Approvals(store, sessions, (request) => pushed.push(request));
   const env: EventEnvelope = {
     terminalId,
-    session: { agentKind: 'codex', agentSessionId: id },
+    session: { agentKind, agentSessionId: id },
     cwd: '/repo',
     event: { kind: 'attention.needed', reason: 'permission', tool: 'Bash' },
     transcriptPath: null,
@@ -67,7 +67,7 @@ function fixture(t: TestContext) {
   store.saveTerminal({
     id: terminalId,
     currentSessionId: id,
-    agentKind: 'codex',
+    agentKind,
     cwd: '/repo',
     load: null,
     createdAt: env.at,
@@ -322,6 +322,42 @@ test('Continue is opt-in per phone and checks the observed turn, action and devi
   devices.setContinue(device.id, false);
   assert.equal((await send(payload)).statusCode, 403);
 });
+
+for (const agent of ['claude-code', 'codex', 'gemini', 'antigravity']) {
+  test(`Continue sends a message and stops the next live ${agent} turn`, async (t) => {
+    const f = fixture(t, agent);
+    const calls: (string | undefined)[] = [];
+    const app = await phoneServer({
+      ...f,
+      terminals: {
+        async phoneInput(terminal, kind, text, current) {
+          assert.equal(terminal, terminalId);
+          assert.equal(kind, agent);
+          assert.ok(current());
+          calls.push(text);
+          return true;
+        },
+      },
+    }, f.devices, f.approvals);
+    t.after(() => app.close());
+    const token = f.devices.pair(f.devices.invite().code, 'Phone')!;
+    const auth = { ...headers, cookie: '__Host-agentvan_phone=' + token };
+    const action = async () => (await app.inject({ url: '/api/state', headers: auth })).json().sessions[0].action;
+    const send = (payload: object) =>
+      app.inject({ method: 'POST', url: '/api/sessions/' + id + '/continue', headers: auth, payload });
+    f.sessions.handleEvent({ ...f.env, event: { kind: 'turn.ended' } });
+    assert.equal(await action(), undefined);
+    f.devices.setContinue(f.devices.identify(token)!.id, true);
+    const ready = await action();
+    assert.equal(ready.kind, 'message');
+    assert.equal((await send({ ...ready, message: 'Continue' })).statusCode, 200);
+    f.sessions.handleEvent({ ...f.env, event: { kind: 'turn.started' } });
+    const stop = await action();
+    assert.equal(stop.kind, 'stop');
+    assert.equal((await send(stop)).statusCode, 200);
+    assert.deepEqual(calls, ['Continue', undefined]);
+  });
+}
 
 test('an interrupt cannot be replayed on another turn or sent to a replaced terminal', async (t) => {
   const f = fixture(t);
