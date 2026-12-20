@@ -490,6 +490,129 @@ test('structured Claude questions use the original input and cannot be answered 
   assert.equal(await pending, undefined);
 });
 
+for (const agent of ['gemini', 'antigravity']) {
+  const call = (tool: string, input: object) => agent === 'gemini'
+    ? { session_id: id, hook_event_name: 'BeforeTool', tool_name: tool, tool_input: input }
+    : { conversationId: id, hookEventName: 'PreToolUse', toolCall: { id: 'call-1', name: tool, args: input } };
+  const command = (text: string) => agent === 'gemini'
+    ? call('run_shell_command', { command: text })
+    : call('run_command', { CommandLine: text });
+  const question = agent === 'gemini'
+    ? call('ask_user', { questions: [
+        { question: 'Which?', type: 'choice', multiSelect: true, options: [{ label: 'A' }, { label: 'B' }] },
+        { question: 'Ready?', type: 'yesno' },
+        { question: 'Why?', type: 'text' },
+      ] })
+    : call('ask_question', { questions: [{ question: 'Which?', is_multi_select: true, options: ['A', 'B'] }] });
+
+  async function setup(t: TestContext) {
+    const f = fixture(t, agent);
+    const { sessions, env, store, devices, pushed } = f;
+    sessions.handleEvent({ ...env, event: { kind: 'turn.started' } });
+    const token = devices.pair(devices.invite().code, 'Phone')!;
+    const auth = { ...headers, cookie: '__Host-agentvan_phone=' + token };
+    const device = devices.identify(token)!.id;
+    const approvals = new Approvals(store, sessions, (key) => pushed.push(key),
+      () => devices.active.some((d) => d.canContinue), () => devices.googleReviews);
+    const app = await phoneServer(f, devices, approvals);
+    t.after(() => {
+      approvals.release();
+      return app.close();
+    });
+    const wait = (body: object, response = new EventEmitter() as ServerResponse) =>
+      approvals.reviewGoogle(agent, terminalId, body, response);
+    const state = async () => (await app.inject({ url: '/api/state', headers: auth })).json<PhoneState>();
+    const post = async (url: string, payload: object) =>
+      (await app.inject({ method: 'POST', url: '/api/' + url, headers: auth, payload })).statusCode;
+    return { ...f, approvals, device, wait, state, post };
+  }
+
+  test(`${agent} reviews are opt-in, bound to each live hook, and preserve CLI policy`, async (t) => {
+    const { wait, store, devices, state, post, pushed, config } = await setup(t);
+    assert.deepEqual(await wait(command('npm test')), {});
+    devices.setGoogleReviews(true);
+    assert.equal(new Devices(config.home).googleReviews, true);
+    for (const invalid of [
+      command(''), command('x'.repeat(32001)), call('read_file', { path: 'test' }),
+      call('exit_plan_mode', { plan: 'plan' }), call('toString', {}),
+      { ...command('test'), session_id: 'other', conversationId: 'other' },
+      { ...command('test'), rootConversationId: 'other', mcp_context: { server: 'test' } },
+      { ...command('test'), hook_event_name: 'Notification', hookEventName: 'PostToolUse' },
+    ]) assert.deepEqual(await wait(invalid), {});
+    assert.equal(store.getSession(id)?.status, 'working');
+    assert.deepEqual(pushed, []);
+    const first = wait(command('npm test'));
+    const second = wait(command('npm run build'));
+    const pending = (await state()).approvals;
+    assert.equal(pending.length, 2);
+    assert.equal(pending[0]?.preTool, true);
+    assert.match(pending[0]!.input, /npm test/);
+    assert.equal(store.getSession(id)?.status, 'needs_permission');
+    const url = 'approvals/' + pending[0]!.id;
+    assert.equal(await post(url, { decision: 'always' }), 400);
+    assert.equal(await post(url, { decision: 'allow' }), 200);
+    assert.deepEqual(await first, { decision: agent === 'gemini' ? 'allow' : 'auto_approve' });
+    assert.equal(await post(url, { decision: 'allow' }), 409);
+    assert.equal(store.getSession(id)?.status, 'needs_permission');
+    assert.equal(await post('approvals/' + pending[1]!.id, { decision: 'deny' }), 200);
+    assert.deepEqual(await second, { decision: 'deny', reason: 'The user rejected this tool call on AgentVan mobile.' });
+    assert.equal(store.getSession(id)?.status, 'working');
+  });
+
+  test(`${agent} answers require Continue, validate choices and return feedback only to the question hook`, async (t) => {
+    const { wait, state, post, devices, store, device, approvals } = await setup(t);
+    assert.deepEqual(await wait(question), {});
+    devices.setContinue(device, true);
+    const pending = wait(question);
+    const request = (await state()).approvals[0]!;
+    assert.equal(request.questions?.[0]?.multiSelect, true);
+    assert.equal(await post('approvals/' + request.id, { decision: 'allow' }), 409);
+    const url = 'questions/' + request.id;
+    assert.equal(await post(url, { answers: [[4]] }), 409);
+    const answers = agent === 'gemini' ? [[0, 1], [1], 'Türkçe'] : [[0, 1]];
+    assert.equal(await post(url, { answers }), 200);
+    const result = await pending;
+    assert.ok('decision' in result && result.decision === 'deny');
+    assert.ok('reason' in result && result.reason?.includes('"Which?":"A, B"'));
+    if (agent === 'gemini') assert.match(result.reason!, /"Ready\?":"No","Why\?":"Türkçe"/);
+    assert.equal(await post(url, { answers }), 409);
+    const revoked = wait(question);
+    const next = approvals.list()[0]!;
+    devices.setContinue(device, false);
+    assert.equal(await post('questions/' + next.id, { answers }), 403);
+    assert.equal((await state()).approvals.length, 0);
+    assert.deepEqual(await revoked, {});
+    assert.equal(store.getSession(id)?.status, 'working');
+  });
+
+  test(`${agent} returns no decision on disconnect, disable, release, expiry or a newer prompt`, async (t) => {
+    const { wait, response, store, devices, approvals, env, sessions } = await setup(t);
+    devices.setGoogleReviews(true);
+    const disconnected = wait(command('test'), response);
+    response.emit('close');
+    assert.deepEqual(await disconnected, {});
+    const released = wait(command('test'));
+    approvals.release();
+    assert.deepEqual(await released, {});
+    const disabled = wait(command('test'));
+    devices.setGoogleReviews(false);
+    assert.deepEqual(approvals.list(), []);
+    assert.deepEqual(await disabled, {});
+    devices.setGoogleReviews(true);
+    const expired = wait(command('test'));
+    const ticket = approvals.list()[0]!;
+    ticket.expires = Date.now() - 1;
+    assert.equal(approvals.decide(ticket.id, 'allow'), false);
+    assert.deepEqual(await expired, {});
+    const stale = wait(command('test'));
+    const old = approvals.list()[0]!;
+    sessions.handleEvent({ ...env, at: new Date(Date.now() + 5000).toISOString() });
+    assert.deepEqual(await stale, {});
+    assert.equal(approvals.decide(old.id, 'allow'), false);
+    assert.equal(store.getSession(id)?.status, 'needs_permission');
+  });
+}
+
 async function taskFixture(t: TestContext) {
   const f = fixture(t);
   const { devices, config, store, sessions } = f;

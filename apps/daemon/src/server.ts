@@ -189,6 +189,10 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
     const headers: Record<string, string | undefined> = {};
     for (const [key, value] of Object.entries(req.headers)) headers[key] = Array.isArray(value) ? value[0] : value;
     try {
+      if (headers['x-agentvan-decision'] === 'google') {
+        const result = await mobile?.()?.reviewGoogle(req.params.agent, headers['x-agentvan-terminal'], req.body, reply.raw);
+        return reply.send(result ?? {});
+      }
       for (const envelope of adapter.parseEvent(req.body, headers)) {
         sessions.handleEvent(envelope);
         if (headers['x-agentvan-decision'] === '1') {

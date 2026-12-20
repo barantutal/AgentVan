@@ -71,7 +71,7 @@ async function request<T>(path: string, init: { method?: string; body?: unknown 
 const reviews = '/api/agentvan-memory/reviews';
 export const api = {
   mobile: () => request<MobileSettings>('/api/mobile'),
-  mobileAction: (action: 'enable' | 'disable' | 'revoke' | 'pause' | 'resume' | 'release' | 'allow-continue' | 'deny-continue' | 'allow-project' | 'remove-project' | 'allow-review' | 'remove-review', options?: { origin?: string; id?: string; project?: string }) =>
+  mobileAction: (action: 'enable' | 'disable' | 'revoke' | 'pause' | 'resume' | 'release' | 'enable-google-reviews' | 'disable-google-reviews' | 'allow-continue' | 'deny-continue' | 'allow-project' | 'remove-project' | 'allow-review' | 'remove-review', options?: { origin?: string; id?: string; project?: string }) =>
     request<MobileSettings>('/api/mobile', { method: 'POST', body: { action, ...options } }),
   mobilePair: () => request<PairingCode>('/api/mobile', { method: 'POST', body: { action: 'pair' } }),
   reviews: () => request<ReviewSummary[]>(reviews),

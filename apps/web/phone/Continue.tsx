@@ -10,7 +10,7 @@ export function AnswerQuestions({
   disabled: boolean;
   send: (answers: (number[] | string)[]) => void;
 }) {
-  const [answers, setAnswers] = useState<(number[] | string)[]>(() => questions.map(() => []));
+  const [answers, setAnswers] = useState<(number[] | string)[]>(() => questions.map((q) => q.options.length ? [] : ''));
   const update = (index: number, value: number[] | string) =>
     setAnswers((old) => old.map((a, i) => (i === index ? value : a)));
   const complete = answers.every((a) => (typeof a === 'string' ? a.trim().length > 0 : a.length > 0));
@@ -26,7 +26,7 @@ export function AnswerQuestions({
         return (
           <fieldset key={i} disabled={disabled} className="question">
             <legend>{q.question}</legend>
-            <small>{q.multiSelect ? 'Select one or more' : 'Choose one'}</small>
+            {q.options.length > 0 && <small>{q.multiSelect ? 'Select one or more' : 'Choose one'}</small>}
             {q.options.map((o, j) => {
               const selected = Array.isArray(answer) && answer.includes(j);
               return (
@@ -55,7 +55,7 @@ export function AnswerQuestions({
             })}
             {typeof answer === 'string' ? (
               <label>
-                Custom answer
+                {q.options.length ? 'Custom answer' : 'Your answer'}
                 <textarea
                   autoFocus
                   rows={2}

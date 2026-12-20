@@ -5,6 +5,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { GEMINI_MODEL_CHOICES, type AgentEvent, type AgentModelChoice, type TranscriptItem } from '@agentvan/shared';
+import { googlePermissionHook } from '../../mobile/approvals.ts';
+import { googleMatcher } from '../../mobile/google.ts';
 import { readNewLines } from '../../tail.ts';
 import { defaultBinDirs, findBin } from '../../util.ts';
 import { emptySummary, type AgentAdapter, type LaunchSpec, type TranscriptSummary } from '../types.ts';
@@ -279,6 +281,7 @@ function buildSystemDefaults(port: number, withApiKeyAuth: boolean) {
     `-H "X-AgentVan-Terminal: \${AGENTVAN_TERMINAL_ID:-}" --data-binary @- ` +
     `http://127.0.0.1:${port}/hooks/gemini || true; fi; printf '{}'`;
 
+  const review = googlePermissionHook(`http://127.0.0.1:${port}/hooks/gemini`);
   const entry = (name: string) => [
     {
       matcher: '*',
@@ -297,6 +300,10 @@ function buildSystemDefaults(port: number, withApiKeyAuth: boolean) {
     hooks: {
       SessionStart: entry('agentvan-session-start'),
       BeforeAgent: entry('agentvan-before-agent'),
+      BeforeTool: [{
+        matcher: googleMatcher('gemini'),
+        hooks: [{ ...review, name: 'agentvan-review', timeout: review.timeout * 1000 }],
+      }],
       AfterTool: entry('agentvan-after-tool'),
       Notification: entry('agentvan-notification'),
       AfterAgent: entry('agentvan-after-agent'),

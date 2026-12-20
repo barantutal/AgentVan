@@ -175,6 +175,20 @@ export function MobilePanel() {
             two minutes for a decision before prompting locally. Allow Continue only on trusted devices. They can send
             instructions to agents, answer supported questions and interrupt active turns.
           </p>
+          <label className="flex items-start gap-2 rounded-lg border border-border p-2">
+            <input
+              type="checkbox"
+              className="mt-0.5"
+              checked={state.googleReviews}
+              onChange={(e) => run(e.target.checked ? 'enable-google-reviews' : 'disable-google-reviews')}
+            />
+            <span>
+              <b className="text-text">Review Gemini and Antigravity tool calls on paired phones</b>
+              <br />
+              Hold supported commands and file edits for up to two minutes before normal CLI checks, even in auto mode.
+              Gemini may still ask on desktop. Questions use Allow Continue separately.
+            </span>
+          </label>
           {state.devices.map((device) => (
             <div key={device.id} className="rounded-lg border border-border p-2">
               <div className="flex items-center justify-between gap-2">
@@ -256,7 +270,7 @@ export function MobilePending() {
           .catch(() => {})
       }
     >
-      Waiting for phone ({count}) · Answer all on desktop
+      Waiting for phone ({count}) · Release all to CLI
     </button>
   );
 }

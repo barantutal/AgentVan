@@ -76,6 +76,12 @@ test('Gemini install writes hooks and MCP memory config in system defaults files
     assert.equal(manifest.name, 'agentvan-hooks');
     assert.deepEqual(hooks, { hooks: neutral.hooks });
     assert.match(hooks.hooks.BeforeAgent[0].hooks[0].command, /^if \[ -n "\$\{AGENTVAN_TERMINAL_ID:-\}"/);
+    const review = hooks.hooks.BeforeTool[0];
+    assert.match('run_shell_command', new RegExp(review.matcher));
+    assert.match('ask_user', new RegExp(review.matcher));
+    assert.doesNotMatch('mcp_server_ask_user', new RegExp(review.matcher));
+    assert.match(review.hooks[0].command, /X-AgentVan-Decision: google/);
+    assert.equal(review.hooks[0].timeout, 130000);
     assert.equal(neutral.selectedAuthType, undefined);
     assert.equal(withKey.selectedAuthType, 'gemini-api-key');
     assert.equal(withKey.security.auth.selectedType, 'gemini-api-key');

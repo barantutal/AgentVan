@@ -75,6 +75,13 @@ test('Antigravity install writes plugin manifest, guarded hooks, and executable 
     assert.ok(sessionStartCmd.includes('AGENTVAN_TERMINAL_ID'));
     assert.ok(sessionStartCmd.includes('/hooks/antigravity'));
     assert.ok(sessionStartCmd.includes("printf '{}'"));
+    const review = hooks.agentvan.PreToolUse[0];
+    assert.match('run_command', new RegExp(review.matcher));
+    assert.match('ask_question', new RegExp(review.matcher));
+    assert.doesNotMatch('read_file', new RegExp(review.matcher));
+    assert.match(review.hooks[0].command, /X-AgentVan-Decision: google/);
+    assert.match(review.hooks[0].command, /AGENTVAN_TERMINAL_ID/);
+    assert.equal(review.hooks[0].timeout, 130);
     assert.equal(hooks.agentvan.PostToolUse[0].matcher, '*');
     assert.equal(hooks.agentvan.PreInvocation.length, 1);
     assert.equal(hooks.agentvan.Stop.length, 1);

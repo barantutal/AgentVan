@@ -225,6 +225,7 @@ export function setupMobile(app: FastifyInstance, deps: Deps) {
     deps.sessions,
     (id, question) => devices.notify(id, question),
     () => devices.active.some((d) => d.canContinue),
+    () => devices.googleReviews,
   );
   const port = deps.config.port + 1;
   let server: FastifyInstance | undefined;
@@ -253,6 +254,7 @@ export function setupMobile(app: FastifyInstance, deps: Deps) {
       port,
       running: !!server,
       routing: devices.routing,
+      googleReviews: devices.googleReviews,
       pending: approvals.list().length,
       devices: devices.active.map(({ id, name, paired, push, canContinue, projects, reviews }) => ({
         id,
@@ -315,6 +317,8 @@ export function setupMobile(app: FastifyInstance, deps: Deps) {
         } else if (server && (action === 'pause' || action === 'resume')) {
           devices.route(action === 'resume');
           if (!devices.routing) approvals.release();
+        } else if (server && (action === 'enable-google-reviews' || action === 'disable-google-reviews')) {
+          devices.setGoogleReviews(action === 'enable-google-reviews');
         } else if (action === 'release') {
           approvals.release();
         } else {
