@@ -187,9 +187,10 @@ When a session ends or stays idle for 15 minutes, AgentVan summarizes its goal, 
 
 1. Open the **Memory** tab in the sidebar (the badge shows pending proposals extracted from session summaries or proposed by agents).
 2. Inspect each proposal's rationale, verified user quote, and source session, then **Approve**, **Edit**, or **Reject** (rejected proposal names are not re-proposed).
-3. Use **New record** to add durable preferences or project rules directly, or toggle approval requirements in **Settings** if you prefer immediate agent writes/archival.
-4. Panel-launched sessions can search and read approved records in their project and global scopes—and propose additions, updates, or archives—via MCP tools. Every change in `~/.agentvan/memory` is recorded as a local Git commit and remains editable in any text editor. Details: [docs/02-memory-format.md](docs/02-memory-format.md), [docs/05-memory-store.md](docs/05-memory-store.md).
-5. **Built-in Claude Code memory** (`~/.claude/projects/*/memory`) is also viewable and searchable read-only alongside its startup index size.
+3. Choose **Review with agent** to review a filtered queue with Codex or Claude Code. Preview decisions or let the agent apply eligible approvals, edits and reversible dismissals. See [review rules, evidence and undo](docs/12-memory-review.md).
+4. Use **New record** to add durable preferences or project rules directly, or toggle approval requirements in **Settings** if you prefer immediate agent writes/archival.
+5. Panel-launched sessions can search and read approved records in their project and global scopes—and propose additions, updates, or archives—via MCP tools. Every change in `~/.agentvan/memory` is recorded as a local Git commit and remains editable in any text editor. Details: [docs/02-memory-format.md](docs/02-memory-format.md), [docs/05-memory-store.md](docs/05-memory-store.md).
+6. **Built-in Claude Code memory** (`~/.claude/projects/*/memory`) is also viewable and searchable read-only alongside its startup index size.
 
 > Note: Automatic session-start digest injection and prompt-time hints are designed ([docs/03-injection.md](docs/03-injection.md)) and planned next; today agents pull memory on demand via MCP tools.
 

@@ -27,6 +27,8 @@ export interface AgentTurn {
   project: string;
   prompt: string;
   privatePrompt?: boolean;
+  /** One-shot memory decisions in an empty directory, without the normal worker tools. */
+  memoryReview?: boolean;
   readOnly: boolean;
   paid: boolean;
   signal: AbortSignal;
@@ -217,6 +219,26 @@ export function parseStreamProgress(kind: string, line: string): TurnProgress | 
 export function turnArgs(t: AgentTurn, models: ReadonlyArray<AgentModelChoice> = []): string[] {
   const model = t.model ? ['--model', t.model] : [];
   const effort = t.effort ? ['--effort', t.effort] : [];
+  if (t.memoryReview) {
+    if (!t.privatePrompt || !t.readOnly) throw new Error('Review requires private input and read-only mode.');
+    if (t.kind === 'codex') {
+      return [
+        'exec', '--json', '--ephemeral', '--skip-git-repo-check', '--ignore-user-config',
+        '--sandbox', 'read-only', '-c', 'model_provider="openai"', '-c', 'web_search="disabled"',
+        '--disable', 'shell_tool', '--disable', 'unified_exec', '--disable', 'hooks',
+        '--disable', 'plugins', '--disable', 'apps', '--disable', 'multi_agent',
+        ...model, ...(t.effort ? ['-c', 'model_reasoning_effort=' + JSON.stringify(t.effort)] : []), '-',
+      ];
+    }
+    if (t.kind === 'claude-code') {
+      return [
+        '-p', '--no-session-persistence', '--setting-sources', '', '--strict-mcp-config',
+        '--disable-slash-commands', '--tools', '', '--output-format', 'json',
+        '--settings', '{"disableAllHooks":true}', ...model, ...effort,
+      ];
+    }
+    throw new Error('Unsupported memory reviewer.');
+  }
   const tools = t.readOnly ? 'Read,Grep,Glob' : 'Read,Grep,Glob,Edit,Write,Bash';
   switch (t.kind) {
     case 'codex':

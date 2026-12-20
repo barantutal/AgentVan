@@ -1,3 +1,5 @@
+import { MemoryReviews } from './memory-review.ts';
+import { readUserTurns } from './review-evidence.ts';
 import { CliProviders } from './orchestration/providers.ts';
 import { Orchestrator } from './orchestration/service.ts';
 import { createAntigravityAdapter } from './adapters/antigravity/index.ts';
@@ -170,7 +172,10 @@ async function main() {
     accounts,
     (summary, run) => store.emit('change', { type: 'orchestration', summary, run }),
   );
+  const reviews = new MemoryReviews(path.join(config.home, 'memory-reviews'), memory,
+    orchestration.providers, readUserTurns(store, adapters, memory), memoryChanged);
   const app = await buildServer({
+    reviews,
     accounts,
     orchestration,
     config,
@@ -261,6 +266,7 @@ async function main() {
     clearInterval(sweepTimer);
     for (const i of indexers) i.stop();
     episodes.stop();
+    await reviews.stop();
     await orchestration.stop();
     memoryWatcher?.close();
     if (memoryTimer) clearTimeout(memoryTimer);
