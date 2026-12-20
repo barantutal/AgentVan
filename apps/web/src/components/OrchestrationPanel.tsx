@@ -17,7 +17,9 @@ import {
 } from '@agentvan/shared';
 import { api } from '../api.ts';
 import { projectLabels } from '../format.ts';
+import { formatCommandArgs } from '../planEditing.ts';
 import { useStore } from '../store.ts';
+import { PlanEditor } from './PlanEditor.tsx';
 
 const field = 'w-full rounded-md border border-border bg-bg px-2.5 py-1.5 text-sm text-text placeholder:text-faint';
 const button = 'rounded-md border border-border bg-panel px-3 py-1.5 text-xs font-medium text-text hover:bg-raised disabled:opacity-50';
@@ -28,6 +30,34 @@ const names: Record<string, string> = {
   gemini: 'Gemini CLI',
   antigravity: 'Antigravity',
 };
+function DiffView({ diff }: { diff: string }) {
+  if (!diff.trim()) {
+    return <p className="mt-2 text-xs text-muted">No file changes.</p>;
+  }
+  const lines = diff.split('\n');
+  return (
+    <pre className="mt-2 max-h-96 overflow-auto rounded-md border border-border bg-bg p-2.5 font-mono text-[11.5px] leading-relaxed">
+      {lines.map((line, idx) => {
+        let cls = 'text-muted';
+        if (line.startsWith('diff --git') || line.startsWith('+++ ') || line.startsWith('--- ')) {
+          cls = 'font-semibold text-text';
+        } else if (line.startsWith('@@')) {
+          cls = 'text-accent';
+        } else if (line.startsWith('+')) {
+          cls = 'bg-done-soft/60 text-done';
+        } else if (line.startsWith('-')) {
+          cls = 'bg-error-soft/60 text-error';
+        }
+        return (
+          <span key={idx} className={`block px-1 ${cls}`}>
+            {line || ' '}
+          </span>
+        );
+      })}
+    </pre>
+  );
+}
+
 const activePhase = (phase: OrchestrationRun['phase']) =>
   ['planning', 'running', 'verifying', 'triaging', 'applying'].includes(phase);
 
@@ -207,8 +237,13 @@ function AgentCard({
 
       {owns && (
         <p className="text-muted">
-          <span className="font-medium text-text">Owns:</span> {owns.join(', ') || 'read-only'} ·{' '}
-          <span className="font-medium text-text">Depends on:</span> {dependsOn?.join(', ') || 'start'}
+          <span className="font-medium text-text">Owns:</span> {owns.join(', ') || 'read-only'}
+          {dependsOn && dependsOn.length > 0 && (
+            <>
+              {' · '}
+              <span className="font-medium text-text">Depends on:</span> {dependsOn.join(', ')}
+            </>
+          )}
         </p>
       )}
       {acceptance && (
@@ -309,7 +344,6 @@ export function OrchestrationPanel(props: {
   const [model, setModel] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
-  const [draft, setDraft] = useState('');
   const [note, setNote] = useState<string | null>(null);
   const [changeResources, setChangeResources] = useState(false);
   const [changeLimits, setChangeLimits] = useState(false);
@@ -320,7 +354,14 @@ export function OrchestrationPanel(props: {
   const [newAssignments, setNewAssignments] = useState<AccountAssignment[]>([]);
   const [assignmentDraft, setAssignmentDraft] = useState<AccountAssignment[] | null>(null);
   const [repairSelection, setRepairSelection] = useState<Record<string, string>>({});
+  const [confirmCancel, setConfirmCancel] = useState(false);
   const [now, setNow] = useState(() => Date.now());
+
+  useEffect(() => {
+    if (!confirmCancel) return;
+    const timer = setTimeout(() => setConfirmCancel(false), 4000);
+    return () => clearTimeout(timer);
+  }, [confirmCancel]);
 
   const run = useMemo(() => {
     if (!props.runId) return null;
@@ -492,12 +533,19 @@ export function OrchestrationPanel(props: {
     }
   };
 
-  const act = (action: string) => {
+  const act = (action: string, editedPlan?: WorkPlan) => {
     if (!run) return;
-    void perform(() =>
-      api.runAction(run, action, edit && action === 'approve' ? (JSON.parse(draft) as WorkPlan) : undefined, note ?? run.note),
-    );
+    void perform(() => api.runAction(run, action, editedPlan, note ?? run.note));
   };
+
+  const lockedTaskIds = useMemo(() => {
+    const ids = new Set<string>();
+    if (!run) return ids;
+    for (const [taskId, work] of Object.entries(run.work)) {
+      if (work?.status === 'done') ids.add(taskId);
+    }
+    return ids;
+  }, [run]);
 
   const labels = useMemo(() => projectLabels(projects.map((p) => p.path)), [projects]);
   const previousRuns = useMemo(
@@ -644,7 +692,7 @@ export function OrchestrationPanel(props: {
           onChange={(e) => setParallel(Number(e.target.value))}
         />
         <span className="block text-[11px] text-faint">
-          Default 2 (measured: planner uses 1 agent for small/coupled edits, 2 in parallel for disjoint modules).
+          Max workers running in parallel (default {DEFAULT_ORCHESTRATION_PARALLEL}).
         </span>
       </label>
       <label className="space-y-1">
@@ -725,7 +773,7 @@ export function OrchestrationPanel(props: {
             className={button}
             onClick={() => (props.back ? props.back() : openLauncher({ cwd: targetCwd || undefined }))}
           >
-            Single CLI launcher
+            New single session
           </button>
           {props.close && (
             <button type="button" className={button} onClick={props.close}>
@@ -819,25 +867,45 @@ export function OrchestrationPanel(props: {
             />
           </label>
 
-          <label className="flex items-center gap-2 text-xs text-text">
-            <input type="checkbox" checked={local} onChange={(e) => setLocal(e.target.checked)} /> Include uncommitted changes and non-ignored untracked files
-          </label>
+          <details className="rounded-xl border border-border bg-panel p-3.5 text-xs">
+            <summary className="flex cursor-pointer flex-wrap items-center justify-between gap-2 font-medium text-text">
+              <span>Execution options &amp; limits</span>
+              <span className="font-normal text-muted">
+                {loading
+                  ? 'Checking CLIs…'
+                  : leader
+                    ? `Leader: ${names[leader.kind] ?? leader.kind}${selectedModel ? ` (${selectedModel})` : ''} · ${parallel} parallel · ${taskTimeoutMin}m/task · ${paid ? 'Paid allowed' : 'Subscription only'}`
+                    : 'No ready CLI detected'}
+              </span>
+            </summary>
+            <div className="mt-3 space-y-3">
+              <label className="flex items-center gap-2 text-xs text-text">
+                <input type="checkbox" checked={local} onChange={(e) => setLocal(e.target.checked)} /> Include uncommitted changes and non-ignored untracked files
+              </label>
 
-          {resourceControls}
-          {limitInputs}
+              {resourceControls}
+              {limitInputs}
 
-          {paid && eligible.some((r) => !r.costReported && r.billing !== 'subscription') && (
-            <p className="rounded-lg border border-attention/30 bg-attention-soft px-3 py-2 text-xs text-attention">
-              Note: Selected non-subscription CLI(s) ({eligible.filter((r) => !r.costReported && r.billing !== 'subscription').map((r) => names[r.kind] ?? r.kind).join(', ')}) do not report per-turn dollar spend. Use an optional token ceiling above if you want an automatic cap on unreported-cost turns.
+              {paid && eligible.some((r) => !r.costReported && r.billing !== 'subscription') && (
+                <p className="rounded-lg border border-attention/30 bg-attention-soft px-3 py-2 text-xs text-attention">
+                  Note: Selected non-subscription CLI(s) ({eligible.filter((r) => !r.costReported && r.billing !== 'subscription').map((r) => names[r.kind] ?? r.kind).join(', ')}) do not report per-turn dollar spend. Use an optional token ceiling above if you want an automatic cap on unreported-cost turns.
+                </p>
+              )}
+
+              <AccountPicker
+                accounts={accounts}
+                agents={eligibleAgents}
+                assignments={connected(newAssignments, eligibleAgents)}
+                onChange={setNewAssignments}
+              />
+            </div>
+          </details>
+
+          {!loading && !leader && (
+            <p role="alert" className="rounded-lg border border-attention/40 bg-attention-soft px-3 py-2 text-xs text-attention">
+              No ready subscription CLI was detected. Expand <strong>Execution options &amp; limits</strong> above to enable paid API CLIs or inspect CLI status.
             </p>
           )}
-
-          <AccountPicker
-            accounts={accounts}
-            agents={eligibleAgents}
-            assignments={connected(newAssignments, eligibleAgents)}
-            onChange={setNewAssignments}
-          />
 
           <div className="flex justify-end">
             <button
@@ -934,19 +1002,28 @@ export function OrchestrationPanel(props: {
                       <button
                         type="button"
                         className={button}
-                        onClick={() => {
-                          setDraft(JSON.stringify(run.plan, null, 2));
-                          setEdit((v) => !v);
-                        }}
+                        onClick={() => setEdit((v) => !v)}
                       >
-                        {edit ? 'Discard plan edits' : 'Edit plan JSON'}
+                        {edit ? 'Close plan editor' : 'Edit plan'}
                       </button>
                     )}
                     <button type="button" className={button} disabled={busy || !!assignmentDraft} onClick={() => act('plan')}>
                       {Object.keys(run.work).length ? 'Replan remaining work' : 'Regenerate plan'}
                     </button>
-                    <button type="button" className={button} disabled={busy} onClick={() => act('cancel')}>
-                      Cancel run
+                    <button
+                      type="button"
+                      className={confirmCancel ? 'rounded-md border border-error/40 bg-error-soft px-3 py-1.5 text-xs font-semibold text-error' : button}
+                      disabled={busy}
+                      onClick={() => {
+                        if (!confirmCancel) {
+                          setConfirmCancel(true);
+                          return;
+                        }
+                        setConfirmCancel(false);
+                        act('cancel');
+                      }}
+                    >
+                      {confirmCancel ? 'Confirm cancel?' : 'Cancel run'}
                     </button>
                   </>
                 )}
@@ -961,9 +1038,9 @@ export function OrchestrationPanel(props: {
                   <p className="mt-0.5 text-text">{run.pendingDecision.detail}</p>
                 </div>
                 <div className="flex flex-wrap gap-2">
-                  {run.phase === 'plan' && run.plan && (
+                  {run.phase === 'plan' && run.plan && !edit && (
                     <button type="button" className={primary} disabled={busy || !!assignmentDraft} onClick={() => act('approve')}>
-                      Approve plan & start
+                      Approve plan &amp; start
                     </button>
                   )}
                   {run.phase === 'review' && !edit && (
@@ -971,9 +1048,9 @@ export function OrchestrationPanel(props: {
                       Approve local delivery
                     </button>
                   )}
-                  {(run.phase === 'paused' || edit) && run.plan && (
+                  {run.phase === 'paused' && run.plan && !edit && (
                     <button type="button" className={primary} disabled={busy || !!assignmentDraft} onClick={() => act('approve')}>
-                      {edit ? 'Save plan & run' : 'Resume / retry run'}
+                      Resume / retry run
                     </button>
                   )}
                 </div>
@@ -1013,11 +1090,11 @@ export function OrchestrationPanel(props: {
                     : telemetry.paidUsd > 0
                       ? `$${telemetry.paidUsd.toFixed(4)} paid reported`
                       : telemetry.subEquivUsd > 0
-                        ? `$${telemetry.subEquivUsd.toFixed(4)} sub API-eq`
+                        ? `$${telemetry.subEquivUsd.toFixed(4)} est. API equiv.`
                         : 'Cost unreported'}
                 </p>
                 <p className="mt-0.5 text-muted">
-                  {telemetry.subEquivUsd > 0 && telemetry.paidUsd > 0 && `+$${telemetry.subEquivUsd.toFixed(4)} subscription API-eq · `}
+                  {telemetry.subEquivUsd > 0 && telemetry.paidUsd > 0 && `+$${telemetry.subEquivUsd.toFixed(4)} est. API equiv. · `}
                   {telemetry.unreportedCostTurns > 0
                     ? `${telemetry.unreportedCostTurns} turn(s) cost unreported`
                     : telemetry.knownCostTurns > 0
@@ -1027,9 +1104,9 @@ export function OrchestrationPanel(props: {
               </div>
 
               <div className="rounded-xl border border-border bg-panel p-3.5 text-xs">
-                <span className="text-[11px] font-semibold uppercase tracking-wider text-faint">Quota & Run Metrics</span>
+                <span className="text-[11px] font-semibold uppercase tracking-wider text-faint">Quota &amp; Run Metrics</span>
                 <p className="mt-1 text-base font-semibold text-text">
-                  {run.exhausted.length > 0 ? `Exhausted: ${run.exhausted.join(', ')}` : 'Quota: Unknown'}
+                  {run.exhausted.length > 0 ? `Limit hit: ${run.exhausted.join(', ')}` : 'Quota: OK'}
                 </p>
                 <p className="mt-0.5 tabular-nums text-muted">
                   Elapsed {formatDuration(telemetry.totalElapsedMs)} (active {formatDuration(telemetry.activeExecMs)} · wait{' '}
@@ -1180,21 +1257,17 @@ export function OrchestrationPanel(props: {
             </div>
           )}
 
-          {edit && (
-            <div className="space-y-2 rounded-xl border border-border bg-panel p-3.5 text-xs">
-              <label className="block font-medium text-text">
-                Edit tasks and acceptance commands (JSON)
-                <textarea
-                  className={field + ' mt-1.5 font-mono text-xs'}
-                  rows={12}
-                  value={draft}
-                  onChange={(e) => setDraft(e.target.value)}
-                />
-              </label>
-              <button type="button" className={primary} disabled={busy} onClick={() => act('approve')}>
-                Validate & run edited plan
-              </button>
-            </div>
+          {edit && run.plan && (
+            <PlanEditor
+              key={`${run.id}:${run.revision}`}
+              initialPlan={run.plan}
+              allowedAgents={run.allowed}
+              resources={resources}
+              lockedTaskIds={lockedTaskIds}
+              busy={busy}
+              onApply={(editedPlan) => act('approve', editedPlan)}
+              onCancel={() => setEdit(false)}
+            />
           )}
 
           <AccountPicker
@@ -1273,7 +1346,7 @@ export function OrchestrationPanel(props: {
               <div className="mt-1.5 space-y-1">
                 {run.plan.checks.map((cmd, i) => (
                   <pre key={i} className="overflow-x-auto rounded bg-bg px-2.5 py-1.5 font-mono text-[11px] text-muted">
-                    {JSON.stringify(cmd)}
+                    $ {formatCommandArgs(cmd)}
                   </pre>
                 ))}
               </div>
@@ -1292,9 +1365,7 @@ export function OrchestrationPanel(props: {
           {(run.phase === 'review' || run.phase === 'done' || !!run.diff) && (
             <details open className="rounded-xl border border-border bg-panel p-3.5">
               <summary className="cursor-pointer text-sm font-semibold text-text">Local diff</summary>
-              <pre className="mt-2 max-h-80 overflow-auto rounded bg-bg p-2.5 font-mono text-xs text-muted">
-                {run.diff || 'No file changes.'}
-              </pre>
+              <DiffView diff={run.diff} />
             </details>
           )}
 
@@ -1322,7 +1393,7 @@ export function OrchestrationPanel(props: {
                     {u.tokens === null ? 'tokens unknown' : `${u.tokens.toLocaleString()} tokens`} ·{' '}
                     {u.reportedUsd === null
                       ? 'cost unreported'
-                      : `$${u.reportedUsd.toFixed(4)} ${u.billing === 'subscription' ? '(sub API-eq)' : 'reported'}`}
+                      : `$${u.reportedUsd.toFixed(4)} ${u.billing === 'subscription' ? '(est. API equiv.)' : 'reported'}`}
                   </p>
                 ))}
               </div>
