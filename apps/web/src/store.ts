@@ -35,7 +35,7 @@ export type Pane =
   | { kind: 'session'; id: string; find?: Find; view?: 'context' }
   /** Project settings; the id is the project directory */
   | { kind: 'config'; id: string }
-  | { kind: 'memory'; id: string }
+  | { kind: 'memory'; id: string; reviewIds?: string[] }
   /** Multi-CLI orchestration board; empty id opens the new-run setup */
   | { kind: 'orchestration'; id: string; cwd?: string; goal?: string };
 

@@ -1,3 +1,4 @@
+import type { ReviewAction, MemoryReview, ReviewSummary, ReviewRequest } from '@agentvan/shared';
 import type {
   DirectiveMode,
   OrchestrationResource,
@@ -64,7 +65,12 @@ async function request<T>(path: string, init: { method?: string; body?: unknown 
   return (await response.json()) as T;
 }
 
+const reviews = '/api/agentvan-memory/reviews';
 export const api = {
+  reviews: () => request<ReviewSummary[]>(reviews),
+  review: (id: string) => request<MemoryReview>(reviews + '/' + id),
+  startReview: (body: ReviewRequest) => request<MemoryReview>(reviews, { method: 'POST', body }),
+  reviewAction: (id: string, body: ReviewAction) => request<MemoryReview>(reviews + '/' + id, { method: 'POST', body }),
   runProject: (cwd: string) => request<{ changes: string }>('/api/orchestration/project?cwd=' + encodeURIComponent(cwd)),
   resources: (cwd: string) => request<OrchestrationResource[]>('/api/orchestration/resources?cwd=' + encodeURIComponent(cwd)),
   runList: () => request<OrchestrationRunSummary[]>('/api/orchestration/runs'),

@@ -9,6 +9,7 @@ import {
   MEMORY_TYPES,
   type MemoryBulkResult,
   type MemoryFields,
+  type ReviewResult,
   type MemoryProposal,
   type MemoryStatus,
   type MemoryType,
@@ -383,6 +384,14 @@ export function searchMemories(
     .sort((a, b) => b.matched - a.matched || b.score - a.score || (b.record.modifiedAt ?? '').localeCompare(a.record.modifiedAt ?? ''))
     .slice(0, opts.limit ?? 5)
     .map((s) => s.record);
+}
+
+export interface ReviewChange {
+  item: ReviewResult;
+  before: string;
+  active: string | null;
+  after: string | null;
+  pending?: 'apply' | 'undo';
 }
 
 export class MemoryStore {
@@ -891,4 +900,114 @@ export class MemoryStore {
       return this.read(record.scope, status, record.name) as AgentVanMemoryDTO;
     });
   }
+
+  /** Only canonical store IDs are accepted, including when recovering a journal. */
+  reviewSource(id: string): string | null {
+    const key = this.parseId(id);
+    if (!key || (key.status !== 'inbox' && key.status !== 'active')) throw new MemoryError('Invalid review ID.');
+    const file = this.file(key.scope, key.status, key.name);
+    // Also check ancestors of absent targets before an approval creates a file there.
+    for (let dir = path.dirname(file); path.resolve(dir) !== path.resolve(this.root); dir = path.dirname(dir)) {
+      if (dir === path.dirname(dir)) throw new MemoryError('Invalid memory root.');
+      if (fs.existsSync(dir) && fs.lstatSync(dir).isSymbolicLink()) throw new MemoryError('Linked review directory.');
+    }
+    try {
+      if (fs.realpathSync(file) !== path.join(fs.realpathSync(this.root), id + '.md')) {
+        throw new MemoryError('Review cannot follow a linked record.');
+      }
+      return fs.readFileSync(file, 'utf8');
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
+      throw error;
+    }
+  }
+
+  /** Prepare the exact bytes before writing, so even interrupted batches can be recovered. */
+  private reviewTarget(item: ReviewResult): string {
+    const proposal = this.require(item.id, ['inbox']);
+    if (proposal.scope === 'global' || proposal.proposal?.action === 'archive') throw new MemoryError('Manual review required.');
+    const previous = this.read(proposal.scope, 'active', proposal.name);
+    const fields = { name: proposal.name, type: proposal.type as MemoryType,
+      description: item.edits?.description ?? proposal.description, body: item.edits?.body ?? proposal.body };
+    validateFields(fields, true);
+    if (proposal.proposal?.action === 'update' ? !previous || previous.type !== fields.type || previous.body !== fields.body : previous) {
+      throw new MemoryError('Manual review required.');
+    }
+    return renderMemory(fields.name, fields.description, {
+      ...metaOf(proposal), created: previous?.createdAt ?? proposal.createdAt, modified: new Date().toISOString(),
+      reviewAfter: fields.type === 'project' ? addDays(REVIEW_DAYS) : null, proposal: null,
+    }, fields.body);
+  }
+
+  reviewBatch(
+    entries: ReviewChange[], undo: boolean, persist: () => void, valid: (id: string) => boolean,
+  ): Promise<boolean> {
+    return this.serial(async () => {
+      await this.ensureRepo();
+      const changed: string[] = [];
+      if (entries.some(e => e.pending)) throw new MemoryError('Interrupted review. Restart the daemon before retrying.');
+      for (const entry of entries) {
+        const { item, before, active } = entry;
+        if (item.state !== (undo ? 'applied' : 'ready')) continue;
+        const key = this.parseId(item.id);
+        if (!key || key.status !== 'inbox' || key.scope === 'global') throw new MemoryError('Invalid review target.');
+        const target = item.id.replace('/inbox/', '/active/');
+        if (this.reviewSource(item.id) !== (undo ? null : before) ||
+            this.reviewSource(target) !== (undo ? entry.after : active)) {
+          if (!undo) item.state = 'stale';
+          item.note = undo ? 'Undo skipped. A record changed or is still referenced.' : 'Changed since review. Review again.';
+          continue;
+        }
+        if (!undo) {
+          const proposal = this.require(item.id, ['inbox']);
+          if (proposal.proposal?.action === 'archive' || !item.decision || item.decision === 'ask') {
+            throw new MemoryError('Manual review required.');
+          }
+          entry.after = item.decision === 'dismiss' ? active : this.reviewTarget(item);
+        }
+        entry.pending = undo ? 'undo' : 'apply';
+      }
+      // Journal the entire plan once, even for large queues. Recovery compares both files per item.
+      persist();
+      for (const entry of entries) {
+        if (!entry.pending) continue;
+        const { item, before, active } = entry;
+        const key = this.parseId(item.id)!;
+        const target = item.id.replace('/inbox/', '/active/');
+        if (!valid(item.id) || this.reviewSource(item.id) !== (undo ? null : before) ||
+            this.reviewSource(target) !== (undo ? entry.after : active)) {
+          if (!undo) item.state = 'stale';
+          item.note = undo ? 'Undo skipped. A record changed or is still referenced.' : 'Changed since review. Review again.';
+          delete entry.pending;
+          continue;
+        }
+        const inboxFile = this.file(key.scope, 'inbox', key.name);
+        const activeFile = this.file(key.scope, 'active', key.name);
+        const next = undo ? active : entry.after;
+        // Restore the original first on undo. An interrupted operation always leaves a copy.
+        if (undo) writeAtomic(inboxFile, before);
+        if (item.decision !== 'dismiss') {
+          if (next === null) fs.unlinkSync(activeFile);
+          else writeAtomic(activeFile, next);
+          changed.push(target + '.md');
+        }
+        if (!undo) fs.unlinkSync(inboxFile);
+        changed.push(item.id + '.md');
+        item.state = undo ? 'undone' : 'applied';
+        delete item.note;
+        delete entry.pending;
+      }
+      persist();
+      if (!changed.length) return true;
+      if (!this.git) return false;
+      try {
+        await this.exec(['add', '--', ...changed]);
+        await this.exec(['commit', '--quiet', '-m', undo ? 'undo memory review' : 'apply memory review', '--only', '--', ...changed]);
+        return true;
+      } catch {
+        return false;
+      }
+    });
+  }
+
 }

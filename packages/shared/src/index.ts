@@ -1108,3 +1108,41 @@ export interface OrchestrationRun extends RunOptions {
   note: string;
   error: string;
 }
+
+// --- Agent-assisted inbox review ---
+export const REVIEW_AGENTS = { codex: 'OpenAI · Codex', 'claude-code': 'Anthropic · Claude Code' } as const;
+export interface ReviewRequest {
+  ids: string[];
+  kind: keyof typeof REVIEW_AGENTS;
+  model: string;
+  effort: string;
+  paid: boolean;
+  mode: 'preview' | 'apply';
+  roots: Record<string, string>;
+}
+
+export interface ReviewResult {
+  id: string;
+  description: string;
+  body: string;
+  state: 'waiting' | 'ready' | 'applied' | 'undone' | 'failed' | 'stale' | 'manual';
+  decision?: 'approve' | 'edit' | 'dismiss' | 'ask';
+  edits?: Pick<MemoryFields, 'description' | 'body'>;
+  reason?: string;
+  evidence?: string[];
+  note?: string;
+}
+
+export interface MemoryReview {
+  id: string;
+  started: string;
+  options: Omit<ReviewRequest, 'ids'>;
+  status: 'running' | 'stopped' | 'completed' | 'failed';
+  items: ReviewResult[];
+  error?: string;
+  warning?: string;
+  tokens: number | null;
+  cost: number | null;
+}
+export type ReviewAction = { action: 'stop' } | { action: 'apply' | 'undo'; ids: string[] };
+export type ReviewSummary = Pick<MemoryReview, 'id' | 'started' | 'status'>;

@@ -1,3 +1,4 @@
+import { REVIEW, ReviewButton, ReviewPanel } from './MemoryReview.tsx';
 import {
   type AgentVanMemoryDTO,
   fold,
@@ -172,6 +173,7 @@ export function AgentVanMemorySections({ terms }: { terms: string[] }) {
           New record
         </button>
       </div>
+      <div className="px-1 pb-2"><ReviewButton records={groups.inbox} /></div>
       {groups.inbox.length === 0 && (
         <p className="px-3 py-1 text-xs text-muted">
           {terms.length ? 'No matching proposals.' : 'No pending proposals. Proposals come from session summaries and agents.'}
@@ -707,6 +709,7 @@ export function AgentVanOverview() {
             </button>
           )}
         </dd>
+        <dt /><dd><ReviewButton records={pending} /></dd>
         {pending.length > 1 && (
           <>
             <dt />
@@ -730,6 +733,7 @@ export function AgentVanOverview() {
 /** An AgentVan record or the new-record form in the main area. `id` is the panel ID, prefix included. */
 export function AgentVanMemoryView({ id }: { id: string }) {
   const agentvan = useStore((s) => s.agentvan);
+  if (id === REVIEW && agentvan) return <ReviewPanel />;
   if (id === NEW_MEMORY) return <NewMemory />;
   if (!agentvan) return <div className="flex flex-1 items-center justify-center text-sm text-muted">Reading memory…</div>;
 

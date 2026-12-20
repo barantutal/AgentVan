@@ -1,3 +1,5 @@
+import type { MemoryReviews } from './memory-review.ts';
+import type { ReviewRequest, ReviewAction } from '@agentvan/shared';
 import { git as orchestrationGit } from './orchestration/workspace.ts';
 import type { Orchestrator } from './orchestration/service.ts';
 import type { IntegrationConnectRequest } from '@agentvan/shared';
@@ -60,6 +62,7 @@ const TERMINAL_ID = /^t[0-9a-f]{8}$/;
 export interface ServerDeps {
   accounts: IntegrationAccounts;
   orchestration: Orchestrator;
+  reviews: MemoryReviews;
   config: Config;
   store: Store;
   sessions: SessionService;
@@ -510,6 +513,17 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
       return memory.bulk(action, ids.map(String));
     }),
   );
+
+  const reviews = '/api/agentvan-memory/reviews';
+  app.get(reviews, async () => deps.reviews.list());
+  app.get(reviews + '/:id', async (req: FastifyRequest<{ Params: { id: string } }>, reply) => {
+    try { return deps.reviews.get(req.params.id); }
+    catch { return reply.code(404).send({ error: 'Review unavailable.' }); }
+  });
+  app.post(reviews, async (req: FastifyRequest<{ Body: ReviewRequest }>, reply) =>
+    guarded(reply, async () => deps.reviews.start(req.body)));
+  app.post(reviews + '/:id', async (req: FastifyRequest<{ Params: { id: string }; Body: ReviewAction }>, reply) =>
+    guarded(reply, () => deps.reviews.action(req.params.id, req.body)));
 
   // --- session summary ---
 
