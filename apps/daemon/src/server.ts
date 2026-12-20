@@ -1,3 +1,4 @@
+import { setupMobile } from './mobile/server.ts';
 import type { MemoryReviews } from './memory-review.ts';
 import type { ReviewRequest, ReviewAction } from '@agentvan/shared';
 import { git as orchestrationGit } from './orchestration/workspace.ts';
@@ -176,6 +177,8 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
     return reply.send('Account connected. Return to AgentVan to assign it to an agent.');
   });
 
+  const mobile = config.home ? setupMobile(app, deps) : undefined;
+
   // --- hook intake ---
 
   app.post('/hooks/:agent', async (req: FastifyRequest<{ Params: { agent: string } }>, reply) => {
@@ -184,7 +187,13 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
     const headers: Record<string, string | undefined> = {};
     for (const [key, value] of Object.entries(req.headers)) headers[key] = Array.isArray(value) ? value[0] : value;
     try {
-      for (const envelope of adapter.parseEvent(req.body, headers)) sessions.handleEvent(envelope);
+      for (const envelope of adapter.parseEvent(req.body, headers)) {
+        sessions.handleEvent(envelope);
+        if (headers['x-agentvan-decision'] === '1') {
+          const behavior = await mobile?.()?.wait(envelope, req.body, reply.raw);
+          if (behavior) return reply.send({ hookSpecificOutput: { hookEventName: 'PermissionRequest', decision: { behavior } } });
+        }
+      }
     } catch (err) {
       // The hook response must never stall or break the agent.
       console.error('[hooks] failed to handle event:', err);

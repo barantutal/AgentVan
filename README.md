@@ -16,6 +16,7 @@ Run every coding agent session from a single browser tab or standalone Electron 
 
 - **Unified Agent Terminal Panel:** Launch and manage interactive CLI sessions (or plain shells) in tabs, pinned split view, or grid view. Terminals run inside an isolated `tmux` server (`tmux -L agentvan`) and survive closing the browser, desktop window, or daemon.
 - **Live Status & Attention Routing:** Hook-driven state tracking (`working`, `waiting`, `needs permission`, `error`) gathers sessions waiting on your input at the top of the sidebar, updates unread badges, and delivers clickable desktop notifications.
+- **[Mobile approvals](#mobile-approvals):** Pair a phone over Tailscale to receive Web Push alerts, review recent messages and approve or reject individual Claude Code and Codex permission requests.
 - **Cross-Agent History & Full-Text Search:** Indexes transcripts and session summaries across all four supported CLIs into SQLite FTS5. Jump directly to any prompt, reply, or tool call—with diacritic and Turkish suffix folding (`"test"` matches `"testlerde"`, `"sinir"` matches `"sınır"`). Resume past sessions in one click.
 - **Git-Backed Memory Store & MCP Server:** Rolling session summaries and extracted memory proposals (with verified user quotes) live as Markdown files in a local Git repository (`~/.agentvan/memory`). Agents query and propose records via MCP (`memory_search`, `memory_get`, `memory_propose`, `memory_delete`, `episode_search`, `episode_get`) with an approval queue (or optional direct writes).
 - **[Review with agent](#review-with-agent):** Let Codex or Claude Code work through your memory inbox in batches. Preview the proposed edits or apply eligible decisions automatically, then focus on the questions that need your judgment.
@@ -269,6 +270,28 @@ Daemon (Node 22 + Fastify, bound to 127.0.0.1 only)
 
 ---
 
+## Mobile approvals
+
+Mobile access starts disabled. Use the installed web app on your phone while AgentVan runs on an awake computer. Both devices need access to the same private Tailscale network. The desktop terminal stays local.
+
+1. In **Settings → Mobile approvals**, copy the command for your computer. Check that the HTTPS port is free with `tailscale serve status`. With the default AgentVan port, run `tailscale serve --bg --https=8443 http://127.0.0.1:4778`. Use [Tailscale Serve](https://tailscale.com/docs/features/tailscale-serve) with HTTPS, never Funnel. Restrict access to your devices in Tailscale.
+2. Paste the resulting private URL (such as `https://mac.example.ts.net:8443`) into Settings, click **Enable**, then **Pair phone**. Keep the QR and code private. Each code expires after five minutes or five failed attempts.
+3. Scan the QR. On iPhone, use Safari → Share → Add to Home Screen, open the installed app and enter the code shown on the computer. On Android, open the link in Chrome and optionally install it. Tap **Pair this device**, **Enable notifications**, then **Send test notification**. Notifications are optional. Browser push services deliver a generic alert with an opaque request ID.
+4. Launch or resume a fresh Claude Code or Codex tab in AgentVan so the CLI loads the new permission hook. Keep the CLI's usual hook trust and approval checks enabled. Review the tool, directory and full input on the phone before tapping **Approve once** or **Reject**.
+
+<details>
+<summary>Preview a phone approval</summary>
+
+<img src="docs/assets/mobile-approval.png" width="320" alt="AgentVan phone view showing a Codex request to run npm test, with Reject and Approve once buttons">
+
+</details>
+
+**While you're away.** The phone lists open agent tabs and shows up to six recent indexed messages per session (up to 4,000 characters each). Only supported permission hooks can be answered. Questions, plan reviews, missing inputs and previews over 32,000 characters stay on the computer. A mobile response goes to the matching live hook. Other CLI policies may still block the action.
+
+**Back at your desk.** Use **Answer all on desktop** to release pending hooks immediately, or **Pause approvals** to keep future prompts local. With a paired device and routing enabled, the CLI can wait up to two minutes even if the phone is offline. Timeouts return control to the CLI with no decision. A phone never gets direct terminal input or permission to change settings.
+
+**Disconnect.** Revoke a phone in Settings or choose **Disable & revoke all**. Tailscale Serve is configured independently. Remove the forwarding rule you created with `tailscale serve --https=8443 off` (adjust the HTTPS port if needed) before reusing the local port.
+
 ## Security
 
 Exposing a web terminal over a network is equivalent to remote code execution. AgentVan enforces strict local-only defaults:
@@ -278,7 +301,7 @@ Exposing a web terminal over a network is equivalent to remote code execution. A
 - Validates the `Origin` header on HTTP and WebSocket routes to prevent cross-site requests and WebSocket hijacking.
 - Requires an `HttpOnly` cookie carrying the random local secret from `~/.agentvan/token` (`0600`).
 
-To reach your panel from another personal device, **do not expose port 4777**—use a private overlay network such as Tailscale. To report a security issue privately, see [SECURITY.md](SECURITY.md).
+For phone access use the [separate mobile listener](#mobile-approvals). Keep port 4777 private. To report a security issue privately, see [SECURITY.md](SECURITY.md).
 
 ---
 

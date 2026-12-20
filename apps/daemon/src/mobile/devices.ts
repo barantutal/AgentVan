@@ -1,0 +1,173 @@
+import { createHash, randomBytes, randomInt, randomUUID } from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import { generateVAPIDKeys, sendNotification, type PushSubscription } from 'web-push';
+import type { PairingCode } from '@agentvan/shared';
+import { WAIT_SECONDS } from './approvals.ts';
+
+export const LIFETIME = 90 * 86400;
+type Device = { id: string; name: string; paired: number; hash: string; push?: PushSubscription };
+type Settings = {
+  origin: string;
+  routing: boolean;
+  keys: ReturnType<typeof generateVAPIDKeys>;
+  devices: Device[];
+};
+
+const digest = (token: string) => createHash('sha256').update(token).digest('hex');
+
+export function validOrigin(origin: unknown): origin is string {
+  return (
+    typeof origin === 'string' &&
+    /^https:\/\/[a-z0-9-]+\.[a-z0-9-]+\.ts\.net(:\d{1,5})?$/.test(origin) &&
+    URL.canParse(origin) &&
+    new URL(origin).origin === origin
+  );
+}
+
+// A phone must never be able to direct the daemon to an arbitrary HTTP service.
+export function subscription(value: unknown): PushSubscription | null {
+  const { endpoint, keys } = (value ?? {}) as Partial<PushSubscription>;
+  if (typeof endpoint !== 'string' || !URL.canParse(endpoint) || !keys) return null;
+  const url = new URL(endpoint);
+  if (
+    url.protocol !== 'https:' ||
+    url.port ||
+    url.username ||
+    url.password ||
+    url.hash ||
+    !['fcm.googleapis.com', 'updates.push.services.mozilla.com', 'web.push.apple.com'].includes(url.hostname)
+  )
+    return null;
+  if (
+    typeof keys.auth !== 'string' ||
+    !/^[\w-]{22}$/.test(keys.auth) ||
+    typeof keys.p256dh !== 'string' ||
+    !/^[\w-]{87}$/.test(keys.p256dh)
+  )
+    return null;
+  return { endpoint: url.href, keys: { auth: keys.auth, p256dh: keys.p256dh } };
+}
+
+export class Devices {
+  private file: string;
+  private lastTest = new Map<string, number>();
+  private data: Settings | null = null;
+  private code: (PairingCode & { attempts: number }) | null = null;
+
+  constructor(home: string) {
+    this.file = path.join(home, 'mobile.json');
+    if (!fs.existsSync(this.file)) return;
+    try {
+      const saved = JSON.parse(fs.readFileSync(this.file, 'utf8')) as Settings | null;
+      if (saved && validOrigin(saved.origin) && saved.keys?.publicKey && Array.isArray(saved.devices))
+        this.data = saved;
+    } catch {
+      console.warn('[mobile] Cannot read mobile.json. Mobile access is off.');
+    }
+  }
+
+  get origin() {
+    return this.data?.origin ?? null;
+  }
+  get publicKey() {
+    return this.data!.keys.publicKey;
+  }
+  get routing() {
+    return !!this.data?.routing;
+  }
+  get active() {
+    return this.data?.devices.filter((d) => d.paired + LIFETIME * 1000 > Date.now()) ?? [];
+  }
+
+  private save(data: Settings | null) {
+    const tmp = this.file + '.' + randomUUID();
+    fs.writeFileSync(tmp, JSON.stringify(data), { mode: 0o600, flag: 'wx' });
+    fs.renameSync(tmp, this.file);
+    this.data = data;
+  }
+
+  enable(origin: string) {
+    if (!validOrigin(origin)) throw new Error('Invalid Tailscale URL');
+    if (origin !== this.origin) {
+      this.code = null;
+      this.save({ origin, routing: true, devices: [], keys: generateVAPIDKeys() });
+    }
+  }
+
+  disable() {
+    this.code = null;
+    this.save(null);
+  }
+
+  route(routing: boolean) {
+    this.save({ ...this.data!, routing });
+  }
+
+  invite(): PairingCode {
+    const code = randomInt(100_000_000).toString().padStart(8, '0');
+    const expires = Date.now() + 300_000;
+    this.code = { code, expires, attempts: 5 };
+    return { code, expires };
+  }
+
+  pair(code: unknown, name: unknown) {
+    if (!this.code || this.code.expires <= Date.now() || this.code.attempts <= 0) return null;
+    this.code.attempts--;
+    if (this.code.code !== code) return null;
+    this.code = null;
+    const token = randomBytes(32).toString('hex');
+    const device = {
+      id: randomUUID(),
+      paired: Date.now(),
+      hash: digest(token),
+      name: typeof name === 'string' && name.trim() ? name.trim().slice(0, 40) : 'Phone',
+    };
+    this.save({ ...this.data!, devices: [...this.active, device] });
+    return token;
+  }
+
+  identify(token?: string) {
+    if (!token) return;
+    const hash = digest(token);
+    return this.active.find((d) => d.hash === hash);
+  }
+
+  revoke(id: string) {
+    this.save({ ...this.data!, devices: this.active.filter((d) => d.id !== id) });
+  }
+
+  subscribe(id: string, push?: PushSubscription) {
+    this.save({ ...this.data!, devices: this.active.map((d) => (d.id === id ? { ...d, push } : d)) });
+  }
+
+  notify(id: string) {
+    for (const device of this.active) {
+      if (device.push) void this.send(device, id).catch(() => console.warn('[mobile] Push delivery failed.'));
+    }
+  }
+
+  async testPush(token: string) {
+    const device = this.identify(token);
+    if (!device?.push || (this.lastTest.get(device.id) ?? 0) + 30000 > Date.now()) return false;
+    this.lastTest.set(device.id, Date.now());
+    return this.send(device);
+  }
+
+  private async send(device: Device, id?: string) {
+    try {
+      await sendNotification(device.push!, JSON.stringify(id ? { id } : { test: true }), {
+        TTL: WAIT_SECONDS,
+        urgency: 'high',
+        timeout: 8000,
+        vapidDetails: { subject: this.origin!, ...this.data!.keys },
+      });
+      return true;
+    } catch (err) {
+      if ([404, 410].includes((err as { statusCode: number }).statusCode) && this.active.includes(device)) {
+        this.subscribe(device.id);
+        return false;
+      } else throw err;
+    }
+  }
+}

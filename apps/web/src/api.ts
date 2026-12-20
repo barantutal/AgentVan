@@ -9,6 +9,8 @@ import type {
   WorkPlan,
 } from '@agentvan/shared';
 import type {
+  MobileSettings,
+  PairingCode,
   AccountAssignment,
   AgentModelChoice,
   AgentStatusDTO,
@@ -68,6 +70,10 @@ async function request<T>(path: string, init: { method?: string; body?: unknown 
 
 const reviews = '/api/agentvan-memory/reviews';
 export const api = {
+  mobile: () => request<MobileSettings>('/api/mobile'),
+  mobileAction: (action: 'enable' | 'disable' | 'revoke' | 'pause' | 'resume' | 'release', options?: { origin?: string; id?: string }) =>
+    request<MobileSettings>('/api/mobile', { method: 'POST', body: { action, ...options } }),
+  mobilePair: () => request<PairingCode>('/api/mobile', { method: 'POST', body: { action: 'pair' } }),
   reviews: () => request<ReviewSummary[]>(reviews),
   review: (id: string) => request<MemoryReview>(reviews + '/' + id),
   startReview: (body: ReviewRequest) => request<MemoryReview>(reviews, { method: 'POST', body }),
