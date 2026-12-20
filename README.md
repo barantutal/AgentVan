@@ -18,6 +18,7 @@ Run every coding agent session from a single browser tab or standalone Electron 
 - **Live Status & Attention Routing:** Hook-driven state tracking (`working`, `waiting`, `needs permission`, `error`) gathers sessions waiting on your input at the top of the sidebar, updates unread badges, and delivers clickable desktop notifications.
 - **Cross-Agent History & Full-Text Search:** Indexes transcripts across all four supported CLIs into SQLite FTS5. Jump directly to any prompt, reply, or tool call—with diacritic and Turkish suffix folding (`"test"` matches `"testlerde"`, `"sinir"` matches `"sınır"`). Resume past sessions in one click.
 - **Git-Backed Memory Store & MCP Server:** Rolling session summaries and extracted memory proposals (with verified user quotes) live as Markdown files in a local Git repository (`~/.agentvan/memory`). Agents query and propose records via MCP (`memory_search`, `memory_get`, `memory_propose`, `memory_delete`, `episode_search`, `episode_get`) with an approval queue (or optional direct writes).
+- **[Review with agent](#review-with-agent):** Let Codex or Claude Code work through your memory inbox in batches. Preview the proposed edits or apply eligible decisions automatically, then focus on the questions that need your judgment.
 - **Multi-CLI Git Worktree Orchestrator:** Assign a goal to a lead CLI, review decomposed tasks and acceptance commands, execute parallel workers in isolated Git worktrees with live step streaming, direct steering, automatic quota rerouting, post-failure scoped repair, and explicit local diff delivery. Supports optional read-only Gmail, Google Calendar, and Slack OAuth integrations.
 - **Context & Token Optimization (Claude Code):** Start lighter with **Load Profiles** (`Full`, `Lean`, `Core`, or item-by-item `Custom`), inspect startup load and cache rewrites ("cold calls") in the **Context Inspector**, manage per-project `.claude/settings.local.json` toggles, and get warned before resuming heavy sessions with expired prompt caches.
 
@@ -160,7 +161,7 @@ Install with `curl -fsSL https://antigravity.google/cli/install.sh | bash` (shar
 Open **Orchestrator** from the left rail or **New session → Open Orchestrator** to coordinate complex Git changes across one or more CLIs:
 
 1. Select a Git repository on a named branch, describe the goal, pick a lead CLI/model, and choose which CLI accounts and resource ceilings (`parallel` workers, task timeout, max retries, paid spend limit, token ceiling) apply.
-2. Review the leader's proposed task breakdown (with disjoint `owns` file boundaries) and acceptance commands, then approve execution.
+2. Review the leader's proposed task breakdown. Choose **Edit plan** to add tasks, reassign agents, adjust file ownership and dependencies, or change acceptance checks in the visual editor or JSON view. Approve the plan to start execution.
 3. Independent tasks execute in isolated Git worktrees while the **Live Agent Board** streams steps, token telemetry, provider-reported cost, and quota status (rerouting pending work automatically if an account hits a rate/quota limit).
 4. Use **Steer agent** at any time to interrupt a running worker with updated guidance or queue instructions for its next turn. If an acceptance check fails on the integrated tree, the leader triages the failure and proposes a scoped repair within approved file boundaries.
 5. Inspect the final combined diff and passing check evidence, then click **Approve local delivery** to apply the patch to your working tree. Reopen **Previous runs** at any time to inspect or resume paused work.
@@ -181,16 +182,27 @@ The draft omits tool calls and outputs, clips long messages, and masks recognize
 
 ### Automatic Summaries
 
-When a session ends or stays idle for 15 minutes, AgentVan summarizes its goal, completed work, decisions, and open items into `~/.agentvan/memory/projects/<project>/episodes/…` and displays the summary at the top of the transcript. Summarization uses headless `claude -p` (defaulting to Haiku, typically ~0.2–1.2 cents of quota per session), excludes raw tool outputs, and masks recognized API keys and secrets. Details: [docs/04-session-summary.md](docs/04-session-summary.md).
+AgentVan summarizes completed and idle sessions, saves the result under `~/.agentvan/memory/projects/<project>/episodes/`, and displays it above the transcript. The summary covers goals, decisions, completed work and open items. AgentVan excludes raw tool outputs and masks recognized secrets.
+
+In **Settings → Session summaries & memory extraction**, choose Claude Code, Codex, Gemini CLI or Antigravity and a model. Set the idle delay (15 minutes by default) and choose whether to extract memory proposals. You can still request a summary manually when automatic summaries are off.
+
+### Review with agent
+
+Open **Memory → Review with agent** to clear a backlog of proposals. Filter the inbox first or select projects and individual records in the review panel. Choose Codex or Claude Code and a model.
+
+- **Preview decisions** shows the reasons, supporting evidence and proposed edits. Uncheck any items you want to handle yourself, then apply the selected decisions.
+- **Review and apply** lets the agent approve, edit and approve, or dismiss eligible proposals as each batch finishes. **Needs you** keeps uncertain decisions, global changes, archives and changes to existing rules in the queue.
+- **Undo** restores an individual proposal or a whole run without overwriting later edits. A dismissed proposal can be suggested again.
+
+The selected provider can receive short excerpts from user messages, related memories and matching lines from committed code. Choose **Without code excerpts** to omit repository content. See [review rules and local history](docs/12-memory-review.md).
 
 ### Memory Store & MCP
 
 1. Open the **Memory** tab in the sidebar (the badge shows pending proposals extracted from session summaries or proposed by agents).
 2. Inspect each proposal's rationale, verified user quote, and source session, then **Approve**, **Edit**, or **Reject** (rejected proposal names are not re-proposed).
-3. Choose **Review with agent** to review a filtered queue with Codex or Claude Code. Preview decisions or let the agent apply eligible approvals, edits and reversible dismissals. See [review rules, evidence and undo](docs/12-memory-review.md).
-4. Use **New record** to add durable preferences or project rules directly, or toggle approval requirements in **Settings** if you prefer immediate agent writes/archival.
-5. Panel-launched sessions can search and read approved records in their project and global scopes—and propose additions, updates, or archives—via MCP tools. Every change in `~/.agentvan/memory` is recorded as a local Git commit and remains editable in any text editor. Details: [docs/02-memory-format.md](docs/02-memory-format.md), [docs/05-memory-store.md](docs/05-memory-store.md).
-6. **Built-in Claude Code memory** (`~/.claude/projects/*/memory`) is also viewable and searchable read-only alongside its startup index size.
+3. Use **New record** to add durable preferences or project rules directly, or toggle approval requirements in **Settings** if you prefer immediate agent writes/archival.
+4. Panel-launched sessions can search and read approved records in their project and global scopes—and propose additions, updates, or archives—via MCP tools. Every change in `~/.agentvan/memory` is recorded as a local Git commit and remains editable in any text editor. Details: [docs/02-memory-format.md](docs/02-memory-format.md), [docs/05-memory-store.md](docs/05-memory-store.md).
+5. **Built-in Claude Code memory** (`~/.claude/projects/*/memory`) is also viewable and searchable read-only alongside its startup index size.
 
 > Note: Automatic session-start digest injection and prompt-time hints are designed ([docs/03-injection.md](docs/03-injection.md)) and planned next; today agents pull memory on demand via MCP tools.
 
@@ -268,7 +280,7 @@ To reach your panel from another personal device, **do not expose port 4777**—
 | `AGENTVAN_HOME` | `~/.agentvan` | Directory for `agentvan.db`, `token`, `memory/`, and generated plugin configs |
 | `AGENTVAN_TMUX_SOCKET` | `agentvan` | Dedicated `tmux -L` socket name for panel terminals |
 | `AGENTVAN_SUMMARIES` | `on` | Set to `off` to disable automatic background session summaries (manual summarizing stays available) |
-| `AGENTVAN_SUMMARY_MODEL` | `haiku` | `claude --model` identifier used for background summaries and proposal extraction |
+| `AGENTVAN_SUMMARY_MODEL` | `haiku` | Initial model for summaries and proposal extraction. Adjust the CLI and model in Settings |
 | `AGENTVAN_EXTRACTION` | `on` | Set to `off` to disable automatic memory proposal extraction from summaries |
 | `AGENTVAN_WEB_DIST` | `apps/web/dist` | Path to the built web panel assets served by the daemon |
 
@@ -295,6 +307,7 @@ Overall roadmap and architectural overview: [PLAN.md](PLAN.md).
 | [docs/09-settings-management.md](docs/09-settings-management.md) | Atomic project-level `.claude/settings.local.json` load controls |
 | [docs/10-session-load-selection.md](docs/10-session-load-selection.md) | Per-session custom tool, connector, MCP server, and plugin picker |
 | [docs/11-orchestration.md](docs/11-orchestration.md) | Multi-CLI Git worktree orchestration, connected OAuth accounts, and benchmarks |
+| [docs/12-memory-review.md](docs/12-memory-review.md) | Agent-assisted inbox review, evidence, privacy and undo |
 
 ---
 
