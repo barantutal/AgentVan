@@ -116,12 +116,20 @@ test('migration repairs existing history from transcript or terminal metadata an
   sessions.handleEvent(event('cwd-only', CHILD));
   transcript(sessions, 'unknown', null);
 
-  // Recreate the previous schema, where cwd could have been overwritten by hooks.
-  const version = db.pragma('user_version', { simple: true }) as number;
-  db.exec('ALTER TABLE sessions DROP COLUMN project_cwd');
-  db.pragma(`user_version = ${version - 1}`);
+  // Recreate schema v11, before project_cwd and the summary index.
+  db.exec(`
+    DROP TRIGGER episodes_insert;
+    DROP TRIGGER episodes_update;
+    DROP TRIGGER episodes_delete;
+    DROP TABLE episodes_fts;
+    ALTER TABLE sessions DROP COLUMN project_cwd;
+    INSERT INTO episodes (session_id, status, content, created_at, updated_at)
+      VALUES ('task-101', 'ready', '{"title":"Önceki sonuç"}', '2026-01-01', '2026-01-01');
+  `);
+  db.pragma('user_version = 11');
   db.close();
   db = openDb(file);
+  assert.ok(db.prepare("SELECT rowid FROM episodes_fts WHERE episodes_fts MATCH 'onceki'").get());
   const migrated = new Store(db);
   assert.equal(migrated.getSession('task-101')?.projectCwd, PROJECT);
   assert.equal(migrated.getSession('terminal-only')?.projectCwd, PROJECT);

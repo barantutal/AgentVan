@@ -126,6 +126,25 @@ export class SearchIndex {
     return (this.db.prepare('SELECT COUNT(*) AS n FROM messages').get() as { n: number }).n;
   }
 
+  private summaries(match: string, terms: string[], short: string[]) {
+    const filters = short.map(() => 'AND instr(fold_text(episode_text(e.content)), ?) > 0').join(' ');
+    const rows = this.db.prepare<unknown[], { sessionId: string; at: string; text: string }>(
+      `SELECT e.session_id AS sessionId, e.updated_at AS at, episode_text(e.content) AS text
+         FROM episodes_fts JOIN episodes e ON e.rowid = episodes_fts.rowid
+        WHERE episodes_fts MATCH ?
+          AND NOT EXISTS (SELECT 1 FROM removed_history WHERE session_id = e.session_id)
+          ${filters}
+        ORDER BY e.updated_at DESC, e.session_id
+        LIMIT ?`,
+    ).all(match, ...short, SESSION_LIMIT + 1);
+    return {
+      summaries: rows.slice(0, SESSION_LIMIT).map(({ sessionId, at, text }) => ({
+        sessionId, at, ...makeSnippet(text, terms),
+      })),
+      summariesTruncated: rows.length > SESSION_LIMIT,
+    };
+  }
+
   /**
    * Finds messages containing all terms, grouped by session. Ordered from newest
    * match to oldest: for "which session did we discuss this in", recency is more
@@ -136,13 +155,15 @@ export class SearchIndex {
     const indexed = terms.filter((t) => [...t].length >= MIN_TERM);
     const short = terms.filter((t) => [...t].length < MIN_TERM);
     if (indexed.length === 0) {
-      return { query, tooShort: terms.length > 0, sessions: [], totalHits: 0, truncated: false };
+      return { query, tooShort: terms.length > 0, sessions: [], summaries: [], summariesTruncated: false, totalHits: 0, truncated: false };
     }
 
     // Each term is a quoted phrase; the space between them means AND.
     const match = indexed.map((t) => `"${t.replace(/"/g, '""')}"`).join(' ');
     let rows: Row[];
+    let summaries: Pick<SearchResponse, 'summaries' | 'summariesTruncated'>;
     try {
+      summaries = this.summaries(match, terms, short);
       rows = this.db
         .prepare(
           `SELECT m.session_id, m.item_id, m.kind, m.at, m.text
@@ -155,7 +176,7 @@ export class SearchIndex {
         )
         .all(match, ROW_LIMIT + 1) as Row[];
     } catch {
-      return { query, tooShort: false, sessions: [], totalHits: 0, truncated: false };
+      return { query, tooShort: false, sessions: [], summaries: [], summariesTruncated: false, totalHits: 0, truncated: false };
     }
     const truncated = rows.length > ROW_LIMIT;
     if (truncated) rows.length = ROW_LIMIT;
@@ -177,6 +198,6 @@ export class SearchIndex {
       }
     }
 
-    return { query, tooShort: false, sessions: [...bySession.values()], totalHits: rows.length, truncated };
+    return { query, tooShort: false, ...summaries, sessions: [...bySession.values()], totalHits: rows.length, truncated };
   }
 }

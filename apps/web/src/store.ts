@@ -24,6 +24,7 @@ import { notificationState, showNotification } from './notifications.ts';
 export interface Find {
   query: string;
   itemId?: string;
+  summary?: boolean;
 }
 
 /**

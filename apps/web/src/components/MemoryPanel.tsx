@@ -81,7 +81,7 @@ export function MemoryPanel() {
         <AgentVanMemorySections terms={terms} />
 
         <div className="mx-3 mt-4 border-t border-border pt-1" />
-        <p className="px-3 pt-1 text-[11px] text-faint">Claude Code's built-in memory (read-only)</p>
+        <p className="px-3 pt-1 text-[11px] text-faint">Claude Code’s built-in memory</p>
 
         {error && <p className="px-3 py-2 text-xs text-error">{error}</p>}
         {!memory && !error && <p className="px-3 py-2 text-xs text-muted">Reading memory…</p>}

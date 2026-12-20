@@ -108,6 +108,6 @@ Observation: on its first call the agent invoked `memory_propose` with a wrong f
 - **Memory does not reach sessions on its own.** The agent only consults memory if it thinks to search or the user asks. The session-start summary (feature 8) is next.
 - **MCP tools require permission.** In the default permission mode each tool asks for approval on first call; "always allow" can be chosen.
 - **Only panel-launched sessions access memory.** The plugin is not given to sessions outside the panel (01, section 11).
-- **No import from built-in memory.** The 60 records written by Claude Code still sit separately; the takeover (02, section 7, Phase 2) has not been done.
+- **One-time import.** The panel copies selected Claude Code records. Changes to the originals do not sync to AgentVan. Claude Code continues to manage its own memory.
 - **Extraction quality was tested with little data.** The prompt ran in two sessions: in one it did not repeat the pending proposal, in the other it produced one proposal. Seeing the hit rate requires a few weeks of approval and rejection data.
 - **No archive proposals from extraction.** MCP supports `memory_delete` (queuing archive proposals or archiving directly), while session extraction only proposes additions and updates.

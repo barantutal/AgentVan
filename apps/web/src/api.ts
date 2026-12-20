@@ -31,6 +31,7 @@ import type {
   MemoryCreateRequest,
   MemoryFields,
   MemoryResponse,
+  MemoryImportRequest,
   ProjectDTO,
   SearchResponse,
   SettingsDTO,
@@ -126,6 +127,8 @@ export const api = {
   search: (query: string) => request<SearchResponse>(`/api/search?q=${encodeURIComponent(query)}`),
   memory: () => request<MemoryResponse>('/api/memory'),
   agentvanMemory: () => request<AgentVanMemoryResponse>('/api/agentvan-memory'),
+  importMemory: (body: MemoryImportRequest) =>
+    request<MemoryBulkResult>('/api/agentvan-memory/import', { method: 'POST', body }),
   createMemory: (body: MemoryCreateRequest) => request<AgentVanMemoryDTO>('/api/agentvan-memory', { method: 'POST', body }),
   editMemory: (id: string, edits: Partial<MemoryFields>) =>
     request<AgentVanMemoryDTO>('/api/agentvan-memory', { method: 'PUT', body: { id, edits } }),

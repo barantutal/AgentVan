@@ -67,7 +67,11 @@ export function TranscriptView({ session, find }: { session: SessionDTO; find?: 
   const endRef = useRef<HTMLDivElement>(null);
 
   const targetId = find?.itemId;
-  const terms = useMemo(() => (find ? searchTerms(find.query).filter((t) => t.length >= 2) : []), [find]);
+  const terms = useMemo(() => {
+    if (!find) return [];
+    const all = searchTerms(find.query);
+    return find.summary ? all : all.filter((term) => term.length >= 2);
+  }, [find]);
 
   useEffect(() => {
     let cancelled = false;
@@ -89,13 +93,17 @@ export function TranscriptView({ session, find }: { session: SessionDTO; find?: 
   }, [session.id, targetId]);
 
   useEffect(() => {
+    if (find?.summary) {
+      scrollRef.current?.scrollTo({ top: 0 });
+      return;
+    }
     if (!items) return;
     const target = targetId
       ? scrollRef.current?.querySelector(`[data-item-id="${CSS.escape(targetId)}"]`)
       : null;
     if (target) target.scrollIntoView({ block: 'center' });
     else endRef.current?.scrollIntoView({ block: 'end' });
-  }, [items, targetId]);
+  }, [items, targetId, find]);
 
   const maybeLive = session.status !== 'ended';
 
@@ -169,7 +177,7 @@ export function TranscriptView({ session, find }: { session: SessionDTO; find?: 
 
       <div ref={scrollRef} className="min-h-0 flex-1 overflow-y-auto">
         <div className="mx-auto flex max-w-3xl flex-col gap-3 px-4 py-4">
-          <EpisodeCard session={session} />
+          <EpisodeCard key={session.id} session={session} terms={find?.summary ? terms : undefined} />
           {error && <p className="text-sm text-error">{error}</p>}
           {!items && !error && <p className="text-sm text-muted">Loading transcript…</p>}
           {items && window_.hasBefore && (
@@ -177,7 +185,7 @@ export function TranscriptView({ session, find }: { session: SessionDTO; find?: 
           )}
           {items?.length === 0 && <p className="text-sm text-muted">No messages to show in this session.</p>}
           {items?.map((item) => (
-            <Item key={`${item.kind}-${item.id}`} item={item} terms={terms} target={item.id === targetId} />
+            <Item key={`${item.kind}-${item.id}`} item={item} terms={find?.summary ? [] : terms} target={item.id === targetId} />
           ))}
           {items && window_.hasAfter && (
             <p className="text-center text-xs text-faint">Newer entries are not shown.</p>

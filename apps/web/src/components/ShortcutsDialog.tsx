@@ -22,7 +22,7 @@ export function ShortcutsDialog({ onClose }: { onClose(): void }) {
       items: [
         { label: 'New session (or new shell in Terminals)', keys: [`${mod} T`] },
         { label: 'Close active terminal (press twice to confirm)', keys: [`${mod} W`] },
-        { label: 'Search sessions and messages', keys: [`${mod} K`] },
+        { label: 'Search sessions, summaries and messages', keys: [`${mod} K`] },
         { label: 'Toggle sidebar', keys: [IS_MAC ? '⌘ B' : 'Ctrl ⇧ B'] },
         { label: 'Keyboard shortcuts', keys: [`${mod} /`] },
       ],

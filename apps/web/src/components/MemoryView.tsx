@@ -2,6 +2,7 @@ import type { MemoryDTO, MemoryProjectDTO, MemoryResponse } from '@agentvan/shar
 import { memoryProjectLabel, relativeTime } from '../format.ts';
 import { useStore } from '../store.ts';
 import { AGENTVAN_PREFIX, AgentVanMemoryView, AgentVanOverview } from './AgentVanMemory.tsx';
+import { MemoryImport } from './MemoryImport.tsx';
 import { Markdown } from './Markdown.tsx';
 import { TYPE_LABEL, TypeBadge } from './MemoryPanel.tsx';
 
@@ -72,7 +73,10 @@ function Detail({ memory, project }: { memory: MemoryDTO; project: MemoryProject
           {memory.description && (
             <p className="mb-4 border-l-2 border-accent pl-3 text-[13px] text-muted">{memory.description}</p>
           )}
-          <Body memory={memory} project={project} />
+          <MemoryImport key={memory.id} project={project} single={memory} />
+          <div className="mt-4">
+            <Body memory={memory} project={project} />
+          </div>
           <p className="mt-6 border-t border-border pt-3 text-xs text-faint">
             Shown read-only from Claude Code's built-in memory.
             <span className="mt-0.5 block break-all font-mono">{memory.path}</span>
@@ -104,7 +108,7 @@ function Overview({ memory }: { memory: MemoryResponse }) {
         <h1 className="text-base font-semibold">Built-in memory</h1>
         <p className="mt-1 text-[13px] text-muted">
           {number(total)} {total === 1 ? 'record' : 'records'} written by Claude Code itself, across {memory.projects.length}{' '}
-          {memory.projects.length === 1 ? 'project' : 'projects'}. Read-only here; files are never touched. Each project's index file
+          {memory.projects.length === 1 ? 'project' : 'projects'}. Import selected records into AgentVan without changing the original files. Each project's index file
           is loaded into context at the start of every session in that project.
         </p>
 
@@ -144,6 +148,7 @@ function Overview({ memory }: { memory: MemoryResponse }) {
                 </div>
                 <p className="mt-0.5 truncate font-mono text-[11px] text-faint">{project.path ?? project.dir}</p>
 
+                <MemoryImport project={project} />
                 <dl className="mt-3 grid grid-cols-[auto_1fr] gap-x-4 gap-y-1 text-xs">
                   <dt className="text-muted">Types</dt>
                   <dd>

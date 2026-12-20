@@ -69,7 +69,7 @@ test('multiple terms are searched together; a short term is checked too', () => 
 });
 
 test('with only short terms no search is run, and this is reported', () => {
-  assert.deepEqual(fixture().search('ab'), { query: 'ab', tooShort: true, sessions: [], totalHits: 0, truncated: false });
+  assert.deepEqual(fixture().search('ab'), { query: 'ab', tooShort: true, sessions: [], summaries: [], summariesTruncated: false, totalHits: 0, truncated: false });
   assert.equal(fixture().search('   ').tooShort, false);
 });
 
@@ -154,4 +154,37 @@ test('project history removal survives reindexing and reopening, and protects op
   assert.deepEqual(new Set(new Store(db).listRemovedHistory()), new Set(['past', 'unknown']));
   const result = new SearchIndex(db).search('history');
   assert.deepEqual(new Set(result.sessions.map((session) => session.sessionId)), new Set(['open', 'other', 'new']));
+});
+
+test('summary search tracks all visible fields independently of transcripts and removed history', () => {
+  const db = openDb(':memory:');
+  const index = new SearchIndex(db);
+  const save = db.prepare(`INSERT INTO episodes(session_id, status, content, created_at, updated_at)
+    VALUES (?, 'ready', ?, '2026-01-01', ?) ON CONFLICT(session_id) DO UPDATE SET content = excluded.content`);
+  const content = JSON.stringify({
+    title: 'İstanbul', goal: 'Köprü', done: ['Merged'], decisions: ['SQLite'],
+    open: ['Check DB'], files: ['src/schema.ts'], hidden: 'invisible',
+  });
+  save.run('a', content, '2026-01-01');
+  save.run('b', content, '2026-01-02');
+  save.run('bad', '{invalid', '2026-01-03');
+  index.add('a', [user('u1', 'SQLite', '2026-01-01')]);
+  const result = index.search('sqlite');
+  assert.equal(result.totalHits, 1);
+  assert.deepEqual(result.summaries.map((s) => s.sessionId), ['b', 'a']);
+  assert.deepEqual(index.counts('a'), { user: 1, conversational: 1 });
+  index.removeSession('a');
+  assert.equal(index.search('istanbul kopru merged db schema.ts').summaries.length, 2);
+  assert.equal(index.search('istanbul xx').summaries.length, 0);
+  assert.equal(index.search('invisible').summaries.length, 0);
+  assert.deepEqual(index.search('istanbul').summaries[0]?.ranges, [[0, 8]]);
+  db.prepare("INSERT INTO removed_history VALUES ('b')").run();
+  assert.deepEqual(index.search('check').summaries.map((s) => s.sessionId), ['a']);
+  save.run('a', JSON.stringify({ title: 'Fresh' }), '2026-01-04');
+  assert.equal(index.search('check').summaries.length, 0);
+  db.exec("UPDATE episodes SET status = 'failed' WHERE session_id = 'a'");
+  assert.equal(index.search('fresh').summaries.length, 1);
+  db.exec("DELETE FROM episodes WHERE session_id = 'a'");
+  assert.equal(index.search('fresh').summaries.length, 0);
+  db.close();
 });
