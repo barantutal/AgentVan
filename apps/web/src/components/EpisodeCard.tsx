@@ -1,10 +1,11 @@
 import type { EpisodeResponse, SessionDTO } from '@agentvan/shared';
 import { useEffect, useState } from 'react';
+import { HighlightTerms } from './Highlight.tsx';
 import { api } from '../api.ts';
 import { relativeTime } from '../format.ts';
 import { useStore } from '../store.ts';
 
-function List({ title, items }: { title: string; items: string[] }) {
+function List({ title, items, terms }: { title: string; items: string[]; terms: string[] }) {
   if (items.length === 0) return null;
   return (
     <div>
@@ -12,7 +13,7 @@ function List({ title, items }: { title: string; items: string[] }) {
       <ul className="flex list-disc flex-col gap-1 pl-4 text-[13px] leading-snug marker:text-faint">
         {items.map((item, i) => (
           <li key={i} className="break-words">
-            {item}
+            <HighlightTerms text={item} terms={terms} />
           </li>
         ))}
       </ul>
@@ -26,7 +27,7 @@ const button = 'shrink-0 rounded-md border border-border px-2.5 py-1 text-xs tex
  * A session's summary. Summaries are written automatically; one can also be requested here.
  * Live status (queued, running) comes from the event stream; content is fetched on demand.
  */
-export function EpisodeCard({ session }: { session: SessionDTO }) {
+export function EpisodeCard({ session, terms }: { session: SessionDTO; terms?: string[] }) {
   const info = useStore((s) => s.episodes[session.id]);
   const [data, setData] = useState<EpisodeResponse | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -51,7 +52,12 @@ export function EpisodeCard({ session }: { session: SessionDTO }) {
 
   useEffect(() => setError(null), [session.id]);
 
-  if (!data || !data.enabled) return null;
+  useEffect(() => {
+    if (terms) setOpen(true);
+  }, [terms]);
+
+  if (!data || (!data.enabled && !data.episode?.content)) return null;
+  const highlight = terms ?? [];
 
   const episode = data.episode;
   const state = info?.state ?? episode?.state ?? null;
@@ -99,7 +105,7 @@ export function EpisodeCard({ session }: { session: SessionDTO }) {
           className="flex min-w-0 flex-1 items-baseline gap-2 text-left"
         >
           <span className="shrink-0 text-[11px] font-semibold uppercase tracking-wide text-accent">Summary</span>
-          <span className="truncate text-[13px] font-medium">{content.title}</span>
+          <span className="truncate text-[13px] font-medium"><HighlightTerms text={content.title} terms={highlight} /></span>
           <span className="shrink-0 text-xs text-faint">{relativeTime(episode?.updatedAt ?? null)}</span>
         </button>
         <span className="shrink-0 text-xs text-muted">
@@ -113,7 +119,7 @@ export function EpisodeCard({ session }: { session: SessionDTO }) {
                   ? 'new messages since'
                   : ''}
         </span>
-        {(stale || state === 'failed') && (
+        {data.enabled && (stale || state === 'failed') && (
           <button type="button" onClick={summarize} disabled={busy} className={button}>
             Update
           </button>
@@ -122,14 +128,16 @@ export function EpisodeCard({ session }: { session: SessionDTO }) {
 
       {open && (
         <div className="flex flex-col gap-3 border-t border-border px-3.5 py-3">
-          {content.goal && <p className="text-[13px] leading-snug">{content.goal}</p>}
-          <List title="Done" items={content.done} />
-          <List title="Decisions" items={content.decisions} />
-          <List title="Open items" items={content.open} />
+          {content.goal && <p className="text-[13px] leading-snug"><HighlightTerms text={content.goal} terms={highlight} /></p>}
+          <List terms={highlight} title="Done" items={content.done} />
+          <List terms={highlight} title="Decisions" items={content.decisions} />
+          <List terms={highlight} title="Open items" items={content.open} />
           {content.files.length > 0 && (
             <div>
               <h3 className="mb-1 text-[11px] font-semibold uppercase tracking-wide text-faint">Files</h3>
-              <p className="break-all font-mono text-[11.5px] leading-relaxed text-muted">{content.files.join('  ·  ')}</p>
+              <p className="break-all font-mono text-[11.5px] leading-relaxed text-muted">
+                <HighlightTerms text={content.files.join('  ·  ')} terms={highlight} />
+              </p>
             </div>
           )}
           {(error || state === 'failed') && (

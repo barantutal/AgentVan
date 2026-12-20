@@ -71,7 +71,10 @@ export async function listNativeMemory(projectsDir: string): Promise<NativeMemor
     const memoryDir = path.join(projectsDir, dir.name, 'memory');
     let files: string[];
     try {
-      files = (await fs.promises.readdir(memoryDir)).filter((f) => f.endsWith('.md'));
+      if (!(await fs.promises.lstat(memoryDir)).isDirectory()) continue;
+      files = (await fs.promises.readdir(memoryDir, { withFileTypes: true }))
+        .filter((f) => f.isFile() && f.name.endsWith('.md'))
+        .map((f) => f.name);
     } catch {
       continue; // this project has no memory directory
     }

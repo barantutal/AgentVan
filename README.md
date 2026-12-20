@@ -17,7 +17,7 @@ Run every coding agent session from a single browser tab or standalone Electron 
 - **Unified Agent Terminal Panel:** Launch and manage interactive CLI sessions (or plain shells) in tabs, pinned split view, or grid view. Terminals run inside an isolated `tmux` server (`tmux -L agentvan`) and survive closing the browser, desktop window, or daemon.
 - **Live Status & Attention Routing:** Hook-driven state tracking (`working`, `waiting`, `needs permission`, `error`) gathers sessions waiting on your input at the top of the sidebar, updates unread badges, and delivers clickable desktop notifications.
 - **[Mobile approvals](#mobile-approvals):** Pair a phone over Tailscale to receive Web Push alerts, review recent messages and approve or reject individual Claude Code and Codex permission requests.
-- **Cross-Agent History & Full-Text Search:** Indexes transcripts across all four supported CLIs into SQLite FTS5. Jump directly to any prompt, reply, or tool call—with diacritic and Turkish suffix folding (`"test"` matches `"testlerde"`, `"sinir"` matches `"sınır"`). Resume past sessions in one click.
+- **Cross-Agent History & Full-Text Search:** Indexes transcripts and session summaries across all four supported CLIs into SQLite FTS5. Jump directly to any prompt, reply, or tool call—with diacritic and Turkish suffix folding (`"test"` matches `"testlerde"`, `"sinir"` matches `"sınır"`). Resume past sessions in one click.
 - **Git-Backed Memory Store & MCP Server:** Rolling session summaries and extracted memory proposals (with verified user quotes) live as Markdown files in a local Git repository (`~/.agentvan/memory`). Agents query and propose records via MCP (`memory_search`, `memory_get`, `memory_propose`, `memory_delete`, `episode_search`, `episode_get`) with an approval queue (or optional direct writes).
 - **[Review with agent](#review-with-agent):** Let Codex or Claude Code work through your memory inbox in batches. Preview the proposed edits or apply eligible decisions automatically, then focus on the questions that need your judgment.
 - **Multi-CLI Git Worktree Orchestrator:** Assign a goal to a lead CLI, review decomposed tasks and acceptance commands, execute parallel workers in isolated Git worktrees with live step streaming, direct steering, automatic quota rerouting, post-failure scoped repair, and explicit local diff delivery. Supports optional read-only Gmail, Google Calendar, and Slack OAuth integrations.
@@ -187,6 +187,16 @@ AgentVan summarizes completed and idle sessions, saves the result under `~/.agen
 
 In **Settings → Session summaries & memory extraction**, choose Claude Code, Codex, Gemini CLI or Antigravity and a model. Set the idle delay (15 minutes by default) and choose whether to extract memory proposals. You can still request a summary manually when automatic summaries are off.
 
+### Find a past decision
+
+Press **⌘K** or **Ctrl+K** and search for a term with at least three characters. **In summaries** searches titles, goals, completed work, decisions, open items and file names across projects. Select a result to open the summary with matching terms highlighted. Saved summaries remain searchable when no summarizer is available. Removing a session from History also hides its summary from this search.
+
+### Import Claude Code memory
+
+In **Memory → Overview**, find a project under **Built-in memory** and choose **Import to AgentVan**. Expand a record to preview its contents, select the records to copy and confirm the destination. You can also import from an individual record.
+
+The copies become active immediately. Choose **Global** only for information agents in every project should be able to read. AgentVan skips names already in the destination and reports any skipped files. This is a one-time copy. Claude Code keeps its files, index and settings.
+
 ### Review with agent
 
 Open **Memory → Review with agent** to clear a backlog of proposals. Filter the inbox first or select projects and individual records in the review panel. Choose Codex or Claude Code and a model.
@@ -203,7 +213,7 @@ The selected provider can receive short excerpts from user messages, related mem
 2. Inspect each proposal's rationale, verified user quote, and source session, then **Approve**, **Edit**, or **Reject** (rejected proposal names are not re-proposed).
 3. Use **New record** to add durable preferences or project rules directly, or toggle approval requirements in **Settings** if you prefer immediate agent writes/archival.
 4. Panel-launched sessions can search and read approved records in their project and global scopes—and propose additions, updates, or archives—via MCP tools. Every change in `~/.agentvan/memory` is recorded as a local Git commit and remains editable in any text editor. Details: [docs/02-memory-format.md](docs/02-memory-format.md), [docs/05-memory-store.md](docs/05-memory-store.md).
-5. **Built-in Claude Code memory** (`~/.claude/projects/*/memory`) is also viewable and searchable read-only alongside its startup index size.
+5. Browse, search and [import Claude Code memory](#import-claude-code-memory) from `~/.claude/projects/*/memory`.
 
 > Note: Automatic session-start digest injection and prompt-time hints are designed ([docs/03-injection.md](docs/03-injection.md)) and planned next; today agents pull memory on demand via MCP tools.
 
@@ -352,9 +362,8 @@ Overall roadmap and architectural overview: [PLAN.md](PLAN.md).
 - **External sessions have no live status:** Sessions started outside AgentVan are indexed from their transcripts and searchable, but live status requires launching or resuming (`--resume`) them inside the panel.
 - **Permission-grant transition:** Because Claude Code emits no dedicated event when a permission prompt is accepted, pressing `Enter` in the panel terminal optimistically transitions status back to `working`; `Esc` interrupts before output starts are reconciled within a few seconds by the terminal screen watchdog.
 - **Mouse text selection:** `tmux` captures mouse drag selection into copy mode; hold `Option` (`Alt`) to use native browser selection.
-- **Search scope:** Thinking blocks and raw tool outputs are excluded from FTS5 indexing (only user messages, assistant replies, tool names, and short tool summaries are indexed). Standalone search terms must be at least 3 characters.
+- **Search scope:** Thinking blocks and raw tool outputs are excluded from FTS5 indexing (the index covers user messages, assistant replies, tool names, short tool summaries and saved session summaries). Standalone search terms must be at least 3 characters.
 - **Automatic memory push:** Agents can search and read approved memory via MCP today, while automatic session-start digest injection ([docs/03-injection.md](docs/03-injection.md)) is not yet wired up.
-- **Built-in memory import & episode FTS:** Claude Code's own memory files are currently read-only in the panel, and episode summaries are searchable via MCP (`episode_search`) rather than the global transcript search bar.
 
 ---
 

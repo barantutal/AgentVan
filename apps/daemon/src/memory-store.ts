@@ -9,6 +9,7 @@ import {
   MEMORY_TYPES,
   type MemoryBulkResult,
   type MemoryFields,
+  type MemoryDTO,
   type ReviewResult,
   type MemoryProposal,
   type MemoryStatus,
@@ -605,6 +606,43 @@ export class MemoryStore {
 
   private remove(scope: string, status: FileStatus, name: string): void {
     fs.rmSync(this.file(scope, status, name), { force: true });
+  }
+
+  /** Copy only the records reviewed by the user, without replacing records or proposals. */
+  importNative(scope: string, records: MemoryDTO[]): Promise<MemoryBulkResult> {
+    return this.serial(async () => {
+      if (!this.scopes().some((s) => s.name === scope)) throw new MemoryError('No such scope.');
+      await this.ensureRepo();
+      const done: AgentVanMemoryDTO[] = [];
+      const failed: MemoryBulkResult['failed'] = [];
+      const at = new Date().toISOString();
+      for (const record of records) {
+        try {
+          const { importName: name, importType: type, body } = record;
+          const description = record.description.trim() || record.name.trim() || name;
+          validateFields({ name, type, description, body }, true);
+          if (STATUSES.some((status) => fs.existsSync(this.file(scope, status, name)))) {
+            throw new MemoryError(`A record named "${name}" already exists in ${scope}.`);
+          }
+          const content = renderMemory(name, description, {
+            type,
+            created: at,
+            modified: record.modifiedAt || at,
+            originAgent: 'claude-code',
+            originSessionId: record.originSessionId,
+            source: 'imported',
+            reviewAfter: type === 'project' ? addDays(REVIEW_DAYS) : null,
+            proposal: null,
+          }, body);
+          writeAtomic(this.file(scope, 'active', name), content);
+          done.push(this.read(scope, 'active', name) as AgentVanMemoryDTO);
+        } catch (err) {
+          failed.push({ id: record.id, error: err instanceof MemoryError ? err.message : 'Could not copy this record.' });
+        }
+      }
+      if (done.length) await this.commitNow(`import: ${done.length} Claude Code memories into ${scope}`);
+      return { done, failed };
+    });
   }
 
   /** The user writes active records directly from the panel; the review queue is for what agents and extraction write. */

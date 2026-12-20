@@ -14,6 +14,8 @@ import path from 'node:path';
 import { ConfigError } from './adapters/claude-code/project-config.ts';
 import {
   LAUNCH_AGENTS,
+  MEMORY_TYPES,
+  type MemoryImportRequest,
   type AgentStatusDTO,
   type AgentVanMemoryResponse,
   type ContextReport,
@@ -47,7 +49,7 @@ import type { EpisodeService } from './episodes.ts';
 import { handoffPrompt, workspaceStatus } from './handoff.ts';
 import type { Indexer } from './indexer.ts';
 import type { McpContext, McpServer } from './mcp.ts';
-import { MemoryError, type MemoryStore } from './memory-store.ts';
+import { MemoryError, type MemoryStore, slugify } from './memory-store.ts';
 import type { SearchIndex } from './search.ts';
 import type { SessionService } from './sessions.ts';
 import type { Notifier } from './notifier.ts';
@@ -607,13 +609,13 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
 
   // --- built-in memory (read-only) ---
 
-  app.get('/api/memory', async (): Promise<MemoryResponse> => {
+  const nativeMemory = async (): Promise<MemoryResponse> => {
     // Map the agent's project directory name to a working directory by looking at the sessions in it.
     const slug = (p: string) => p.replace(/[^A-Za-z0-9]/g, '-');
     const pathByDir = new Map<string, string>();
     for (const row of store.listSessions()) {
-      const cwd = row.cwd ?? row.summary?.cwd;
-      if (!row.transcriptPath || !cwd) continue;
+      const cwd = row.summary?.cwd ?? row.projectCwd ?? row.cwd;
+      if (row.agentKind !== 'claude-code' || !row.transcriptPath || !cwd) continue;
       const dir = path.basename(path.dirname(row.transcriptPath));
       // If the directory name derives from the path itself it's an exact match; otherwise the first one seen will do.
       if (slug(cwd) === dir || !pathByDir.has(dir)) pathByDir.set(dir, cwd);
@@ -629,13 +631,46 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
           dir: project.dir,
           path: pathByDir.get(project.dir) ?? null,
           index: project.index,
-          memories: project.memories.map((m) => ({ ...m, id: `${project.dir}/${m.file}`, projectDir: project.dir })),
+          memories: project.memories.map((m) => ({
+            ...m,
+            id: `${project.dir}/${m.file}`,
+            projectDir: project.dir,
+            revision: crypto.createHash('sha256').update(JSON.stringify([pathByDir.get(project.dir), m])).digest('hex'),
+            importName: slugify(m.name, 64),
+            importType: MEMORY_TYPES.find((type) => type === m.type) ?? 'reference',
+          })),
         });
       }
     }
     projects.sort((a, b) => b.memories.length - a.memories.length);
     return { projects, indexLimit };
-  });
+  };
+
+  app.get('/api/memory', nativeMemory);
+
+  app.post('/api/agentvan-memory/import', async (req: FastifyRequest<{ Body: MemoryImportRequest }>, reply) =>
+    guarded(reply, async () => {
+      const { projectDir, records, scope } = req.body ?? {};
+      if (!Array.isArray(records) || !records.length || (scope !== null && typeof scope !== 'string')) {
+        throw new MemoryError('Select records and a destination.');
+      }
+      // Resolve IDs only against a fresh adapter listing. Never open a path supplied by the client.
+      const project = (await nativeMemory()).projects.find((p) => p.dir === projectDir);
+      if (!project) throw new MemoryError('Select a valid project.');
+      const available = new Map(project.memories.map((m) => [m.id, m]));
+      const selected = records.map((item) => {
+        const record = available.get(item?.id);
+        if (!record || record.revision !== item.revision) {
+          throw new MemoryError('The selection changed on disk. Refresh and review it again.');
+        }
+        available.delete(record.id);
+        return record;
+      });
+      if (scope !== null) return memory.importNative(scope, selected);
+      if (!project.path) throw new MemoryError('Choose a destination for this project.');
+      return memory.importNative(await memory.resolveProject(project.path), selected);
+    }),
+  );
 
   // --- WebSocket ---
 

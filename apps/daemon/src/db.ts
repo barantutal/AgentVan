@@ -1,3 +1,4 @@
+import { type EpisodeContent, fold } from '@agentvan/shared';
 import Database from 'better-sqlite3';
 
 export type DB = Database.Database;
@@ -154,10 +155,42 @@ const MIGRATIONS: string[] = [
     NULLIF(cwd, '')
   );
   `,
+  `
+  -- Keep summaries separate from message counts and transcript reindexing.
+  CREATE VIRTUAL TABLE episodes_fts USING fts5(
+    folded, content='', contentless_delete=1, tokenize='trigram'
+  );
+  INSERT INTO episodes_fts(rowid, folded)
+    SELECT rowid, fold_text(episode_text(content)) FROM episodes WHERE content IS NOT NULL;
+
+  CREATE TRIGGER episodes_insert AFTER INSERT ON episodes WHEN new.content IS NOT NULL BEGIN
+    INSERT INTO episodes_fts(rowid, folded) VALUES (new.rowid, fold_text(episode_text(new.content)));
+  END;
+  CREATE TRIGGER episodes_update AFTER UPDATE OF content ON episodes BEGIN
+    DELETE FROM episodes_fts WHERE rowid = old.rowid;
+    INSERT INTO episodes_fts(rowid, folded)
+      SELECT new.rowid, fold_text(episode_text(new.content)) WHERE new.content IS NOT NULL;
+  END;
+  CREATE TRIGGER episodes_delete AFTER DELETE ON episodes BEGIN
+    DELETE FROM episodes_fts WHERE rowid = old.rowid;
+  END;
+  `,
 ];
+
+// Only index fields visible on the summary card. A damaged cache entry must not prevent startup.
+function episodeText(raw: string): string {
+  try {
+    const { title, goal, done, decisions, open, files } = JSON.parse(raw) as EpisodeContent;
+    return [title, goal, done, decisions, open, files].flat().filter((v) => typeof v === 'string').join('\n');
+  } catch {
+    return '';
+  }
+}
 
 export function openDb(file: string): DB {
   const db = new Database(file);
+  db.function('episode_text', { deterministic: true }, episodeText);
+  db.function('fold_text', { deterministic: true }, fold);
   db.pragma('journal_mode = WAL');
   db.pragma('synchronous = NORMAL');
   db.pragma('foreign_keys = ON');

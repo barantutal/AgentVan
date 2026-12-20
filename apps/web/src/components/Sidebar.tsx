@@ -232,13 +232,13 @@ function Row({
 
 const samePane = (a: Pane | null, b: Pane) => a?.kind === b.kind && a.id === b.id;
 
-/** Searches message content shortly after typing stops; stale responses are ignored. */
-function useMessageSearch(query: string, removedHistory: ReadonlySet<string>): { result: SearchResponse | null; searching: boolean } {
+/** Searches messages and summaries shortly after typing stops; stale responses are ignored. */
+function useContentSearch(query: string, removedHistory: ReadonlySet<string>): { result: SearchResponse | null; searching: boolean } {
   const [result, setResult] = useState<SearchResponse | null>(null);
   const [searching, setSearching] = useState(false);
 
   useEffect(() => {
-    const q = query.trim();
+    const q = query.trim().slice(0, 200);
     if (q.length < 3) {
       setResult(null);
       setSearching(false);
@@ -264,7 +264,7 @@ function useMessageSearch(query: string, removedHistory: ReadonlySet<string>): {
     };
   }, [query, removedHistory]);
 
-  return { result, searching };
+  return { result: result?.query === query.trim().slice(0, 200) ? result : null, searching };
 }
 
 function SessionsPanel() {
@@ -280,10 +280,11 @@ function SessionsPanel() {
   const episodes = useStore((s) => s.episodes);
 
   const [query, setQuery] = useState('');
+  const [expandedSummaries, setExpandedSummaries] = useState(false);
   const [collapsed, setCollapsed] = useState(loadCollapsed);
   const [folderLimits, setFolderLimits] = useState<Record<string, number>>({});
   const [removeTarget, setRemoveTarget] = useState<{ cwd: string; label: string } | null>(null);
-  const { result, searching } = useMessageSearch(query, removedHistory);
+  const { result, searching } = useContentSearch(query, removedHistory);
   const searchRef = useRef<HTMLInputElement>(null);
 
   // ⌘K / Ctrl+K focuses the search box. Listened for in the capture phase so a focused terminal doesn't swallow the key.
@@ -408,14 +409,17 @@ function SessionsPanel() {
     );
   };
 
-  const searchingMessages = query.trim().length >= 3;
+  const searchingContent = query.trim().length >= 3;
 
   return (
     <>
       <SearchBox
         value={query}
-        onChange={setQuery}
-        placeholder="Search sessions and messages"
+        onChange={(value) => {
+          setQuery(value);
+          setExpandedSummaries(false);
+        }}
+        placeholder="Search all sessions"
         inputRef={searchRef}
         shortcut
       />
@@ -541,16 +545,53 @@ function SessionsPanel() {
 
         {query && (
           <>
-            <SectionTitle count={result?.totalHits}>In messages</SectionTitle>
-            {!searchingMessages && <p className="px-3 py-1 text-xs text-muted">Type at least three letters to search messages.</p>}
-            {searchingMessages && searching && !result && <p className="px-3 py-1 text-xs text-muted">Searching…</p>}
-            {searchingMessages && result?.tooShort && (
-              <p className="px-3 py-1 text-xs text-muted">At least one term must be three letters or longer.</p>
+            {!searchingContent && <p className="px-3 py-1 text-xs text-muted">Type at least three characters to search messages and summaries.</p>}
+            {searchingContent && searching && !result && <p className="px-3 py-1 text-xs text-muted">Searching…</p>}
+            {searchingContent && result?.tooShort && (
+              <p className="px-3 py-1 text-xs text-muted">At least one term must be three characters or longer.</p>
             )}
-            {searchingMessages && result && !result.tooShort && result.sessions.length === 0 && (
+            {result && !result.tooShort && (
+              <>
+                <SectionTitle count={result.summaries.length}>In summaries</SectionTitle>
+                {result.summaries.length === 0 && <p className="px-3 py-1 text-xs text-muted">No matching summaries.</p>}
+                {result.summaries.slice(0, expandedSummaries ? undefined : 3).map((hit) => {
+                  const session = sessions[hit.sessionId];
+                  if (!session || removedHistory.has(session.id)) return null;
+                  return (
+                    <button
+                      key={hit.sessionId}
+                      type="button"
+                      onClick={() => activate({ kind: 'session', id: hit.sessionId, find: { query, summary: true } })}
+                      className="mb-1 block w-full rounded-lg px-2.5 py-1.5 text-left hover:bg-raised"
+                    >
+                      <span className="block truncate text-[13px]">{episodes[hit.sessionId]?.title || sessionTitle(session)}</span>
+                      <span className="block truncate text-[11.5px] text-faint">
+                        {[project(session.projectCwd ?? session.cwd), relativeTime(hit.at)].filter(Boolean).join(' · ')}
+                      </span>
+                      <span className="mt-1 line-clamp-2 break-words text-[11.5px] leading-snug text-muted">
+                        {hit.leading && '…'}<Highlight text={hit.text} ranges={hit.ranges} />{hit.trailing && '…'}
+                      </span>
+                    </button>
+                  );
+                })}
+                {result.summaries.length > 3 && (
+                  <button
+                    type="button"
+                    className="px-3 py-1 text-xs text-accent hover:underline"
+                    aria-expanded={expandedSummaries}
+                    onClick={() => setExpandedSummaries((expanded) => !expanded)}
+                  >
+                    {expandedSummaries ? 'Show fewer summaries' : `Show ${result.summaries.length - 3} more summaries`}
+                  </button>
+                )}
+                {expandedSummaries && result.summariesTruncated && <p className="px-3 text-xs text-faint">Showing the most recent summaries.</p>}
+                <SectionTitle count={result.totalHits}>In messages</SectionTitle>
+              </>
+            )}
+            {searchingContent && result && !result.tooShort && result.sessions.length === 0 && (
               <p className="px-3 py-1 text-xs text-muted">Not found in any message.</p>
             )}
-            {searchingMessages &&
+            {searchingContent &&
               result?.sessions.map((hit) => {
                 const session = sessions[hit.sessionId];
                 if (!session || removedHistory.has(session.id)) return null;
@@ -591,7 +632,7 @@ function SessionsPanel() {
                   </div>
                 );
               })}
-            {searchingMessages && result?.truncated && (
+            {searchingContent && result?.truncated && (
               <p className="px-3 py-1 text-xs text-faint">Too many matches; showing only the most recent.</p>
             )}
           </>

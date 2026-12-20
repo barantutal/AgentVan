@@ -488,7 +488,13 @@ export interface SearchSessionHit {
   snippets: SearchSnippet[];
 }
 
+export interface SearchSummaryHit extends Omit<SearchSnippet, 'itemId' | 'kind'> {
+  sessionId: string;
+}
+
 export interface SearchResponse {
+  summaries: SearchSummaryHit[];
+  summariesTruncated: boolean;
   query: string;
   /** No searchable term: all terms are shorter than three characters */
   tooShort: boolean;
@@ -500,7 +506,17 @@ export interface SearchResponse {
 
 // --- built-in memory (read-only) ---
 
+export interface MemoryImportRequest {
+  projectDir: string;
+  /** Null selects the source project's working directory, creating its card if needed. */
+  scope: string | null;
+  records: Array<{ id: string; revision: string }>;
+}
+
 export interface MemoryDTO {
+  revision: string;
+  importName: string;
+  importType: MemoryType;
   id: string;
   projectDir: string;
   file: string;
