@@ -5,14 +5,17 @@ import fastifyStatic from '@fastify/static';
 import Fastify, { type FastifyInstance } from 'fastify';
 import type { MobileSettings, PhoneSession, PhoneState } from '@agentvan/shared';
 import type { ServerDeps } from '../server.ts';
+import { toSessionDTO } from '../store.ts';
+import { taskRoutes, type TaskDeps } from './tasks.ts';
 import { Continue, promptText } from './continue.ts';
 import { Approvals } from './approvals.ts';
 import { Devices, LIFETIME, subscription, validOrigin } from './devices.ts';
 
 const COOKIE = '__Host-agentvan_phone';
-type Deps = Pick<ServerDeps, 'store' | 'sessions' | 'search' | 'config'> & {
-  terminals?: Pick<ServerDeps['terminals'], 'phoneInput'>;
-};
+type Deps = Pick<ServerDeps, 'store' | 'sessions' | 'search' | 'config'> &
+  TaskDeps & {
+    terminals?: Pick<ServerDeps['terminals'], 'phoneInput'>;
+  };
 
 function openSessions({ store }: Deps, control?: Continue) {
   const sessions: PhoneSession[] = [];
@@ -22,6 +25,7 @@ function openSessions({ store }: Deps, control?: Continue) {
     if (!s || s.origin !== 'panel' || s.terminalId !== t.id || t.agentKind !== s.agentKind) continue;
     const session: PhoneSession = {
       id: s.id,
+      terminalId: t.id,
       agent: s.agentKind,
       project: path.basename(t.cwd),
       title: (s.summary?.title || s.summary?.lastPrompt || '').slice(0, 160),
@@ -71,6 +75,7 @@ export async function phoneServer(deps: Deps, devices: Devices, approvals: Appro
       api.addHook('preHandler', async (req, reply) => {
         if (!devices.identify(req.cookies[COOKIE])) return reply.code(401).send({ error: 'Pair this device.' });
       });
+      taskRoutes(api, deps, (req) => (devices.origin === origin ? devices.identify(req.cookies[COOKIE]) : undefined));
       api.get('/state', async (req): Promise<PhoneState> => ({
         sessions: openSessions(deps, canContinue(req.cookies[COOKIE]) ? control : undefined),
         canContinue: canContinue(req.cookies[COOKIE]),
@@ -185,12 +190,13 @@ export function setupMobile(app: FastifyInstance, deps: Deps) {
       running: !!server,
       routing: devices.routing,
       pending: approvals.list().length,
-      devices: devices.active.map(({ id, name, paired, push, canContinue }) => ({
+      devices: devices.active.map(({ id, name, paired, push, canContinue, projects }) => ({
         id,
         name,
         paired,
         subscribed: !!push,
         canContinue: !!canContinue,
+        projects: (projects ?? []).map(({ id, path }) => ({ id, path })),
       })),
     };
   }
@@ -199,40 +205,52 @@ export function setupMobile(app: FastifyInstance, deps: Deps) {
     reply.header('cache-control', 'no-store');
     return settings();
   });
-  app.post<{ Body: { action: string; origin?: string; id?: string } }>('/api/mobile', async (req, reply) => {
-    reply.header('cache-control', 'no-store');
-    const { action, origin, id } = req.body ?? {};
-    if (changing) return reply.code(409).send({ error: 'Mobile settings are changing.' });
-    changing = true;
-    try {
-      if (action === 'enable' && validOrigin(origin) && !server) {
-        devices.enable(origin);
-        await start();
-      } else if (action === 'disable') {
-        devices.disable();
-        await stop();
-      } else if (server && action === 'pair') {
-        return devices.invite();
-      } else if (server && id && (action === 'allow-continue' || action === 'deny-continue')) {
-        devices.setContinue(id, action === 'allow-continue');
-      } else if (server && action === 'revoke' && id) {
-        devices.revoke(id);
-        if (!devices.active.length) approvals.release();
-      } else if (server && (action === 'pause' || action === 'resume')) {
-        devices.route(action === 'resume');
-        if (!devices.routing) approvals.release();
-      } else if (action === 'release') {
-        approvals.release();
-      } else {
-        return reply.code(400).send({ error: 'Use the HTTPS address from Tailscale Serve, without a path.' });
+  app.post<{ Body: { action: string; origin?: string; id?: string; project?: string } }>(
+    '/api/mobile',
+    async (req, reply) => {
+      reply.header('cache-control', 'no-store');
+      const { action, origin, id, project } = req.body ?? {};
+      if (changing) return reply.code(409).send({ error: 'Mobile settings are changing.' });
+      changing = true;
+      try {
+        if (action === 'enable' && validOrigin(origin) && !server) {
+          devices.enable(origin);
+          await start();
+        } else if (action === 'disable') {
+          devices.disable();
+          await stop();
+        } else if (server && action === 'pair') {
+          return devices.invite();
+        } else if (server && id && (action === 'allow-continue' || action === 'deny-continue')) {
+          devices.setContinue(id, action === 'allow-continue');
+        } else if (server && action === 'allow-project' && id && typeof project === 'string') {
+          if (
+            !path.isAbsolute(project) ||
+            !deps.store.listSessions().some((row) => toSessionDTO(row).projectCwd === project) ||
+            !devices.allowProject(id, project)
+          )
+            return reply.code(400).send({ error: 'Choose an available project from your session history.' });
+        } else if (server && action === 'remove-project' && id && typeof project === 'string') {
+          devices.removeProject(id, project);
+        } else if (server && action === 'revoke' && id) {
+          devices.revoke(id);
+          if (!devices.active.length) approvals.release();
+        } else if (server && (action === 'pause' || action === 'resume')) {
+          devices.route(action === 'resume');
+          if (!devices.routing) approvals.release();
+        } else if (action === 'release') {
+          approvals.release();
+        } else {
+          return reply.code(400).send({ error: 'Use the HTTPS address from Tailscale Serve, without a path.' });
+        }
+        return settings();
+      } catch {
+        if (action === 'enable' && !server && devices.origin && !devices.active.length) devices.disable();
+        return reply.code(500).send({ error: `Check the web build, port ${port} and AgentVan folder permissions.` });
+      } finally {
+        changing = false;
       }
-      return settings();
-    } catch {
-      if (action === 'enable' && !server && devices.origin && !devices.active.length) devices.disable();
-      return reply.code(500).send({ error: `Check the web build, port ${port} and AgentVan folder permissions.` });
-    } finally {
-      changing = false;
-    }
-  });
+    },
+  );
   return () => (server && devices.routing && devices.active.length ? approvals : undefined);
 }

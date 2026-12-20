@@ -1,11 +1,23 @@
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import {
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  renameSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs';
 import type { ServerResponse } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
 import type { EventEnvelope } from '@agentvan/shared';
+import { createCodexAdapter } from '../adapters/codex/index.ts';
+import { TerminalManager } from '../terminals.ts';
+import { Tmux } from '../tmux.ts';
 import { loadConfig } from '../config.ts';
 import { openDb } from '../db.ts';
 import { SearchIndex } from '../search.ts';
@@ -379,4 +391,138 @@ test('structured Claude questions use the original input and cannot be answered 
   devices.setContinue(device.id, false);
   assert.deepEqual(approvals.list(), []);
   assert.equal(await pending, undefined);
+});
+
+async function taskFixture(t: TestContext) {
+  const f = fixture(t);
+  const { devices, config, store, sessions } = f;
+  const cwd = join(realpathSync(config.home), 'example');
+  mkdirSync(cwd);
+  const token = devices.pair(devices.invite().code, 'Phone')!;
+  const device = devices.identify(token)!.id;
+  const auth = { ...headers, cookie: '__Host-agentvan_phone=' + token };
+  const codex = createCodexAdapter({ port: config.port });
+  codex.detect = async () => ({ installed: true });
+  const other = { ...codex, detect: async () => ({ installed: false }) };
+  const adapters = new Map([
+    ['codex', codex],
+    ['gemini', other],
+  ]);
+  const tmux = new Tmux('unused', 'unused', join(config.home, 'tmux.conf'));
+  const launches: Parameters<Tmux['newSession']>[0][] = [];
+  tmux.newSession = async (o) => {
+    launches.push(o);
+  };
+  const terminals = new TerminalManager(tmux, store, sessions, adapters);
+  const app = await phoneServer({ ...f, adapters, terminals }, devices, f.approvals);
+  t.after(() => app.close());
+  const options = async () => (await app.inject({ headers: auth, url: '/api/tasks/options' })).json();
+  const post = (payload: Record<string, unknown>) =>
+    app.inject({ method: 'POST', headers: auth, url: '/api/tasks', payload });
+  return { ...f, app, auth, cwd, launches, options, post, device, codex };
+}
+
+test('New task requires a separate desktop grant and only exposes available projects to that device', async (t) => {
+  const { app, config, devices, device, options, cwd, auth } = await taskFixture(t);
+  assert.equal((await app.inject({ headers, url: '/api/tasks/options' })).statusCode, 401);
+  for (const url of ['/api/terminals', '/api/projects', '/api/mobile'])
+    assert.equal((await app.inject({ url, headers: auth })).statusCode, 404);
+  devices.setContinue(device, true);
+  assert.deepEqual((await options()).projects, []);
+  const second = devices.pair(devices.invite().code, 'Tablet')!;
+  assert.ok(devices.allowProject(device, cwd));
+  const restored = new Devices(config.home);
+  assert.equal(restored.active.find((d) => d.id === device)?.projects?.[0]?.path, cwd);
+  const form = await options();
+  assert.deepEqual(form.agents, ['codex']);
+  assert.deepEqual(form.projects, [{ id: form.projects[0].id, name: 'example' }]);
+  assert.ok(!JSON.stringify(form).includes(config.home));
+  const response = await app.inject({
+    url: '/api/tasks/options',
+    headers: { ...headers, cookie: '__Host-agentvan_phone=' + second },
+  });
+  assert.deepEqual(response.json().projects, []);
+  devices.removeProject(device, form.projects[0].id);
+  assert.deepEqual((await options()).projects, []);
+});
+
+test('New task creates one workspace-write Codex tab and resolves the session after the first hook', async (t) => {
+  const { devices, device, cwd, options, post, launches, sessions, env, app, auth } = await taskFixture(t);
+  devices.allowProject(device, cwd);
+  const form = await options();
+  const body = {
+    ticket: form.ticket,
+    project: form.projects[0].id,
+    agent: 'codex',
+    prompt: 'Review the tests.\nSummarize findings.',
+  };
+  for (const extra of [
+    { agent: 'shell' },
+    { agent: 'gemini' },
+    { permissionMode: 'auto' },
+    { cwd },
+    { resumeSessionId: id },
+    { prompt: ' ' },
+    { prompt: '--help' },
+    { prompt: ' /clear' },
+    { prompt: '!command' },
+    { prompt: 'a\u001bb' },
+    { prompt: 'a'.repeat(4001) },
+  ])
+    assert.equal((await post({ ...body, ...extra })).statusCode, 400);
+  assert.equal((await post({ ...body, project: cwd })).statusCode, 403);
+  assert.equal(launches.length, 0);
+  const results = await Promise.all([post(body), post(body)]);
+  assert.deepEqual(results.map((r) => r.statusCode).sort(), [200, 409]);
+  assert.equal(launches.length, 1);
+  const launch = launches[0]!;
+  assert.equal(launch.cwd, cwd);
+  assert.ok(launch.shellCommand?.includes(body.prompt));
+  assert.ok(launch.shellCommand?.includes('workspace-write'));
+  assert.ok(launch.shellCommand?.includes('on-request'));
+  assert.deepEqual(results.find((r) => r.statusCode === 200)!.json(), { terminalId: launch.id });
+  const nextId = '01812345-9da3-7801-a345-111111113333';
+  sessions.handleEvent({
+    ...env,
+    terminalId: launch.id,
+    cwd,
+    session: { agentKind: 'codex', agentSessionId: nextId },
+    event: { kind: 'turn.started', prompt: body.prompt },
+  });
+  const state = (await app.inject({ url: '/api/state', headers: auth })).json();
+  assert.equal(state.sessions.find((s: { id: string }) => s.id === nextId).terminalId, launch.id);
+  assert.equal(state.canContinue, false);
+});
+
+test('New task fails closed when a project changes, a grant is revoked mid-launch or the CLI fails', async (t) => {
+  const { devices, device, cwd, options, post, launches, codex, store } = await taskFixture(t);
+  devices.allowProject(device, cwd);
+  const task = async () => {
+    const { ticket, projects } = await options();
+    return { ticket, project: projects[0].id, agent: 'codex', prompt: 'Review tests' };
+  };
+  const original = await task();
+  renameSync(cwd, cwd + '-old');
+  mkdirSync(cwd);
+  assert.equal((await post(original)).statusCode, 403);
+  assert.deepEqual((await options()).projects, []);
+  devices.allowProject(device, cwd);
+  const pending = await task();
+  codex.detect = async () => {
+    devices.removeProject(device, pending.project);
+    return { installed: true };
+  };
+  assert.equal((await post(pending)).statusCode, 409);
+  assert.equal(launches.length, 0);
+  assert.equal(store.listTerminals({ openOnly: true }).length, 1);
+  codex.detect = async () => ({ installed: true });
+  devices.allowProject(device, cwd);
+  const failed = await task();
+  codex.buildLaunch = () => {
+    throw new Error('private ' + cwd);
+  };
+  const result = await post(failed);
+  assert.equal(result.statusCode, 409);
+  assert.ok(!result.body.includes(cwd));
+  assert.equal(launches.length, 0);
 });

@@ -6,12 +6,14 @@ import type { PairingCode } from '@agentvan/shared';
 import { WAIT_SECONDS } from './approvals.ts';
 
 export const LIFETIME = 90 * 86400;
+type Project = { id: string; path: string; directory: string };
 type Device = {
   id: string;
   name: string;
   paired: number;
   hash: string;
   canContinue?: boolean;
+  projects?: Project[];
   push?: PushSubscription;
 };
 type Settings = {
@@ -54,6 +56,21 @@ export function subscription(value: unknown): PushSubscription | null {
   )
     return null;
   return { endpoint: url.href, keys: { auth: keys.auth, p256dh: keys.p256dh } };
+}
+
+// Pin the selected directory so a replaced folder or retargeted symlink needs a fresh grant.
+function directory(cwd: string) {
+  try {
+    if (!path.isAbsolute(cwd) || cwd.trim() !== cwd || fs.realpathSync(cwd) !== cwd) return;
+    const stat = fs.statSync(cwd, { bigint: true });
+    if (stat.isDirectory()) return [stat.dev, stat.ino, stat.birthtimeNs].join('/');
+  } catch {
+    return;
+  }
+}
+
+export function available(project: Project) {
+  return directory(project.path) === project.directory;
 }
 
 export class Devices {
@@ -146,6 +163,32 @@ export class Devices {
 
   setContinue(id: string, canContinue: boolean) {
     this.save({ ...this.data!, devices: this.active.map((d) => (d.id === id ? { ...d, canContinue } : d)) });
+  }
+
+  allowProject(id: string, cwd: string) {
+    const device = this.active.find((d) => d.id === id);
+    if (!device) return false;
+    let real: string;
+    try {
+      real = fs.realpathSync(cwd);
+    } catch {
+      return false;
+    }
+    const key = directory(real);
+    if (!key) return false;
+    const projects = (device.projects ?? []).filter((p) => p.path !== real);
+    projects.push({ id: randomUUID(), path: real, directory: key });
+    this.save({ ...this.data!, devices: this.active.map((d) => (d.id === id ? { ...d, projects } : d)) });
+    return true;
+  }
+
+  removeProject(id: string, project: string) {
+    this.save({
+      ...this.data!,
+      devices: this.active.map((d) =>
+        d.id === id ? { ...d, projects: d.projects?.filter((p) => p.id !== project) } : d,
+      ),
+    });
   }
 
   subscribe(id: string, push?: PushSubscription) {

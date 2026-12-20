@@ -56,7 +56,7 @@ export class TerminalManager {
     private readonly adapters: Map<string, AgentAdapter>,
   ) {}
 
-  async create(req: LaunchRequest): Promise<LaunchResponse> {
+  async create(req: LaunchRequest, stillAllowed?: () => boolean): Promise<LaunchResponse> {
     const agentKind = req.agentKind ?? 'claude-code';
     if (agentKind === 'shell') return this.createShell(req.cwd);
 
@@ -119,6 +119,8 @@ export class TerminalManager {
       permissionMode: req.permissionMode,
       codexDisplayMode: req.codexDisplayMode,
     };
+    // Agent detection may have yielded while the desktop revoked a phone's project.
+    if (stillAllowed && !stillAllowed()) throw new LaunchError('Task access changed.');
     this.store.saveTerminal(terminal, launch);
     await this.start(adapter, terminal, launch, { resume: req.resumeSessionId, initialPrompt: req.prompt });
     return { terminal: this.store.getTerminal(terminal.id) ?? terminal, sessionId };
