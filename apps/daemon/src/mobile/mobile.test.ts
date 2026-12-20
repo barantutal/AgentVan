@@ -663,3 +663,47 @@ test('Review marks incomplete previews and omits binary payloads', () => {
   assert.equal(preview(header + '+a\n'.repeat(1800)).truncated, true);
   assert.equal(preview(header + 'a'.repeat(100000)).truncated, true);
 });
+
+test('Codex stays busy across compaction and ignores late Stop and SessionEnd hooks', async (t) => {
+  const f = fixture(t);
+  const { devices, sessions, store } = f;
+  const codex = createCodexAdapter({ port: f.config.port });
+  const hooks = (name: string, body: object = {}) => {
+    const [event] = codex.parseEvent(
+      { session_id: id, hook_event_name: name, ...body },
+      { 'x-agentvan-terminal': terminalId },
+    );
+    sessions.handleEvent(event!);
+  };
+  const app = await phoneServer({ ...f, terminals: { phoneInput: async () => false } }, devices, f.approvals);
+  t.after(() => app.close());
+  const token = devices.pair(devices.invite().code, 'Phone')!;
+  devices.setContinue(devices.identify(token)!.id, true);
+  const auth = { ...headers, cookie: '__Host-agentvan_phone=' + token };
+  const current = async () => (await app.inject({ url: '/api/state', headers: auth })).json<PhoneState>().sessions[0]!;
+
+  hooks('UserPromptSubmit', { turn_id: 'a' });
+  hooks('PostToolUse', { turn_id: 'a' });
+  hooks('SessionStart', { source: 'compact' });
+  assert.equal((await current()).status, 'working');
+  hooks('SessionStart', { source: 'startup' });
+  hooks('PostToolUse', { turn_id: 'a' });
+  assert.equal((await current()).action?.kind, 'stop');
+  hooks('PermissionRequest', { turn_id: 'a' });
+  hooks('SessionStart', { source: 'compact' });
+  assert.equal((await current()).status, 'needs_permission');
+  assert.equal((await current()).action, undefined);
+  hooks('PostToolUse', { turn_id: 'a' });
+  hooks('Stop', { turn_id: 'a' });
+  assert.equal((await current()).action?.kind, 'message');
+
+  hooks('UserPromptSubmit', { turn_id: 'b' });
+  hooks('Stop', { turn_id: 'a' });
+  assert.equal((await current()).status, 'working');
+  hooks('SessionEnd', { session_id: '01812345-9da3-7801-a345-111111113333' });
+  assert.equal(store.getTerminal(terminalId)?.currentSessionId, id);
+  assert.equal((await current()).action?.kind, 'stop');
+  hooks('Stop', { turn_id: 'b' });
+  hooks('PostToolUse', { turn_id: 'a' });
+  assert.equal((await current()).action?.kind, 'message');
+});

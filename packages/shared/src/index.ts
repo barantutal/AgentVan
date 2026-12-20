@@ -43,6 +43,8 @@ export interface SessionRef {
 
 export interface EventEnvelope {
   session: SessionRef;
+  /** Native turn identity when supplied by the agent. */
+  turnId?: string;
   terminalId: string | null;
   cwd: string | null;
   transcriptPath: string | null;

@@ -13,6 +13,9 @@ export interface StatusState {
 export function reduceStatus(state: StatusState, event: AgentEvent, at: string): StatusState {
   switch (event.kind) {
     case 'session.started':
+      // A CLI can reload its context in the middle of a turn, including while asking permission.
+      if (event.source === 'compact') return state;
+      if (event.source === 'new' && (state.status === 'working' || state.status === 'needs_permission')) return state;
       return { status: 'waiting', unread: false, attention: null };
 
     case 'turn.started':
@@ -36,6 +39,7 @@ export function reduceStatus(state: StatusState, event: AgentEvent, at: string):
       return state;
 
     case 'turn.ended':
+      if (state.status === 'ended') return state;
       return { status: 'waiting', unread: true, attention: null };
 
     case 'turn.failed':
