@@ -423,9 +423,6 @@ function App() {
                   Settings → Mobile approvals.
                 </p>
               )}
-              {!request && data.canContinue && !['claude-code', 'codex'].includes(session.agent) && (
-                <p>Continue is available for Claude Code and Codex sessions.</p>
-              )}
             </>
           )}
         </>

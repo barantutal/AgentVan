@@ -70,6 +70,12 @@ test('Gemini install writes hooks and MCP memory config in system defaults files
     const neutral = JSON.parse(fs.readFileSync(path.join(dir, 'gemini-settings.json'), 'utf8'));
     const withKey = JSON.parse(fs.readFileSync(path.join(dir, 'gemini-settings-apikey.json'), 'utf8'));
 
+    const extension = path.join(dir, 'gemini-hooks');
+    const manifest = JSON.parse(fs.readFileSync(path.join(extension, 'gemini-extension.json'), 'utf8'));
+    const hooks = JSON.parse(fs.readFileSync(path.join(extension, 'hooks', 'hooks.json'), 'utf8'));
+    assert.equal(manifest.name, 'agentvan-hooks');
+    assert.deepEqual(hooks, { hooks: neutral.hooks });
+    assert.match(hooks.hooks.BeforeAgent[0].hooks[0].command, /^if \[ -n "\$\{AGENTVAN_TERMINAL_ID:-\}"/);
     assert.equal(neutral.selectedAuthType, undefined);
     assert.equal(withKey.selectedAuthType, 'gemini-api-key');
     assert.equal(withKey.security.auth.selectedType, 'gemini-api-key');
