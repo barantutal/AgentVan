@@ -1,6 +1,6 @@
 {
   "name": "agentvan-workspace",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "description": "Local-first session panel, cross-session memory store, and Git worktree orchestrator for coding agents",
   "license": "MIT",

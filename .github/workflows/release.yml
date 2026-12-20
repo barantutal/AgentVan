@@ -41,6 +41,19 @@ jobs:
       - run: npm ci
       - run: npm run check
 
+      - name: Pack CLI for GitHub Releases
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          npm pack -w agentvan
+          mv "agentvan-${GITHUB_REF_NAME#v}.tgz" AgentVan-cli.tgz
+
+      - uses: actions/upload-artifact@v4
+        if: startsWith(github.ref, 'refs/tags/v')
+        with:
+          name: release-cli
+          path: AgentVan-cli.tgz
+          if-no-files-found: error
+
   build-mac:
     name: Build macOS (arm64 + x64)
     needs: check
@@ -186,7 +199,7 @@ jobs:
             Or run directly in your browser without cloning:
 
             ```bash
-            npx agentvan
+            npx https://github.com/barantutal/AgentVan/releases/download/${{ github.ref_name }}/AgentVan-cli.tgz
             ```
 
             ### Prerequisites

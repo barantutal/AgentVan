@@ -49,10 +49,10 @@ brew install --cask barantutal/agentvan/agentvan
 With **Node.js `22+`** and **`tmux`** installed, launch the local daemon and open the authenticated browser panel in one command without cloning the repository:
 
 ```bash
-npx agentvan
+npx https://github.com/barantutal/AgentVan/releases/latest/download/AgentVan-cli.tgz
 ```
 
-Useful CLI flags: `npx agentvan --port 4777`, `--home ~/.agentvan`, `--no-open`, `--help` (or install globally with `npm install -g agentvan` and run `agentvan`).
+Append `--port 4777`, `--home ~/.agentvan`, `--no-open`, or `--help` to the command as needed.
 
 ### Download Prebuilt Desktop App
 

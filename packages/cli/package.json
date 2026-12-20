@@ -1,6 +1,6 @@
 {
   "name": "agentvan",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Local-first session panel, cross-session memory engine, and Git worktree orchestrator for coding agents",
   "license": "MIT",
   "author": "Baran Tutal",

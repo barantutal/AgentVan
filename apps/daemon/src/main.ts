@@ -115,7 +115,7 @@ async function main() {
   const extractor = summarizer && config.extraction.auto ? new Extractor(summarizer, memory, requireMemoryApproval) : null;
   const episodes = new EpisodeService(db, store, search, adapters, memory, summarizer, config.summaries, extractor);
   const memoryChanged = () => store.emit('change', { type: 'memory' });
-  const mcp = new McpServer(memory, db, '0.1.0', memoryChanged, requireMemoryApproval);
+  const mcp = new McpServer(memory, db, '0.2.0', memoryChanged, requireMemoryApproval);
   sessions.onEnded = (id) => episodes.onSessionEnded(id);
 
   const notifier = new Notifier(store, settings);
