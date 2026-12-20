@@ -3,8 +3,10 @@ import path from 'node:path';
 import cookie from '@fastify/cookie';
 import fastifyStatic from '@fastify/static';
 import Fastify, { type FastifyInstance, type FastifyRequest } from 'fastify';
-import type { MobileSettings, PhoneSession, PhoneState } from '@agentvan/shared';
+import type { MobileSettings, PhoneSession, PhoneState, ProviderUsage } from '@agentvan/shared';
 import type { ServerDeps } from '../server.ts';
+import { claudeUsage } from '../adapters/claude-code/usage.ts';
+import { batteryMonitor } from './battery.ts';
 import { toSessionDTO } from '../store.ts';
 import { reviewRoutes, type ReviewDeps } from './review.ts';
 import { taskRoutes, type TaskDeps } from './tasks.ts';
@@ -16,6 +18,7 @@ const COOKIE = '__Host-agentvan_phone';
 type Deps = Pick<ServerDeps, 'store' | 'sessions' | 'search' | 'config'> &
   TaskDeps &
   ReviewDeps & {
+    devices?: Devices;
     terminals?: Pick<ServerDeps['terminals'], 'phoneInput'>;
   };
 
@@ -43,7 +46,11 @@ function openSessions({ store }: Deps, control?: Continue, reviews?: { id: strin
 }
 
 // A separate loopback listener. Never mount the desktop router, /auth, hooks, MCP or WebSockets here.
-export async function phoneServer(deps: Deps, devices: Devices, approvals: Approvals) {
+export async function phoneServer(
+  deps: Deps, devices: Devices, approvals: Approvals,
+  latestClaude: () => ProviderUsage | undefined = () => undefined,
+) {
+  const battery = batteryMonitor();
   const app = Fastify({ logger: false, bodyLimit: 8192 });
   const control = deps.terminals && new Continue(deps.store, deps.terminals);
   const canContinue = (token?: string) => devices.identify(token)?.canContinue === true;
@@ -85,6 +92,12 @@ export async function phoneServer(deps: Deps, devices: Devices, approvals: Appro
       api.get('/state', async (req): Promise<PhoneState> => {
         const device = identify(req)!;
         const reviews = device.reviews ?? [];
+        const now = Date.now();
+        const usage = [deps.store.latestCodexUsage(now), latestClaude()].flatMap(report => {
+          if (!report) return [];
+          const windows = report.windows.filter(w => w.resetsAt > now);
+          return windows.length ? [{ ...report, windows }] : [];
+        });
         return {
           reviews: projectNames(reviews),
           sessions: openSessions(deps, device.canContinue ? control : undefined, reviews),
@@ -92,7 +105,9 @@ export async function phoneServer(deps: Deps, devices: Devices, approvals: Appro
           approvals: approvals.list().filter((a) => !a.questions || device.canContinue),
           publicKey: devices.publicKey,
           subscribed: !!device.push,
-          now: Date.now(),
+          battery: battery(now),
+          usage,
+          now,
         };
       });
       api.get<{ Params: { id: string } }>('/messages/:id', async (req, reply) => {
@@ -167,7 +182,19 @@ export async function phoneServer(deps: Deps, devices: Devices, approvals: Appro
 }
 
 export function setupMobile(app: FastifyInstance, deps: Deps) {
-  const devices = new Devices(deps.config.home);
+  const devices = deps.devices ?? new Devices(deps.config.home);
+  let latestClaude: ProviderUsage | undefined;
+  // Desktop hook only. Status line updates must not affect session activity or enter the event log.
+  app.post('/hooks/claude-usage', { bodyLimit: 1024 }, async (req, reply) => {
+    const id = req.headers['x-agentvan-terminal'];
+    if (typeof id === 'string' && devices.active.length) {
+      const terminal = deps.store.getTerminal(id);
+      if (terminal?.agentKind === 'claude-code' && !terminal.closedAt) {
+        latestClaude = claudeUsage(req.body, Date.now()) ?? latestClaude;
+      }
+    }
+    return reply.code(204).send();
+  });
   const approvals = new Approvals(
     deps.store,
     deps.sessions,
@@ -179,12 +206,13 @@ export function setupMobile(app: FastifyInstance, deps: Deps) {
   let changing = false;
   const stop = async () => {
     approvals.release();
+    latestClaude = undefined;
     await server?.close();
     server = undefined;
   };
   const start = async () => {
     if (!fs.existsSync(path.join(deps.config.webDist, 'phone/index.html'))) throw new Error('Missing phone build');
-    const listener = await phoneServer(deps, devices, approvals);
+    const listener = await phoneServer(deps, devices, approvals, () => latestClaude);
     await listener.listen({ host: '127.0.0.1', port });
     server = listener;
   };

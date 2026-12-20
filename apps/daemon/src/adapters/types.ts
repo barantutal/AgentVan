@@ -9,6 +9,7 @@ import type {
   LaunchServerKind,
   LoadSelection,
   PermissionMode,
+  ProviderUsage,
   ProjectConfigChange,
   ProjectConfigDTO,
   TranscriptItem,
@@ -16,6 +17,7 @@ import type {
 
 /** Session summary derived incrementally from the transcript. Agent-independent. */
 export interface TranscriptSummary {
+  usage?: ProviderUsage;
   title: string | null;
   firstPrompt: string | null;
   lastPrompt: string | null;

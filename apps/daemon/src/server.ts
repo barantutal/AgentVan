@@ -1,3 +1,4 @@
+import type { Devices } from './mobile/devices.ts';
 import { setupMobile } from './mobile/server.ts';
 import type { MemoryReviews } from './memory-review.ts';
 import type { ReviewRequest, ReviewAction } from '@agentvan/shared';
@@ -79,6 +80,7 @@ export interface ServerDeps {
   settings: Settings;
   notifier: Notifier;
   sleep?: SleepController;
+  devices?: Devices;
 }
 
 function safeEqual(a: string, b: string): boolean {

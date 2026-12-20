@@ -5,6 +5,7 @@ import path from 'node:path';
 import { promisify } from 'node:util';
 import type { AgentAdapter, InstallContext, LaunchOptions, LaunchSpec } from '../types.ts';
 import { defaultBinDirs, findBin } from '../../util.ts';
+import { addUsageStatusLine } from './usage.ts';
 import { parseHook } from './hooks.ts';
 import { inspectTranscript } from './inspect.ts';
 import { listNativeMemory } from './memory.ts';
@@ -20,6 +21,7 @@ const SESSION_FILE = /^[^/]+\/[^/]+\.jsonl$/;
 
 export function createClaudeCodeAdapter(opts: {
   projectsDir: string;
+  usagePort?: () => number | undefined;
   pluginDir: string;
   mcpConfigPath: string;
   /** Directory holding the original versions of project settings files */
@@ -82,6 +84,8 @@ export function createClaudeCodeAdapter(opts: {
         // all load upfront (measured: 191,274 tokens instead of 18,043).
         else args.push('--tools', CORE_TOOLS.join(','), '--no-chrome');
       }
+      const port = opts.usagePort?.();
+      if (port) addUsageStatusLine(args, o.cwd, path.dirname(opts.projectsDir), port);
       // Everything after `--` is the prompt; a prompt starting with a dash isn't taken for a flag.
       if (o.initialPrompt?.trim()) args.push('--', o.initialPrompt);
       return { command: bin, args };
