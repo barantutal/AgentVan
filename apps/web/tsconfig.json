@@ -5,5 +5,5 @@
     "jsx": "react-jsx",
     "types": ["vite/client"]
   },
-  "include": ["src", "vite.config.ts", "../../packages/shared/src"]
+  "include": ["src", "phone", "vite.config.ts", "../../packages/shared/src"]
 }

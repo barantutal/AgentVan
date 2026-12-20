@@ -1146,3 +1146,42 @@ export interface MemoryReview {
 }
 export type ReviewAction = { action: 'stop' } | { action: 'apply' | 'undo'; ids: string[] };
 export type ReviewSummary = Pick<MemoryReview, 'id' | 'started' | 'status'>;
+
+/** The phone receives a limited view of open panel sessions. */
+export interface PhoneSession {
+  id: string;
+  agent: AgentKind;
+  project: string;
+  title: string;
+  status: SessionStatus;
+  question?: string;
+  updated: string;
+}
+
+export interface PhoneApproval {
+  id: string;
+  sessionId: string;
+  tool: string;
+  cwd: string;
+  input: string;
+  expires: number;
+}
+
+export interface PhoneState {
+  sessions: PhoneSession[];
+  approvals: PhoneApproval[];
+  publicKey: string;
+  subscribed: boolean;
+  now: number;
+}
+
+export interface MobileSettings {
+  origin: string | null;
+  port: number;
+  running: boolean;
+  routing: boolean;
+  devices: { id: string; name: string; paired: number; subscribed: boolean }[];
+  pending: number;
+}
+
+export interface PairingCode { code: string; expires: number }

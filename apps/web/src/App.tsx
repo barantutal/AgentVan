@@ -3,6 +3,7 @@ import { type DragEvent, useCallback, useEffect, useMemo, useRef, useState } fro
 import { Icon } from './components/Icon.tsx';
 import { Launcher } from './components/Launcher.tsx';
 import { OrchestrationPanel } from './components/OrchestrationPanel.tsx';
+import { MobilePending } from './components/MobilePanel.tsx';
 import { SettingsDialog } from './components/SettingsDialog.tsx';
 import { ShortcutsDialog } from './components/ShortcutsDialog.tsx';
 import { SessionSwitcher } from './components/SessionSwitcher.tsx';
@@ -876,6 +877,7 @@ export function App() {
     <div className="flex h-full">
       <Sidebar />
       <Workspace />
+      {waiting > 0 && <MobilePending />}
       {launcher && <Launcher key={launcher.kind ?? launcher.resumeSessionId ?? `new:${launcher.note ?? ''}`} preset={launcher} />}
       {settingsOpen && <SettingsDialog />}
       {shortcutsOpen && <ShortcutsDialog onClose={() => setShortcutsOpen(false)} />}

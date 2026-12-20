@@ -1,0 +1,401 @@
+import React, { useEffect, useRef, useState } from 'react';
+import { createRoot } from 'react-dom/client';
+import type { PhoneApproval, PhoneSession, PhoneState } from '@agentvan/shared';
+import './style.css';
+
+const fragment = new URLSearchParams(location.hash.slice(1));
+if (location.hash) history.replaceState(null, '', '/');
+const labels: Record<string, string> = {
+  working: 'Working',
+  waiting: 'Ready',
+  needs_permission: 'On desktop',
+  starting: 'Starting',
+  error: 'Error',
+  ended: 'Ended',
+  unknown: 'Unknown',
+};
+const agents: Record<string, string> = {
+  'claude-code': 'Claude Code',
+  codex: 'Codex',
+  gemini: 'Gemini',
+  antigravity: 'Antigravity',
+};
+const appleBrowser = /iPhone|iPad/.test(navigator.userAgent) && !matchMedia('(display-mode: standalone)').matches;
+const canPush = 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window;
+if (canPush) void navigator.serviceWorker.register('/sw.js').catch(() => {});
+
+class Unpaired extends Error {}
+async function api<T>(path: string, method = 'GET', body?: unknown): Promise<T> {
+  const response = await fetch(path, {
+    method,
+    cache: 'no-store',
+    signal: AbortSignal.timeout(9000),
+    headers: body ? { 'Content-Type': 'application/json' } : {},
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  if (response.status === 401) throw new Unpaired();
+  if (!response.ok) throw new Error((await response.json().catch(() => null))?.error || 'Could not reach AgentVan.');
+  return response.json();
+}
+
+function Pair({ refresh }: { refresh: () => void }) {
+  const [code, setCode] = useState(fragment.get('pair') || '');
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+  return (
+    <form
+      onSubmit={async (event) => {
+        event.preventDefault();
+        setBusy(true);
+        try {
+          const name = new FormData(event.currentTarget).get('name');
+          await api('/pair', 'POST', { code, name });
+          fragment.delete('pair');
+          refresh();
+        } catch (err) {
+          setError((err as Error).message);
+        } finally {
+          setBusy(false);
+        }
+      }}
+    >
+      <small>Mobile approvals</small>
+      <h1>Pair your phone</h1>
+      {appleBrowser && (
+        <aside>For alerts, tap Share → Add to Home Screen, then open AgentVan from there before pairing.</aside>
+      )}
+      <p>On your computer, open Settings → Mobile approvals → Pair phone.</p>
+      <label>
+        Device name
+        <input
+          name="name"
+          defaultValue={/iPhone|iPad|Android/.exec(navigator.userAgent)?.[0] || 'Phone'}
+          maxLength={40}
+        />
+      </label>
+      <label>
+        One-time code
+        <input
+          inputMode="numeric"
+          autoComplete="one-time-code"
+          placeholder="8 digits"
+          value={code}
+          onChange={(e) => setCode(e.target.value.replace(/\D/g, '').slice(0, 8))}
+        />
+      </label>
+      <button className="primary" disabled={busy || code.length !== 8}>
+        Pair this device
+      </button>
+      {error && <aside role="alert">{error}</aside>}
+    </form>
+  );
+}
+
+async function push(state: PhoneState) {
+  if (state.subscribed) {
+    await api('/api/push', 'DELETE');
+    await (await navigator.serviceWorker.ready).pushManager.getSubscription().then((s) => s?.unsubscribe());
+    return;
+  }
+  if ((await Notification.requestPermission()) !== 'granted')
+    throw new Error('Allow notifications in your device settings.');
+  const worker = await navigator.serviceWorker.register('/sw.js');
+  await navigator.serviceWorker.ready;
+  const manager = worker.pushManager;
+  const current = await manager.getSubscription();
+  const key = Uint8Array.from(atob(state.publicKey.replace(/-/g, '+').replace(/_/g, '/')), (c) => c.charCodeAt(0));
+  if (current) await current.unsubscribe();
+  const sub = await manager.subscribe({ userVisibleOnly: true, applicationServerKey: key });
+  await api('/api/push', 'POST', sub.toJSON());
+}
+
+type Message = { kind: 'user' | 'assistant'; text: string };
+function Conversation({ session }: { session: PhoneSession }) {
+  const [messages, setMessages] = useState<Message[]>();
+  const [show, setShow] = useState(false);
+  const [error, setError] = useState(false);
+  useEffect(() => {
+    if (!show) return;
+    let active = true;
+    setError(false);
+    api<Message[]>('/api/messages/' + encodeURIComponent(session.id)).then(
+      (result) => {
+        if (active) setMessages(result);
+      },
+      () => {
+        if (active) setError(true);
+      },
+    );
+    return () => {
+      active = false;
+    };
+  }, [session.id, session.updated, show]);
+  return (
+    <details onToggle={(e) => setShow(e.currentTarget.open)}>
+      <summary>Recent messages</summary>
+      {error ? (
+        <p>Messages unavailable.</p>
+      ) : !messages ? (
+        <p>Loading…</p>
+      ) : !messages.length ? (
+        <p>No messages indexed yet.</p>
+      ) : (
+        messages.map((m, i) => (
+          <article key={i}>
+            <small>{m.kind === 'user' ? 'You' : 'Agent'}</small>
+            <div>{m.text}</div>
+          </article>
+        ))
+      )}
+    </details>
+  );
+}
+
+function Review({
+  request,
+  skew,
+  disabled,
+  decide,
+}: {
+  request: PhoneApproval;
+  skew: number;
+  disabled: boolean;
+  decide: (decision: 'allow' | 'deny') => void;
+}) {
+  const [now, setNow] = useState(Date.now());
+  useEffect(() => {
+    const timer = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, []);
+  const left = Math.max(0, Math.ceil((request.expires - now - skew) / 1000));
+  return (
+    <>
+      <aside>{left ? `Returns to desktop in ${left}s` : 'Request expired'}</aside>
+      <h2>{request.tool}</h2>
+      <p className="path">{request.cwd}</p>
+      <pre dir="ltr">{request.input}</pre>
+      <div className="actions">
+        <button className="reject" disabled={!left || disabled} onClick={() => decide('deny')}>
+          Reject
+        </button>
+        <button className="primary" disabled={!left || disabled} onClick={() => decide('allow')}>
+          Approve once
+        </button>
+      </div>
+    </>
+  );
+}
+
+type Selection = { request: string } | { session: string };
+function App() {
+  const [data, setData] = useState<PhoneState>();
+  const [paired, setPaired] = useState<boolean>();
+  const [offline, setOffline] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [notice, setNotice] = useState('');
+  const [selection, select] = useState<Selection | null>(
+    fragment.has('request') ? { request: fragment.get('request')! } : null,
+  );
+  const version = useRef(0);
+  const skew = useRef(0);
+
+  async function refresh() {
+    const n = ++version.current;
+    try {
+      const result = await api<PhoneState>('/api/state');
+      if (n !== version.current) return;
+      skew.current = result.now - Date.now();
+      setData(result);
+      setPaired(true);
+      setOffline(false);
+    } catch (e) {
+      if (n !== version.current) return;
+      if (e instanceof Unpaired) {
+        setPaired(false);
+        setData(undefined);
+        setOffline(false);
+      } else setOffline(true);
+    }
+  }
+
+  useEffect(() => {
+    let timer: ReturnType<typeof setTimeout>;
+    let stopped = false;
+    const tick = async () => {
+      if (!document.hidden) await refresh();
+      if (!stopped && paired !== false) timer = setTimeout(tick, 3500);
+    };
+    const focus = () => {
+      if (!document.hidden) void refresh();
+    };
+    const open = (event: MessageEvent) => {
+      if (event.data?.request) {
+        select({ request: event.data.request });
+        setNotice('');
+        void refresh();
+      }
+    };
+    void tick();
+    document.addEventListener('visibilitychange', focus);
+    navigator.serviceWorker?.addEventListener('message', open);
+    return () => {
+      stopped = true;
+      clearTimeout(timer);
+      document.removeEventListener('visibilitychange', focus);
+      navigator.serviceWorker?.removeEventListener('message', open);
+    };
+  }, [paired]);
+
+  async function act(work: () => Promise<unknown>, message: string) {
+    setBusy(true);
+    setNotice('');
+    try {
+      await work();
+      select(null);
+      setNotice(message);
+    } catch (err) {
+      setNotice((err as Error).message || 'Could not confirm the action. Check the current state.');
+    } finally {
+      await refresh();
+      setBusy(false);
+    }
+  }
+
+  const request =
+    selection && 'request' in selection ? data?.approvals.find((a) => a.id === selection.request) : undefined;
+  const sessionId = selection && 'session' in selection ? selection.session : request?.sessionId;
+  const session = data?.sessions.find((s) => s.id === sessionId);
+  const pending = data?.approvals ?? [];
+  const sessions =
+    data?.sessions
+      .filter((s) => !pending.some((a) => a.sessionId === s.id))
+      .sort((a, b) => b.updated.localeCompare(a.updated)) ?? [];
+
+  function row(s: PhoneSession, a?: PhoneApproval) {
+    return (
+      <button
+        className="row"
+        key={a?.id ?? s.id}
+        onClick={() => {
+          select(a ? { request: a.id } : { session: s.id });
+          setNotice('');
+          window.scrollTo(0, 0);
+        }}
+      >
+        <span className="name">
+          <strong>{s.project}</strong>
+          <span>
+            {agents[s.agent]}
+            {a ? ' · ' + a.tool : s.title && ' · ' + s.title}
+          </span>
+        </span>
+        <span className={a ? 'review' : s.status}>{a ? 'Review' : labels[s.status]}</span>
+        <span aria-hidden>›</span>
+      </button>
+    );
+  }
+
+  return (
+    <main>
+      <header>
+        <img src="/icon-192.png" alt="" width="36" height="36" />
+        AgentVan
+        <span className={offline ? 'error' : 'waiting'}>{offline ? 'Offline' : paired ? '● Connected' : ''}</span>
+      </header>
+      {offline && (
+        <aside>
+          Check Tailscale and make sure your computer is awake. <button onClick={refresh}>Retry</button>
+        </aside>
+      )}
+      {notice && <aside role="status">{notice}</aside>}
+      {paired === false ? (
+        <Pair refresh={refresh} />
+      ) : !data ? (
+        !offline && <p>Connecting…</p>
+      ) : selection ? (
+        <>
+          <button
+            className="back"
+            onClick={() => {
+              select(null);
+              setNotice('');
+            }}
+          >
+            ‹ All sessions
+          </button>
+          {!session ? (
+            <p>This request or session is no longer active.</p>
+          ) : (
+            <>
+              <small>
+                {agents[session.agent]} · {request ? 'Permission required' : labels[session.status]}
+              </small>
+              <h1>{session.project}</h1>
+              {session.title && <p>{session.title}</p>}
+              {request ? (
+                <Review
+                  key={request.id}
+                  request={request}
+                  skew={skew.current}
+                  disabled={busy || offline}
+                  decide={(decision) =>
+                    act(
+                      () => api('/api/approvals/' + request.id, 'POST', { decision }),
+                      decision === 'allow' ? 'Approval sent.' : 'Rejection sent.',
+                    )
+                  }
+                />
+              ) : (
+                session.status === 'needs_permission' && (
+                  <aside>{session.question || 'Check the desktop for this request.'}</aside>
+                )
+              )}
+              <Conversation key={session.id} session={session} />
+            </>
+          )}
+        </>
+      ) : (
+        <>
+          <h1>Sessions</h1>
+          {pending.length > 0 && (
+            <section>
+              <small>Needs approval · {pending.length}</small>
+              {pending.map((a) => {
+                const s = data.sessions.find((s) => s.id === a.sessionId);
+                return s && row(s, a);
+              })}
+            </section>
+          )}
+          {sessions.length > 0 && (
+            <section>
+              <small>Open on desktop · {sessions.length}</small>
+              {sessions.map((s) => row(s))}
+            </section>
+          )}
+          {!data.sessions.length && <p>No open sessions. Launch an agent on your computer to get started.</p>}
+          <footer>
+            {data.subscribed && canPush && (
+              <button
+                disabled={busy || offline}
+                onClick={() => act(() => api('/api/push/test', 'POST'), 'Test sent. Check your notifications.')}
+              >
+                Send test notification
+              </button>
+            )}
+            {canPush ? (
+              <button
+                disabled={busy || offline}
+                onClick={() => act(() => push(data), data.subscribed ? 'Notifications off.' : 'Notifications enabled.')}
+              >
+                {data.subscribed ? 'Turn off notifications' : 'Enable notifications'}
+              </button>
+            ) : (
+              <p>Add AgentVan to your Home Screen and open it there to use notifications on supported devices.</p>
+            )}
+          </footer>
+        </>
+      )}
+    </main>
+  );
+}
+createRoot(document.getElementById('root')!).render(<App />);

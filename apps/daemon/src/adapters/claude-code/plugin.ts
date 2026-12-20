@@ -1,3 +1,4 @@
+import { permissionHook } from '../../mobile/approvals.ts';
 import fs from 'node:fs';
 import path from 'node:path';
 import type { InstallContext } from '../types.ts';
@@ -42,7 +43,7 @@ export function writePlugin({ port, pluginDir, mcpConfigPath }: InstallContext):
 
   const hooks: Record<string, unknown[]> = {};
   for (const { event, matcher } of EVENTS) {
-    const entry = event === 'SessionStart' ? sessionStartHook : hook;
+    const entry = event === 'PermissionRequest' ? permissionHook(url) : event === 'SessionStart' ? sessionStartHook : hook;
     hooks[event] = [matcher ? { matcher, hooks: [entry] } : { hooks: [entry] }];
   }
 
