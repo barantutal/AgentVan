@@ -9,7 +9,7 @@
     "dev": "AGENTVAN_DEV=1 tsx watch src/main.ts",
     "start": "tsx src/main.ts",
     "typecheck": "tsc --noEmit",
-    "test": "tsx --test src/*.test.ts src/**/*.test.ts"
+    "test": "tsx --test src/*.test.ts src/*/*.test.ts src/*/*/*.test.ts"
   },
   "dependencies": {
     "@agentvan/shared": "^0.5.0",

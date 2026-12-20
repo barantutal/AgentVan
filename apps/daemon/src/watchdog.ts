@@ -7,7 +7,7 @@ import type { Tmux } from './tmux.ts';
 const IDLE_CHECKS = 2;
 
 interface Watch {
-  sawBusy: boolean;
+  updated: string | null;
   idleChecks: number;
 }
 
@@ -25,10 +25,10 @@ export class Watchdog {
   private readonly watches = new Map<string, Watch>();
 
   constructor(
-    private readonly tmux: Tmux,
+    private readonly tmux: Pick<Tmux, 'capturePane'>,
     private readonly store: Store,
     private readonly sessions: SessionService,
-    private readonly adapters: Map<string, AgentAdapter>,
+    private readonly adapters: ReadonlyMap<string, Pick<AgentAdapter, 'inferBusy'>>,
   ) {}
 
   async tick(): Promise<void> {
@@ -44,20 +44,30 @@ export class Watchdog {
 
       active.add(sessionId);
       const screen = await this.tmux.capturePane(terminal.id);
-      if (screen === null) continue;
-      const busy = adapter.inferBusy(screen);
-      if (busy === null) continue;
-
-      const watch = this.watches.get(sessionId) ?? { sawBusy: false, idleChecks: 0 };
-      if (busy) {
-        watch.sawBusy = true;
-        watch.idleChecks = 0;
-      } else if (watch.sawBusy) {
-        watch.idleChecks += 1;
+      const busy = screen === null ? null : adapter.inferBusy(screen);
+      if (busy === null) {
+        const watch = this.watches.get(sessionId);
+        if (watch) watch.idleChecks = 0;
+        continue;
       }
-      this.watches.set(sessionId, watch);
 
-      if (watch.sawBusy && watch.idleChecks >= IDLE_CHECKS) {
+      // Hooks can arrive during capture or a complete turn can pass between ticks.
+      const latest = this.store.getSession(sessionId);
+      if (
+        latest?.status !== 'working' ||
+        latest.lastEventAt !== row.lastEventAt ||
+        latest.terminalId !== terminal.id ||
+        this.store.getTerminal(terminal.id)?.currentSessionId !== sessionId
+      ) {
+        this.watches.delete(sessionId);
+        continue;
+      }
+      if (busy) {
+        this.watches.set(sessionId, { updated: row.lastEventAt, idleChecks: 0 });
+        continue;
+      }
+      const watch = this.watches.get(sessionId);
+      if (watch && watch.updated === row.lastEventAt && ++watch.idleChecks >= IDLE_CHECKS) {
         this.watches.delete(sessionId);
         this.sessions.turnInterrupted(sessionId);
       }

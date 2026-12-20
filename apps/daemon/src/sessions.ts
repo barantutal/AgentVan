@@ -37,6 +37,9 @@ function newRow(id: string, agentKind: AgentKind, at: string, over: Partial<Sess
  * K5: events are the source of status; the transcript only corrects it.
  */
 export class SessionService {
+  /** Keep the preceding turn too, so late tool results cannot restart it after a fast follow-up. */
+  private readonly codexTurns = new Map<string, { current: string; previous?: string }>();
+
   /** Called when a session ends (for follow-up work such as summarization) */
   onEnded: ((sessionId: string) => void) | null = null;
   /** Called after each live event has been applied, with the status before it (for notifications) */
@@ -47,6 +50,7 @@ export class SessionService {
   /** The panel launched a session; `starting` until the first event from the agent. */
   registerLaunch(o: { sessionId: string; terminalId: string; agentKind: AgentKind; cwd: string; resumed: boolean }): void {
     const at = nowIso();
+    this.codexTurns.delete(o.sessionId);
     const existing = this.store.getSession(o.sessionId);
     const row = existing ?? newRow(o.sessionId, o.agentKind, at);
     row.origin = 'panel';
@@ -61,6 +65,15 @@ export class SessionService {
     this.store.saveSession(row);
   }
 
+  private rememberTurn(id: string, turnId?: string) {
+    if (!turnId) {
+      this.codexTurns.delete(id);
+      return;
+    }
+    const previous = this.codexTurns.get(id)?.current;
+    if (turnId !== previous) this.codexTurns.set(id, { current: turnId, previous });
+  }
+
   handleEvent(env: EventEnvelope): void {
     const id = env.session.agentSessionId;
     if ((env.session.agentKind === 'codex' || env.session.agentKind === 'gemini' || env.session.agentKind === 'antigravity') && env.terminalId) {
@@ -68,6 +81,31 @@ export class SessionService {
       if (!terminal || terminal.closedAt || terminal.agentKind !== env.session.agentKind) return;
     }
     const row = this.store.getSession(id) ?? newRow(id, env.session.agentKind, env.at);
+
+    const prev = statusOf(row);
+    if (env.session.agentKind === 'codex') {
+      const { current, previous } = this.codexTurns.get(id) ?? {};
+      const { event, turnId } = env;
+      const active = row.status === 'working' || row.status === 'needs_permission';
+      if (event.kind === 'turn.started') {
+        this.rememberTurn(id, turnId);
+      } else if (event.kind === 'session.ended' || (event.kind === 'session.started' && event.source === 'resume')) {
+        this.codexTurns.delete(id);
+      } else if (turnId) {
+        // A delayed Stop or tool result must not finish a newer turn or clear its approval.
+        if (event.kind === 'turn.ended' || event.kind === 'tool.finished') {
+          if (previous === turnId || (active && current && current !== turnId)) return;
+        }
+        // PostToolUse can be our first indication of a missed UserPromptSubmit.
+        if (event.kind === 'tool.finished' && row.status === 'waiting' && current !== turnId) {
+          row.status = 'working';
+          row.unread = false;
+        }
+        if (event.kind === 'turn.ended' || event.kind === 'tool.finished' || event.kind === 'attention.needed') {
+          this.rememberTurn(id, turnId);
+        }
+      }
+    }
 
     row.hookSeen = true;
     row.lastEventAt = env.at;
@@ -82,8 +120,10 @@ export class SessionService {
         row.terminalId = env.terminalId;
         row.origin = 'panel';
         if (
-          env.event.kind === 'session.started' ||
-          env.session.agentKind === 'codex' ||
+          (env.event.kind === 'session.started' && env.event.source !== 'compact') ||
+          // Late hooks from a previous Codex thread must not reclaim the tab.
+          (env.session.agentKind === 'codex' &&
+            (env.event.kind === 'turn.started' || (!terminal?.currentSessionId && env.event.kind !== 'session.ended'))) ||
           env.session.agentKind === 'gemini' ||
           env.session.agentKind === 'antigravity'
         ) {
@@ -94,13 +134,12 @@ export class SessionService {
       }
     }
 
-    const prev = statusOf(row);
-    const next = reduceStatus(prev, env.event, env.at);
+    const next = reduceStatus(statusOf(row), env.event, env.at);
     row.status = next.status;
     row.unread = next.unread;
     row.attention = next.attention;
     if (env.event.kind === 'session.ended') row.endedAt = env.at;
-    if (env.event.kind === 'session.started') row.endedAt = null;
+    if (env.event.kind === 'session.started' && next.status !== 'ended') row.endedAt = null;
 
     this.store.appendEvent({
       sessionId: id,
@@ -144,6 +183,8 @@ export class SessionService {
       row.status = Date.now() - last < EXTERNAL_IDLE_MS ? 'unknown' : 'ended';
       if (row.status === 'ended') row.endedAt ??= o.summary.lastActivityAt ?? o.fileModifiedAt;
       else row.endedAt = null;
+    } else if (row.agentKind === 'codex' && o.summary.turn) {
+      this.reconcileCodexTurn(row, o.summary.turn);
     } else if (
       o.summary.lastIsInterrupt &&
       o.summary.lastInterruptAt &&
@@ -158,6 +199,31 @@ export class SessionService {
     }
 
     this.store.saveSession(row, { silent: o.silent });
+  }
+
+  /** Recover missing hooks from explicit rollout boundaries, never from intermediate agent messages. */
+  private reconcileCodexTurn(row: SessionRow, turn: NonNullable<TranscriptSummary['turn']>) {
+    if (row.origin !== 'panel' || !row.hookSeen || !row.terminalId || row.status === 'ended' ||
+        (row.lastEventAt && Date.parse(turn.at) <= Date.parse(row.lastEventAt))) return;
+    const terminal = this.store.getTerminal(row.terminalId);
+    if (!terminal || terminal.closedAt || terminal.currentSessionId !== row.id) return;
+
+    const current = this.codexTurns.get(row.id)?.current;
+    if (turn.state === 'started') {
+      if (row.status === 'needs_permission') return;
+      this.rememberTurn(row.id, turn.id);
+      row.status = 'working';
+      row.unread = false;
+    } else {
+      if (turn.id && current && turn.id !== current) return;
+      // Stop usually arrives first. Do not mark an already seen answer unread a second time.
+      if (row.status === 'waiting' || row.status === 'error') return;
+      if (turn.id) this.rememberTurn(row.id, turn.id);
+      row.status = 'waiting';
+      row.unread = turn.state === 'completed';
+    }
+    row.attention = null;
+    row.lastEventAt = turn.at;
   }
 
   markSeen(sessionId: string): void {
@@ -198,6 +264,7 @@ export class SessionService {
     const terminal = this.store.getTerminal(terminalId);
     if (terminal && !terminal.closedAt) this.store.saveTerminal({ ...terminal, closedAt: at });
     for (const row of this.store.sessionsOfTerminal(terminalId)) {
+      this.codexTurns.delete(row.id);
       if (row.status === 'ended') continue;
       row.status = 'ended';
       row.attention = null;

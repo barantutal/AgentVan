@@ -4,6 +4,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import type { AgentKind, EventEnvelope, ServerMessage } from '@agentvan/shared';
+import { foldLine } from './adapters/codex/index.ts';
+import { Watchdog } from './watchdog.ts';
 import { emptySummary } from './adapters/types.ts';
 import { openDb } from './db.ts';
 import { SessionService } from './sessions.ts';
@@ -140,4 +142,101 @@ test('migration repairs existing history from transcript or terminal metadata an
   db.close();
   db = openDb(file);
   assert.equal(toSessionDTO(new Store(db).getSession('task-101')!).projectCwd, PROJECT);
+});
+
+test('Codex rollout boundaries recover missed hooks without replaying old completions or interrupts', (t) => {
+  const db = openDb(':memory:');
+  t.after(() => db.close());
+  const store = new Store(db);
+  const sessions = new SessionService(store);
+  const id = 'session';
+  const terminalId = 't11111111';
+  store.saveTerminal({
+    id: terminalId, agentKind: 'codex', currentSessionId: id, cwd: PROJECT,
+    createdAt: AT, closedAt: null, profile: 'full', load: null,
+  });
+  const env = { ...event(id, PROJECT, 'codex'), terminalId };
+  const row = () => store.getSession(id)!;
+  const time = (n: number) => new Date(Date.parse(AT) + n * 1000).toISOString();
+  const summary = emptySummary();
+  const record = (n: number, type: string, turnId: string) => {
+    const timestamp = time(n);
+    foldLine(summary, JSON.stringify({ timestamp, type: 'event_msg', payload: { type, turn_id: turnId } }));
+    sessions.applyTranscript({
+      sessionId: id, agentKind: 'codex', transcriptPath: '/example.jsonl',
+      summary, offset: n, fileModifiedAt: timestamp,
+    });
+  };
+  sessions.handleEvent({ ...env, event: { kind: 'session.started', source: 'new' } });
+  record(1, 'task_started', 'a');
+  assert.equal(row().status, 'working');
+  record(2, 'task_complete', 'a');
+  assert.equal(row().status, 'waiting');
+  assert.equal(row().unread, true);
+  sessions.markSeen(id);
+  record(3, 'token_count', 'a');
+  assert.equal(row().unread, false);
+  sessions.handleEvent({ ...env, at: time(5), turnId: 'b' });
+  record(4, 'turn_aborted', 'a');
+  assert.equal(row().status, 'working');
+  record(6, 'task_complete', 'a');
+  assert.equal(row().status, 'working');
+  record(7, 'task_started', 'b');
+  record(8, 'turn_aborted', 'a');
+  assert.equal(row().status, 'working');
+  record(9, 'turn_aborted', 'b');
+  assert.equal(row().status, 'waiting');
+  assert.equal(row().unread, false);
+  sessions.handleEvent({ ...env, at: time(10), turnId: 'c', event: {kind: 'tool.finished', tool:'shell', ok:true} });
+  assert.equal(row().status, 'working');
+  sessions.handleEvent({ ...env, at: time(11), turnId: 'c', event: {kind: 'turn.ended'} });
+  sessions.handleEvent({ ...env, at: time(12), turnId: 'c', event: {kind: 'tool.finished', tool:'shell', ok:true} });
+  assert.equal(row().status, 'waiting');
+  sessions.terminalClosed(terminalId);
+  record(13, 'task_started', 'd');
+  assert.equal(row().status, 'ended');
+});
+
+test('watchdog cannot apply idle observations to a later prompt or a pending permission', async (t) => {
+  const db = openDb(':memory:');
+  t.after(() => db.close());
+  const store = new Store(db);
+  const sessions = new SessionService(store);
+  const id = 'session';
+  const terminalId = 't11111111';
+  store.saveTerminal({
+    id: terminalId, agentKind: 'claude-code', currentSessionId: id, cwd: PROJECT,
+    createdAt: AT, closedAt: null, profile: 'full', load: null,
+  });
+  const env = { ...event(id, PROJECT), terminalId };
+  let screen = 'busy';
+  let onCapture = () => {};
+  const adapter = { inferBusy: (tail: string) => tail === 'busy' };
+  const watchdog = new Watchdog({ async capturePane() { onCapture(); return screen; } },
+    store, sessions, new Map([['claude-code', adapter]]));
+  sessions.handleEvent(env);
+  await watchdog.tick();
+  screen = 'idle';
+  await watchdog.tick();
+  sessions.handleEvent({ ...env, at: '2026-11-01T10:00:01.000Z', event: {kind: 'turn.ended'} });
+  sessions.handleEvent({ ...env, at: '2026-11-01T10:00:02.000Z' });
+  await watchdog.tick();
+  assert.equal(store.getSession(id)?.status, 'working');
+  screen = 'busy';
+  await watchdog.tick();
+  screen = 'idle';
+  await watchdog.tick();
+  onCapture = () => sessions.handleEvent({
+    ...env, at: '2026-11-01T10:00:03.000Z', event: {kind: 'attention.needed', reason: 'permission'},
+  });
+  await watchdog.tick();
+  assert.equal(store.getSession(id)?.status, 'needs_permission');
+  onCapture = () => {};
+  sessions.userAnswered(terminalId);
+  screen = 'busy';
+  await watchdog.tick();
+  screen = 'idle';
+  await watchdog.tick();
+  await watchdog.tick();
+  assert.equal(store.getSession(id)?.status, 'waiting');
 });

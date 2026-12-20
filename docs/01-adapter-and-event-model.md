@@ -83,7 +83,7 @@ The "idle" status from PLAN.md was removed. In its place there is a separate `un
 
 | Common event | New status |
 |---|---|
-| `session.started` | `waiting` |
+| `session.started` | `waiting` on launch or resume. Compaction preserves the current state. A duplicate startup preserves active work and pending permissions. |
 | `turn.started` | `working` |
 | `attention.needed` (permission) | `needs_permission` |
 | `attention.needed` (question) | `needs_permission` |
@@ -93,7 +93,9 @@ The "idle" status from PLAN.md was removed. In its place there is a separate `un
 | `turn.failed` | `error`, `unread = true` |
 | `session.ended` | `ended` |
 
-The sole purpose of the `tool.finished` event is to leave the `needs_permission` status after permission is granted. Which event arrives when permission is denied was not tested; in any case the next `turn.ended` or `turn.started` corrects the status.
+A tool result clears a pending approval. For Codex, a tool result with a new turn ID can also recover a missed prompt submission. A delayed result or stop for a different turn cannot end the active turn or clear its permission request.
+
+During automatic context compaction Codex emits another `SessionStart` with source `compact`. The turn continues across this event. The phone offers Continue only when the session is waiting. Explicit Codex rollout boundaries (`task_started`, `task_complete`, `turn_aborted`) can correct missed hooks for a live panel session when newer than the last event. Intermediate messages and token counts never signal completion.
 
 ### 4.3 States the hooks miss
 

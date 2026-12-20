@@ -78,3 +78,15 @@ test('a user answer only has an effect while waiting for permission', () => {
   const working = run([{ kind: 'session.started', source: 'new' }, { kind: 'turn.started' }]);
   assert.deepEqual(applyUserAnswered(working), working);
 });
+
+test('compaction preserves the current turn, permission and unread states', () => {
+  const working = run([{ kind: 'turn.started' }]);
+  const asking = run([{ kind: 'attention.needed', reason: 'permission', tool: 'Bash' }], working);
+  const unread = run([{ kind: 'turn.ended' }], working);
+  for (const state of [working, asking, unread]) {
+    assert.deepEqual(reduceStatus(state, { kind: 'session.started', source: 'compact' }, AT), state);
+  }
+  assert.equal(reduceStatus(working, { kind: 'session.started', source: 'resume' }, AT).status, 'waiting');
+  const ended = run([{ kind: 'session.ended', reason: 'exit' }, { kind: 'turn.ended' }]);
+  assert.equal(ended.status, 'ended');
+});

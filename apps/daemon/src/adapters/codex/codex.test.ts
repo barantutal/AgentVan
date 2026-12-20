@@ -92,3 +92,13 @@ test('current rollout item_completed events contain conversation text', () => {
   assert.equal(record('AgentMessage', 'Answer')[0]?.kind, 'assistant');
   assert.equal(s.messageCount, 2);
 });
+
+test('Codex retains compaction source and native turn identities', () => {
+  const headers = { 'x-agentvan-terminal': 't12345678' };
+  const compact = { session_id: id, hook_event_name: 'SessionStart', source: 'compact' };
+  assert.deepEqual(adapter.parseEvent(compact, headers)[0]?.event, { kind: 'session.started', source: 'compact' });
+  for (const hook_event_name of ['UserPromptSubmit', 'PostToolUse', 'Stop']) {
+    const payload = { session_id: id, hook_event_name, turn_id: 'turn-1' };
+    assert.equal(adapter.parseEvent(payload, headers)[0]?.turnId, 'turn-1');
+  }
+});

@@ -44,10 +44,18 @@ export function foldLine(summary: TranscriptSummary, line: string): TranscriptIt
       summary.contextTokens = last.total_tokens;
       summary.contextEstimated = true;
     }
-    if (p.type === 'turn_aborted') {
-      summary.lastIsInterrupt = true;
-      summary.lastInterruptAt = at;
-      return [{ kind: 'marker', id, at, label: 'Turn interrupted' }];
+    if (p.type === 'task_started' || p.type === 'task_complete' || p.type === 'turn_aborted') {
+      const turnId = typeof p.turn_id === 'string' ? p.turn_id : undefined;
+      const state = p.type === 'task_started' ? 'started' : p.type === 'task_complete' ? 'completed' : 'aborted';
+      // An older turn can finish after the next prompt. Never close that newer turn.
+      const active = summary.turn?.state === 'started' ? summary.turn.id : undefined;
+      if (state !== 'started' && active && turnId && active !== turnId) return [];
+      if (at && Number.isFinite(Date.parse(at))) summary.turn = { id: turnId, state, at };
+      summary.lastIsInterrupt = state === 'aborted';
+      if (state === 'aborted') {
+        summary.lastInterruptAt = at;
+        return [{ kind: 'marker', id, at, label: 'Turn interrupted' }];
+      }
     }
     // Older rollouts use user_message/agent_message, newer ones use completed typed items.
     // response_item includes synthetic prompts and duplicates these events, so don't index it.
@@ -147,7 +155,11 @@ export function createCodexAdapter(opts: { sessionsDir?: string; port: number })
       if (!terminalId || !/^t[0-9a-f]{8}$/.test(terminalId)) return [];
       let event: AgentEvent;
       switch (p.hook_event_name) {
-        case 'SessionStart': event = { kind: 'session.started', source: p.source === 'resume' ? 'resume' : 'new' }; break;
+        case 'SessionStart': {
+          const source = p.source === 'compact' || p.source === 'resume' || p.source === 'clear' || p.source === 'fork' ? p.source : 'new';
+          event = { kind: 'session.started', source };
+          break;
+        }
         case 'UserPromptSubmit': event = { kind: 'turn.started' }; break;
         case 'PostToolUse': event = { kind: 'tool.finished', tool: String(p.tool_name ?? 'tool'), ok: true }; break;
         case 'PermissionRequest': event = { kind: 'attention.needed', reason: 'permission', tool: String(p.tool_name ?? 'tool') }; break;
@@ -155,7 +167,11 @@ export function createCodexAdapter(opts: { sessionsDir?: string; port: number })
         case 'SessionEnd': event = { kind: 'session.ended', reason: 'exit' }; break;
         default: return [];
       }
-      return [{ session: { agentKind: 'codex', agentSessionId: p.session_id }, terminalId, cwd: typeof p.cwd === 'string' ? p.cwd : null, transcriptPath: null, at: new Date().toISOString(), event, raw: null }];
+      return [{
+        session: { agentKind: 'codex', agentSessionId: p.session_id }, terminalId,
+        turnId: typeof p.turn_id === 'string' && p.turn_id ? p.turn_id : undefined,
+        cwd: typeof p.cwd === 'string' ? p.cwd : null, transcriptPath: null, at: new Date().toISOString(), event, raw: null,
+      }];
     },
     transcriptRoot: root,
     isSessionTranscript: relative => SESSION.test(path.basename(relative)),
