@@ -3,6 +3,7 @@ import type { ServerResponse } from 'node:http';
 import type { EventEnvelope, PhoneApproval } from '@agentvan/shared';
 import type { Store } from '../store.ts';
 import type { SessionService } from '../sessions.ts';
+import { parseQuestions, questionAnswers } from './questions.ts';
 
 export const WAIT_SECONDS = 120;
 
@@ -19,11 +20,13 @@ export function permissionHook(url: string) {
 }
 
 type Decision = 'allow' | 'deny';
+type Result = Decision | { behavior: 'allow'; updatedInput: object };
 interface Pending {
+  original: object;
   request: PhoneApproval;
   terminal: string;
   response: ServerResponse;
-  finish: (decision?: Decision) => void;
+  finish: (decision?: Result) => void;
 }
 
 /** Each decision completes one specific live HTTP hook. No terminal keystrokes or stored decisions. */
@@ -33,14 +36,15 @@ export class Approvals {
   constructor(
     private store: Store,
     private sessions: SessionService,
-    private notify: (id: string) => void,
+    private notify: (id: string, question: boolean) => void,
+    private questionsEnabled: () => boolean = () => false,
   ) {
     store.on('change', (event) => {
       if (event.type === 'session' || event.type === 'terminal') this.prune();
     });
   }
 
-  private current(terminal: string, session: string) {
+  private current(terminal: string, session: string, question: boolean) {
     const t = this.store.getTerminal(terminal);
     const row = this.store.getSession(session);
     return (
@@ -50,13 +54,19 @@ export class Approvals {
       row?.terminalId === terminal &&
       t.agentKind === row.agentKind &&
       row.status === 'needs_permission' &&
-      row.attention?.reason === 'permission'
+      row.attention?.reason === (question ? 'question' : 'permission')
     );
   }
 
   private prune() {
     for (const { request, response, terminal, finish } of this.pending.values()) {
-      if (response.destroyed || request.expires <= Date.now() || !this.current(terminal, request.sessionId)) finish();
+      if (
+        response.destroyed ||
+        request.expires <= Date.now() ||
+        !this.current(terminal, request.sessionId, !!request.questions) ||
+        (request.questions && !this.questionsEnabled())
+      )
+        finish();
     }
   }
 
@@ -72,7 +82,20 @@ export class Approvals {
   decide(id: string, decision: Decision) {
     this.prune();
     const p = this.pending.get(id);
-    if (!p) return false;
+    if (!p || p.request.questions) return false;
+    return this.resolve(p, decision);
+  }
+
+  answer(id: string, values: unknown) {
+    this.prune();
+    const p = this.pending.get(id);
+    if (!p?.request.questions) return false;
+    const answers = questionAnswers(p.request.questions, values);
+    if (!answers) return false;
+    return this.resolve(p, { behavior: 'allow', updatedInput: { ...p.original, answers } });
+  }
+
+  private resolve(p: Pending, decision: Result) {
     p.finish(decision);
     if (![...this.pending.values()].some((other) => other.terminal === p.terminal))
       this.sessions.userAnswered(p.terminal);
@@ -85,12 +108,17 @@ export class Approvals {
       terminalId,
       session: { agentSessionId: sessionId, agentKind },
     } = env;
+    if (event.kind !== 'attention.needed') return;
+    const question =
+      event.reason === 'question' &&
+      event.tool === 'AskUserQuestion' &&
+      agentKind === 'claude-code' &&
+      this.questionsEnabled();
     if (
       !terminalId ||
       !['claude-code', 'codex'].includes(agentKind) ||
-      !this.current(terminalId, sessionId) ||
-      event.kind !== 'attention.needed' ||
-      event.reason !== 'permission' ||
+      !this.current(terminalId, sessionId, question) ||
+      (!question && event.reason !== 'permission') ||
       typeof event.tool !== 'string' ||
       !event.tool ||
       response.destroyed ||
@@ -110,27 +138,30 @@ export class Approvals {
       (char) => '\\u' + char.charCodeAt(0).toString(16),
     );
     if (preview.length > 32000) return;
+    const questions = question ? parseQuestions(input) : undefined;
+    if (question && !questions) return;
     const id = randomUUID();
     const request: PhoneApproval = {
       id,
       sessionId,
       tool: event.tool,
       cwd: env.cwd ?? this.store.getTerminal(terminalId)!.cwd,
-      input: preview,
+      input: questions ? '' : preview,
+      questions,
       expires: Date.now() + WAIT_SECONDS * 1000,
     };
-    return new Promise<Decision | undefined>((resolve) => {
+    return new Promise<Result | undefined>((resolve) => {
       const cancel = () => finish();
       const timer = setTimeout(cancel, WAIT_SECONDS * 1000);
-      const finish = (decision?: Decision) => {
+      const finish = (decision?: Result) => {
         clearTimeout(timer);
         response.off('close', cancel);
         this.pending.delete(id);
         resolve(decision);
       };
       response.once('close', cancel);
-      this.pending.set(id, { terminal: terminalId, request, response, finish });
-      this.notify(id);
+      this.pending.set(id, { original: input, terminal: terminalId, request, response, finish });
+      this.notify(id, question);
     });
   }
 }

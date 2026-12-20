@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import type { PhoneApproval, PhoneSession, PhoneState } from '@agentvan/shared';
+import { AnswerQuestions, Continue } from './Continue.tsx';
 import './style.css';
 
 const fragment = new URLSearchParams(location.hash.slice(1));
@@ -110,9 +111,9 @@ async function push(state: PhoneState) {
 }
 
 type Message = { kind: 'user' | 'assistant'; text: string };
-function Conversation({ session }: { session: PhoneSession }) {
+function Conversation({ session, expanded }: { session: PhoneSession; expanded: boolean }) {
   const [messages, setMessages] = useState<Message[]>();
-  const [show, setShow] = useState(false);
+  const [show, setShow] = useState(expanded);
   const [error, setError] = useState(false);
   useEffect(() => {
     if (!show) return;
@@ -129,9 +130,9 @@ function Conversation({ session }: { session: PhoneSession }) {
     return () => {
       active = false;
     };
-  }, [session.id, session.updated, show]);
+  }, [session.id, session.updated, session.status, show]);
   return (
-    <details onToggle={(e) => setShow(e.currentTarget.open)}>
+    <details open={show} onToggle={(e) => setShow(e.currentTarget.open)}>
       <summary>Recent messages</summary>
       {error ? (
         <p>Messages unavailable.</p>
@@ -156,11 +157,13 @@ function Review({
   skew,
   disabled,
   decide,
+  answer,
 }: {
   request: PhoneApproval;
   skew: number;
   disabled: boolean;
   decide: (decision: 'allow' | 'deny') => void;
+  answer: (answers: (string | number[])[]) => void;
 }) {
   const [now, setNow] = useState(Date.now());
   useEffect(() => {
@@ -171,17 +174,23 @@ function Review({
   return (
     <>
       <aside>{left ? `Returns to desktop in ${left}s` : 'Request expired'}</aside>
-      <h2>{request.tool}</h2>
-      <p className="path">{request.cwd}</p>
-      <pre dir="ltr">{request.input}</pre>
-      <div className="actions">
-        <button className="reject" disabled={!left || disabled} onClick={() => decide('deny')}>
-          Reject
-        </button>
-        <button className="primary" disabled={!left || disabled} onClick={() => decide('allow')}>
-          Approve once
-        </button>
-      </div>
+      {request.questions ? (
+        <AnswerQuestions questions={request.questions} disabled={!left || disabled} send={answer} />
+      ) : (
+        <>
+          <h2>{request.tool}</h2>
+          <p className="path">{request.cwd}</p>
+          <pre dir="ltr">{request.input}</pre>
+          <div className="actions">
+            <button className="reject" disabled={!left || disabled} onClick={() => decide('deny')}>
+              Reject
+            </button>
+            <button className="primary" disabled={!left || disabled} onClick={() => decide('allow')}>
+              Approve once
+            </button>
+          </div>
+        </>
+      )}
     </>
   );
 }
@@ -246,20 +255,30 @@ function App() {
     };
   }, [paired]);
 
-  async function act(work: () => Promise<unknown>, message: string) {
+  async function act(work: () => Promise<unknown>, message: string, stay = false) {
     setBusy(true);
     setNotice('');
     try {
       await work();
-      select(null);
+      if (!stay) select(null);
       setNotice(message);
+      if (stay) window.scrollTo(0, 0);
+      return true;
     } catch (err) {
       setNotice((err as Error).message || 'Could not confirm the action. Check the current state.');
+      window.scrollTo(0, 0);
+      return false;
     } finally {
       await refresh();
       setBusy(false);
     }
   }
+
+  useEffect(() => {
+    if (!notice) return;
+    const timer = setTimeout(() => setNotice(''), 8500);
+    return () => clearTimeout(timer);
+  }, [notice]);
 
   const request =
     selection && 'request' in selection ? data?.approvals.find((a) => a.id === selection.request) : undefined;
@@ -289,7 +308,7 @@ function App() {
             {a ? ' · ' + a.tool : s.title && ' · ' + s.title}
           </span>
         </span>
-        <span className={a ? 'review' : s.status}>{a ? 'Review' : labels[s.status]}</span>
+        <span className={a ? 'review' : s.status}>{a ? (a.questions ? 'Answer' : 'Review') : labels[s.status]}</span>
         <span aria-hidden>›</span>
       </button>
     );
@@ -328,7 +347,8 @@ function App() {
           ) : (
             <>
               <small>
-                {agents[session.agent]} · {request ? 'Permission required' : labels[session.status]}
+                {agents[session.agent]} ·{' '}
+                {request ? (request.questions ? 'Question' : 'Permission required') : labels[session.status]}
               </small>
               <h1>{session.project}</h1>
               {session.title && <p>{session.title}</p>}
@@ -338,6 +358,9 @@ function App() {
                   request={request}
                   skew={skew.current}
                   disabled={busy || offline}
+                  answer={(answers) =>
+                    act(() => api('/api/questions/' + request.id, 'POST', { answers }), 'Answer sent.')
+                  }
                   decide={(decision) =>
                     act(
                       () => api('/api/approvals/' + request.id, 'POST', { decision }),
@@ -346,11 +369,41 @@ function App() {
                   }
                 />
               ) : (
-                session.status === 'needs_permission' && (
+                session.status === 'needs_permission' &&
+                (pending.some((a) => a.sessionId === session.id) ? (
+                  pending.filter((a) => a.sessionId === session.id).map((a) => row(session, a))
+                ) : (
                   <aside>{session.question || 'Check the desktop for this request.'}</aside>
-                )
+                ))
               )}
-              <Conversation key={session.id} session={session} />
+              <Conversation key={session.id} session={session} expanded={!request} />
+              {!request && session.action && (
+                <Continue
+                  key={session.id + (session.status === 'working' ? session.action.token : session.updated)}
+                  session={session}
+                  disabled={busy || offline}
+                  send={(message) =>
+                    act(
+                      () =>
+                        api('/api/sessions/' + encodeURIComponent(session.id) + '/continue', 'POST', {
+                          ...session.action,
+                          message,
+                        }),
+                      message ? 'Message sent to the session.' : 'Interrupt sent. The session remains open.',
+                      true,
+                    )
+                  }
+                />
+              )}
+              {!request && !data.canContinue && (
+                <p>
+                  To send messages, answer questions or stop a turn, select Allow Continue for this phone in desktop
+                  Settings → Mobile approvals.
+                </p>
+              )}
+              {!request && data.canContinue && !['claude-code', 'codex'].includes(session.agent) && (
+                <p>Continue is available for Claude Code and Codex sessions.</p>
+              )}
             </>
           )}
         </>
@@ -359,7 +412,7 @@ function App() {
           <h1>Sessions</h1>
           {pending.length > 0 && (
             <section>
-              <small>Needs approval · {pending.length}</small>
+              <small>Needs you · {pending.length}</small>
               {pending.map((a) => {
                 const s = data.sessions.find((s) => s.id === a.sessionId);
                 return s && row(s, a);

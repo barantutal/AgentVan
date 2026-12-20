@@ -6,7 +6,14 @@ import type { PairingCode } from '@agentvan/shared';
 import { WAIT_SECONDS } from './approvals.ts';
 
 export const LIFETIME = 90 * 86400;
-type Device = { id: string; name: string; paired: number; hash: string; push?: PushSubscription };
+type Device = {
+  id: string;
+  name: string;
+  paired: number;
+  hash: string;
+  canContinue?: boolean;
+  push?: PushSubscription;
+};
 type Settings = {
   origin: string;
   routing: boolean;
@@ -137,13 +144,18 @@ export class Devices {
     this.save({ ...this.data!, devices: this.active.filter((d) => d.id !== id) });
   }
 
+  setContinue(id: string, canContinue: boolean) {
+    this.save({ ...this.data!, devices: this.active.map((d) => (d.id === id ? { ...d, canContinue } : d)) });
+  }
+
   subscribe(id: string, push?: PushSubscription) {
     this.save({ ...this.data!, devices: this.active.map((d) => (d.id === id ? { ...d, push } : d)) });
   }
 
-  notify(id: string) {
+  notify(id: string, question = false) {
     for (const device of this.active) {
-      if (device.push) void this.send(device, id).catch(() => console.warn('[mobile] Push delivery failed.'));
+      if (device.push && (!question || device.canContinue))
+        void this.send(device, id, question).catch(() => console.warn('[mobile] Push delivery failed.'));
     }
   }
 
@@ -154,9 +166,9 @@ export class Devices {
     return this.send(device);
   }
 
-  private async send(device: Device, id?: string) {
+  private async send(device: Device, id?: string, question = false) {
     try {
-      await sendNotification(device.push!, JSON.stringify(id ? { id } : { test: true }), {
+      await sendNotification(device.push!, JSON.stringify(id ? { id, question } : { test: true }), {
         TTL: WAIT_SECONDS,
         urgency: 'high',
         timeout: 8000,

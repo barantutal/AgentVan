@@ -83,7 +83,8 @@ export function MobilePanel() {
           <p className="break-all text-text">{state.origin}</p>
           <p>
             Paired phones can read recent messages in open agent tabs. New Claude Code and Codex sessions can wait up to
-            two minutes for a decision before prompting locally.
+            two minutes for a decision before prompting locally. Allow Continue only on trusted devices. They can send
+            instructions to agents, answer supported questions and interrupt active turns.
           </p>
           {state.devices.map((device) => (
             <div key={device.id} className="flex items-center justify-between gap-2">
@@ -91,6 +92,12 @@ export function MobilePanel() {
                 <b className="text-text">{device.name}</b> · {device.subscribed ? 'Push on' : 'Push off'}
                 <div>Paired {new Date(device.paired).toLocaleString()}</div>
               </div>
+              <button
+                className={button}
+                onClick={() => run(device.canContinue ? 'deny-continue' : 'allow-continue', device.id)}
+              >
+                {device.canContinue ? 'Disable Continue' : 'Allow Continue'}
+              </button>
               <button className={button} onClick={() => run('revoke', device.id)}>
                 Revoke
               </button>

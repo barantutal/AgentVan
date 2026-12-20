@@ -5,19 +5,22 @@ import fastifyStatic from '@fastify/static';
 import Fastify, { type FastifyInstance } from 'fastify';
 import type { MobileSettings, PhoneSession, PhoneState } from '@agentvan/shared';
 import type { ServerDeps } from '../server.ts';
+import { Continue, promptText } from './continue.ts';
 import { Approvals } from './approvals.ts';
 import { Devices, LIFETIME, subscription, validOrigin } from './devices.ts';
 
 const COOKIE = '__Host-agentvan_phone';
-type Deps = Pick<ServerDeps, 'store' | 'sessions' | 'search' | 'config'>;
+type Deps = Pick<ServerDeps, 'store' | 'sessions' | 'search' | 'config'> & {
+  terminals?: Pick<ServerDeps['terminals'], 'phoneInput'>;
+};
 
-function openSessions({ store }: Deps) {
+function openSessions({ store }: Deps, control?: Continue) {
   const sessions: PhoneSession[] = [];
   for (const t of store.listTerminals({ openOnly: true })) {
     if (!t.currentSessionId || t.agentKind === 'shell') continue;
     const s = store.getSession(t.currentSessionId);
     if (!s || s.origin !== 'panel' || s.terminalId !== t.id || t.agentKind !== s.agentKind) continue;
-    sessions.push({
+    const session: PhoneSession = {
       id: s.id,
       agent: s.agentKind,
       project: path.basename(t.cwd),
@@ -25,7 +28,9 @@ function openSessions({ store }: Deps) {
       updated: s.lastEventAt || s.createdAt,
       status: s.status,
       question: s.attention?.reason === 'question' ? s.attention.message?.slice(0, 500) : undefined,
-    });
+    };
+    session.action = control?.offer(session, t.id);
+    sessions.push(session);
   }
   return sessions;
 }
@@ -33,6 +38,8 @@ function openSessions({ store }: Deps) {
 // A separate loopback listener. Never mount the desktop router, /auth, hooks, MCP or WebSockets here.
 export async function phoneServer(deps: Deps, devices: Devices, approvals: Approvals) {
   const app = Fastify({ logger: false, bodyLimit: 8192 });
+  const control = deps.terminals && new Continue(deps.store, deps.terminals);
+  const canContinue = (token?: string) => devices.identify(token)?.canContinue === true;
   const origin = devices.origin!;
   const host = new URL(origin).host;
   await app.register(cookie);
@@ -65,8 +72,9 @@ export async function phoneServer(deps: Deps, devices: Devices, approvals: Appro
         if (!devices.identify(req.cookies[COOKIE])) return reply.code(401).send({ error: 'Pair this device.' });
       });
       api.get('/state', async (req): Promise<PhoneState> => ({
-        sessions: openSessions(deps),
-        approvals: approvals.list(),
+        sessions: openSessions(deps, canContinue(req.cookies[COOKIE]) ? control : undefined),
+        canContinue: canContinue(req.cookies[COOKIE]),
+        approvals: approvals.list().filter((a) => !a.questions || canContinue(req.cookies[COOKIE])),
         publicKey: devices.publicKey,
         subscribed: !!devices.identify(req.cookies[COOKIE])?.push,
         now: Date.now(),
@@ -86,6 +94,40 @@ export async function phoneServer(deps: Deps, devices: Devices, approvals: Appro
           return reply.code(409).send({ error: 'Request is no longer pending.' });
         return { ok: true };
       });
+      api.post<{ Params: { id: string }; Body: { answers?: unknown } }>(
+        '/questions/:id',
+        { bodyLimit: 16384 },
+        async (req, reply) => {
+          if (!canContinue(req.cookies[COOKIE])) return reply.code(403).send({ error: 'Continue access is disabled.' });
+          if (!approvals.answer(req.params.id, req.body?.answers))
+            return reply.code(409).send({ error: 'Check the answers or refresh the request.' });
+          return { ok: true };
+        },
+      );
+      api.post<{ Params: { id: string }; Body: { kind?: string; token?: string; message?: unknown } }>(
+        '/sessions/:id/continue',
+        async (req, reply) => {
+          const authorized = () =>
+            !reply.raw.destroyed && devices.origin === origin && canContinue(req.cookies[COOKIE]);
+          if (!control || !authorized()) return reply.code(403).send({ error: 'Continue access is disabled.' });
+          const { kind, token, message } = req.body ?? {};
+          const text = promptText(message);
+          if (
+            typeof token !== 'string' ||
+            (kind !== 'message' && kind !== 'stop') ||
+            (kind === 'message' ? !text : message !== undefined)
+          ) {
+            return reply
+              .code(400)
+              .send({ error: 'Send a single line of plain text, up to 1,000 characters. CLI commands are disabled.' });
+          }
+          if (!(await control.run(req.params.id, { kind, token }, text, authorized)))
+            return reply.code(409).send({
+              error: 'Could not confirm the active prompt. Check the desktop for a draft or changed session.',
+            });
+          return { ok: true };
+        },
+      );
       api.post('/push', async (req, reply) => {
         const push = subscription(req.body);
         if (!push) return reply.code(400).send({ error: 'Unsupported push subscription.' });
@@ -110,7 +152,12 @@ export async function phoneServer(deps: Deps, devices: Devices, approvals: Appro
 
 export function setupMobile(app: FastifyInstance, deps: Deps) {
   const devices = new Devices(deps.config.home);
-  const approvals = new Approvals(deps.store, deps.sessions, (id) => devices.notify(id));
+  const approvals = new Approvals(
+    deps.store,
+    deps.sessions,
+    (id, question) => devices.notify(id, question),
+    () => devices.active.some((d) => d.canContinue),
+  );
   const port = deps.config.port + 1;
   let server: FastifyInstance | undefined;
   let changing = false;
@@ -138,7 +185,13 @@ export function setupMobile(app: FastifyInstance, deps: Deps) {
       running: !!server,
       routing: devices.routing,
       pending: approvals.list().length,
-      devices: devices.active.map(({ id, name, paired, push }) => ({ id, name, paired, subscribed: !!push })),
+      devices: devices.active.map(({ id, name, paired, push, canContinue }) => ({
+        id,
+        name,
+        paired,
+        subscribed: !!push,
+        canContinue: !!canContinue,
+      })),
     };
   }
 
@@ -160,6 +213,8 @@ export function setupMobile(app: FastifyInstance, deps: Deps) {
         await stop();
       } else if (server && action === 'pair') {
         return devices.invite();
+      } else if (server && id && (action === 'allow-continue' || action === 'deny-continue')) {
+        devices.setContinue(id, action === 'allow-continue');
       } else if (server && action === 'revoke' && id) {
         devices.revoke(id);
         if (!devices.active.length) approvals.release();
