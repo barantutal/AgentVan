@@ -1,3 +1,4 @@
+import { Devices } from './mobile/devices.ts';
 import { MemoryReviews } from './memory-review.ts';
 import { readUserTurns } from './review-evidence.ts';
 import { CliProviders } from './orchestration/providers.ts';
@@ -59,7 +60,9 @@ async function main() {
   });
 
   const mcpConfigPath = path.join(config.home, 'mcp-memory.json');
+  const devices = new Devices(config.home);
   const claude = createClaudeCodeAdapter({
+    usagePort: () => devices.active.length ? config.port : undefined,
     projectsDir: config.claudeProjectsDir,
     pluginDir: config.pluginDir,
     mcpConfigPath,
@@ -175,6 +178,7 @@ async function main() {
   const reviews = new MemoryReviews(path.join(config.home, 'memory-reviews'), memory,
     orchestration.providers, readUserTurns(store, adapters, memory), memoryChanged);
   const app = await buildServer({
+    devices,
     reviews,
     accounts,
     orchestration,

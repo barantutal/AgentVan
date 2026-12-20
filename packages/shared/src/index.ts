@@ -1222,7 +1222,26 @@ export interface PhoneRun extends PhoneRunSummary {
   truncated: boolean;
 }
 
+export interface UsageWindow {
+  minutes: number;
+  used: number;
+  resetsAt: number;
+}
+
+export interface ProviderUsage {
+  agent: 'claude-code' | 'codex';
+  reportedAt: number;
+  windows: UsageWindow[];
+}
+
+export interface HostBattery {
+  percent: number;
+  state: 'charging' | 'discharging' | 'full' | 'idle' | 'unknown';
+}
+
 export interface PhoneState {
+  battery?: HostBattery;
+  usage: ProviderUsage[];
   reviews: { id: string; name: string }[];
   sessions: PhoneSession[];
   approvals: PhoneApproval[];

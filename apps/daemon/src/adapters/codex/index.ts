@@ -7,6 +7,7 @@ import path from 'node:path';
 import readline from 'node:readline';
 import { promisify } from 'node:util';
 import type { AgentEvent, TranscriptItem } from '@agentvan/shared';
+import { usageWindow } from '../usage.ts';
 import { emptySummary, type AgentAdapter, type TranscriptSummary } from '../types.ts';
 import { defaultBinDirs, findBin } from '../../util.ts';
 
@@ -34,6 +35,16 @@ export function foldLine(summary: TranscriptSummary, line: string): TranscriptIt
     if ('effort' in p) summary.effort = typeof p.effort === 'string' && p.effort ? p.effort : null;
     if (typeof p.cwd === 'string') summary.cwd ??= p.cwd;
   } else if (r.type === 'event_msg') {
+    const limits = p.type === 'token_count' && p.rate_limits;
+    // Model-specific pools are separate from the account's main Codex limits.
+    if (limits && (limits.limit_id == null || limits.limit_id === 'codex') && at) {
+      const reportedAt = Date.parse(at);
+      const windows = [limits.primary, limits.secondary].flatMap(w =>
+        usageWindow(w?.window_minutes, w?.used_percent, w?.resets_at));
+      if (windows.length && reportedAt >= (summary.usage?.reportedAt ?? 0)) {
+        summary.usage = { agent: 'codex', reportedAt, windows };
+      }
+    }
     const last = p.type === 'token_count' ? p.info?.last_token_usage : null;
     if (last && typeof last.input_tokens === 'number' && last.input_tokens > 0) {
       summary.contextTokens = last.input_tokens;

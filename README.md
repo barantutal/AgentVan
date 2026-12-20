@@ -288,6 +288,18 @@ Mobile access starts disabled. Use the installed web app on your phone while Age
 
 **While you're away.** The phone lists open agent tabs and shows up to six recent indexed messages per session (up to 4,000 characters each). Plan reviews, unsupported dialogs, missing inputs and previews over 32,000 characters stay on the computer. A mobile response goes to the matching live hook. Other CLI policies may still block the action.
 
+**Check battery and usage.** On the phone’s **Sessions** screen, expand **Usage limits** to see the latest reported percentages, reset times in your local time zone and laptop charging status. Any paired phone can see these details. Battery readings refresh about every 30 seconds while the phone is connected. The panel hides battery information when macOS or Linux reports no usable laptop battery.
+
+- Codex limits come from new usage records in AgentVan sessions. Claude Code reports its five-hour and weekly windows through its [status line](https://code.claude.com/docs/en/statusline). Launch or resume Claude Code in AgentVan after pairing. This requires `/usr/bin/jq` and `/usr/bin/curl`. AgentVan skips this integration if a user or project status line is already configured.
+- These are snapshots. Check the report time, especially after switching accounts or using another device. Expired windows disappear until the CLI reports again. AgentVan makes no additional provider requests. Gemini and Antigravity limits are unavailable.
+
+<details>
+<summary>Preview battery and provider limits on a phone</summary>
+
+<img src="docs/assets/mobile-usage.png" width="320" alt="Example phone view showing laptop battery, Codex and Claude Code usage percentages and reset times">
+
+</details>
+
 **Continue a session.** In desktop **Settings → Mobile approvals**, choose **Allow Continue** next to a trusted phone. This is off by default, including for phones paired before the upgrade. Refresh the phone if needed. Use **Disable Continue** to remove this access while keeping approvals.
 
 - In a **Ready** Claude Code or Codex session, review recent messages, then use **Send message** to reply to the agent or give it the next instruction. Enter up to 1,000 characters on one line. AgentVan checks for an empty prompt and verifies the visible text before submitting it. If the CLI is displaying a dialog, a local draft, or an unfamiliar layout, check the desktop. An unconfirmed message can remain as a draft.

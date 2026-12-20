@@ -172,6 +172,17 @@ export class Store extends EventEmitter<{ change: [ServerMessage] }> {
     return rows.map(toRow);
   }
 
+  /** Use the activity index to bound the search, including recently closed panel tabs. */
+  latestCodexUsage(now: number) {
+    const raw = this.db.prepare<[string, number], string>(
+      `SELECT json_extract(summary, '$.usage') FROM sessions
+       WHERE last_activity_at >= ? AND agent_kind = 'codex' AND origin = 'panel'
+         AND json_extract(summary, '$.usage.reportedAt') <= ?
+       ORDER BY json_extract(summary, '$.usage.reportedAt') DESC LIMIT 1`,
+    ).pluck().get(new Date(now - 7 * 86400_000).toISOString(), now);
+    return parseJson<TranscriptSummary['usage']>(raw ?? null);
+  }
+
   listRemovedHistory(): string[] {
     return this.db.prepare<[], string>('SELECT session_id FROM removed_history').pluck().all();
   }

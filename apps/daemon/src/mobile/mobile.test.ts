@@ -15,7 +15,10 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
 import type { EventEnvelope, OrchestrationRun, PhoneState } from '@agentvan/shared';
-import { createCodexAdapter } from '../adapters/codex/index.ts';
+import { claudeUsage } from '../adapters/claude-code/usage.ts';
+import { emptySummary } from '../adapters/types.ts';
+import { buildServer, type ServerDeps } from '../server.ts';
+import { createCodexAdapter, foldLine } from '../adapters/codex/index.ts';
 import { TerminalManager } from '../terminals.ts';
 import { Tmux } from '../tmux.ts';
 import { loadConfig } from '../config.ts';
@@ -144,6 +147,62 @@ test('phone listener isolates APIs, validates pairing and sends each decision on
   }
   devices.revoke(devices.active[0]!.id);
   assert.equal((await app.inject({ url: '/api/state', headers: auth })).statusCode, 401);
+});
+
+test('phone reports only valid unexpired panel quotas, without provider identity or raw CLI fields', async t => {
+  const f = fixture(t);
+  const { devices, store, approvals } = f;
+  const now = Date.now();
+  const reset = Math.floor(now / 1000) + 3600;
+  const summary = emptySummary();
+  const sample = (at: number, pool: string, used: unknown) => foldLine(summary, JSON.stringify({
+    type: 'event_msg', timestamp: new Date(at).toISOString(),
+    payload: { type: 'token_count', rate_limits: {
+      limit_id: pool, plan_type: 'private', credits: { balance: 122 },
+      primary: { window_minutes: 300, used_percent: used, resets_at: reset },
+      secondary: { window_minutes: 10080, used_percent: 34, resets_at: reset - 7200 },
+    } },
+  }));
+  sample(now - 100, 'codex', 19.5);
+  sample(now - 500, 'codex', 17);
+  sample(now - 10, 'other', 100);
+  store.saveSession({ ...store.getSession(id)!, summary });
+  store.saveSession({ ...store.getSession(id)!, id: 'external', origin: 'external',
+    summary: { ...summary, usage: { ...summary.usage!, reportedAt: now } } });
+  const claude = claudeUsage({
+    five_hour: { used_percentage: '12', resets_at: reset },
+    seven_day: { used_percentage: 0, resets_at: reset },
+    identity: 'private',
+  }, now);
+  const app = await phoneServer(f, devices, approvals, () => claude);
+  t.after(() => app.close());
+  const token = devices.pair(devices.invite().code, 'Phone')!;
+  const auth = { ...headers, cookie: '__Host-agentvan_phone=' + token };
+  const { usage } = (await app.inject({ url: '/api/state', headers: auth })).json<PhoneState>();
+  assert.deepEqual(usage, [
+    { agent: 'codex', reportedAt: now - 100, windows: [{ minutes: 300, used: 19.5, resetsAt: reset * 1000 }] },
+    { agent: 'claude-code', reportedAt: now, windows: [{ minutes: 10080, used: 0, resetsAt: reset * 1000 }] },
+  ]);
+  assert.equal((await app.inject({ method: 'POST', url: '/hooks/claude-usage', headers: auth })).statusCode, 404);
+});
+
+test('Claude usage hook accepts desktop traffic only and never triggers session events', async t => {
+  const f = fixture(t);
+  f.devices.pair(f.devices.invite().code, 'Phone');
+  f.store.saveTerminal({ ...f.store.getTerminal(terminalId)!, agentKind: 'claude-code' });
+  const app = await buildServer({ ...f, adapters: new Map() } as unknown as ServerDeps);
+  t.after(() => app.close());
+  const request = {
+    method: 'POST' as const, url: '/hooks/claude-usage',
+    headers: { host: '127.0.0.1:' + f.config.port, 'x-agentvan-terminal': terminalId },
+    payload: { five_hour: { used_percentage: 4, resets_at: 1800000000 } },
+  };
+  let changes = 0;
+  f.store.on('change', () => changes++);
+  assert.equal((await app.inject({ ...request, headers: { ...request.headers, origin } })).statusCode, 403);
+  assert.equal((await app.inject({ ...request, headers })).statusCode, 403);
+  assert.equal((await app.inject(request)).statusCode, 204);
+  assert.equal(changes, 0);
 });
 
 test('timeouts, disconnects, session changes and desktop release fall back without a decision', async (t) => {

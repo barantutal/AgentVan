@@ -4,6 +4,7 @@ import type { PhoneApproval, PhoneSession, PhoneState } from '@agentvan/shared';
 import { AnswerQuestions, Continue } from './Continue.tsx';
 import { api, agents, Unpaired } from './api.ts';
 import { ProjectReview } from './ProjectReview.tsx';
+import { HostStatus } from './HostStatus.tsx';
 import { NewTask } from './NewTask.tsx';
 import './style.css';
 
@@ -455,6 +456,7 @@ function App() {
               })}
             </section>
           )}
+          {!offline && <HostStatus battery={data.battery} usage={data.usage} now={data.now} />}
           <button
             className="row review-link"
             disabled={offline}
