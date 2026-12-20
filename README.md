@@ -279,10 +279,23 @@ To reach your panel from another personal device, **do not expose port 4777**—
 | `AGENTVAN_PORT` | `4777` | Local port the daemon listens on (`127.0.0.1` only) |
 | `AGENTVAN_HOME` | `~/.agentvan` | Directory for `agentvan.db`, `token`, `memory/`, and generated plugin configs |
 | `AGENTVAN_TMUX_SOCKET` | `agentvan` | Dedicated `tmux -L` socket name for panel terminals |
-| `AGENTVAN_SUMMARIES` | `on` | Set to `off` to disable automatic background session summaries (manual summarizing stays available) |
-| `AGENTVAN_SUMMARY_MODEL` | `haiku` | Initial model for summaries and proposal extraction. Adjust the CLI and model in Settings |
-| `AGENTVAN_EXTRACTION` | `on` | Set to `off` to disable automatic memory proposal extraction from summaries |
+| `AGENTVAN_SUMMARIES` | `on` | Initial default for automatic background session summaries; set to `off` to start with them disabled (manual summarizing stays available). Overridden by **Settings → Summaries** once saved |
+| `AGENTVAN_SUMMARY_MODEL` | `haiku` | Initial model for summaries and proposal extraction, and the Claude Code fallback when the Settings model is left blank. Overridden by the CLI/model chosen in **Settings** once saved |
+| `AGENTVAN_EXTRACTION` | `on` | Initial default for automatic memory proposal extraction from summaries; set to `off` to start with it disabled. Overridden by **Settings** once saved |
 | `AGENTVAN_WEB_DIST` | `apps/web/dist` | Path to the built web panel assets served by the daemon |
+
+> **Settings take precedence:** `AGENTVAN_SUMMARIES`, `AGENTVAN_SUMMARY_MODEL`, and `AGENTVAN_EXTRACTION` only seed the defaults. As soon as a value is saved in the panel's Settings, it is stored in `agentvan.db` and wins over the environment variable on every restart.
+
+Summary defaults can also be set in `~/.agentvan/config.json` (environment variables take priority over this file, and saved Settings take priority over both):
+
+```json
+{
+  "summaries": { "auto": true, "model": "haiku", "idleMinutes": 15, "minUserMessages": 2 },
+  "extraction": { "auto": true }
+}
+```
+
+`idleMinutes` is the initial idle threshold before an open session is summarized (also adjustable in Settings); `minUserMessages` is the minimum number of user messages a session needs before it is summarized automatically (file-only).
 
 To attach to a panel terminal directly from an external shell: `tmux -L agentvan attach -t <terminal-id>`.
 
