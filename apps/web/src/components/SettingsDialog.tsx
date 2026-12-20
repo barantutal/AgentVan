@@ -13,6 +13,7 @@ import {
 import { useEffect, useRef, useState } from 'react';
 import { api } from '../api.ts';
 import { useStore } from '../store.ts';
+import { MobilePanel } from './MobilePanel.tsx';
 import { IntegrationAccounts } from './IntegrationAccounts.tsx';
 import { AGENTS, DISPLAY_MODES, MODES, PROFILES } from './Launcher.tsx';
 
@@ -551,6 +552,7 @@ export function SettingsDialog() {
           </p>
         </fieldset>
 
+        <MobilePanel />
         <IntegrationAccounts />
 
         {error && (

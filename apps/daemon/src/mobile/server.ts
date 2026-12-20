@@ -1,0 +1,183 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import cookie from '@fastify/cookie';
+import fastifyStatic from '@fastify/static';
+import Fastify, { type FastifyInstance } from 'fastify';
+import type { MobileSettings, PhoneSession, PhoneState } from '@agentvan/shared';
+import type { ServerDeps } from '../server.ts';
+import { Approvals } from './approvals.ts';
+import { Devices, LIFETIME, subscription, validOrigin } from './devices.ts';
+
+const COOKIE = '__Host-agentvan_phone';
+type Deps = Pick<ServerDeps, 'store' | 'sessions' | 'search' | 'config'>;
+
+function openSessions({ store }: Deps) {
+  const sessions: PhoneSession[] = [];
+  for (const t of store.listTerminals({ openOnly: true })) {
+    if (!t.currentSessionId || t.agentKind === 'shell') continue;
+    const s = store.getSession(t.currentSessionId);
+    if (!s || s.origin !== 'panel' || s.terminalId !== t.id || t.agentKind !== s.agentKind) continue;
+    sessions.push({
+      id: s.id,
+      agent: s.agentKind,
+      project: path.basename(t.cwd),
+      title: (s.summary?.title || s.summary?.lastPrompt || '').slice(0, 160),
+      updated: s.lastEventAt || s.createdAt,
+      status: s.status,
+      question: s.attention?.reason === 'question' ? s.attention.message?.slice(0, 500) : undefined,
+    });
+  }
+  return sessions;
+}
+
+// A separate loopback listener. Never mount the desktop router, /auth, hooks, MCP or WebSockets here.
+export async function phoneServer(deps: Deps, devices: Devices, approvals: Approvals) {
+  const app = Fastify({ logger: false, bodyLimit: 8192 });
+  const origin = devices.origin!;
+  const host = new URL(origin).host;
+  await app.register(cookie);
+  app.addHook('onRequest', async (req, reply) => {
+    reply
+      .header('cache-control', 'no-store')
+      .header('referrer-policy', 'no-referrer')
+      .header('x-content-type-options', 'nosniff')
+      .header(
+        'content-security-policy',
+        "default-src 'self'; frame-ancestors 'none'; base-uri 'none'; object-src 'none'",
+      );
+    if (
+      devices.origin !== origin ||
+      req.headers.host !== host ||
+      ((req.headers.origin || req.method !== 'GET') && req.headers.origin !== origin)
+    ) {
+      return reply.code(403).send({ error: 'Invalid origin.' });
+    }
+  });
+  app.post<{ Body: { code?: string; name?: string } }>('/pair', async (req, reply) => {
+    const token = devices.pair(req.body?.code, req.body?.name);
+    if (!token) return reply.code(400).send({ error: 'Check the code or generate a new one in Settings.' });
+    reply.setCookie(COOKIE, token, { secure: true, httpOnly: true, sameSite: 'strict', path: '/', maxAge: LIFETIME });
+    return { ok: true };
+  });
+  await app.register(
+    async (api) => {
+      api.addHook('preHandler', async (req, reply) => {
+        if (!devices.identify(req.cookies[COOKIE])) return reply.code(401).send({ error: 'Pair this device.' });
+      });
+      api.get('/state', async (req): Promise<PhoneState> => ({
+        sessions: openSessions(deps),
+        approvals: approvals.list(),
+        publicKey: devices.publicKey,
+        subscribed: !!devices.identify(req.cookies[COOKIE])?.push,
+        now: Date.now(),
+      }));
+      api.get<{ Params: { id: string } }>('/messages/:id', async (req, reply) => {
+        const id = req.params.id;
+        if (!openSessions(deps).some((s) => s.id === id)) return reply.code(404).send({ error: 'Session closed.' });
+        return deps.search
+          .handoffMessages(id)
+          .slice(-6)
+          .map((m) => ({ kind: m.kind, text: m.text.slice(0, 4000) }));
+      });
+      api.post<{ Params: { id: string }; Body: { decision?: string } }>('/approvals/:id', async (req, reply) => {
+        const decision = req.body?.decision;
+        if (decision !== 'allow' && decision !== 'deny') return reply.code(400).send({ error: 'Invalid decision.' });
+        if (!approvals.decide(req.params.id, decision))
+          return reply.code(409).send({ error: 'Request is no longer pending.' });
+        return { ok: true };
+      });
+      api.post('/push', async (req, reply) => {
+        const push = subscription(req.body);
+        if (!push) return reply.code(400).send({ error: 'Unsupported push subscription.' });
+        devices.subscribe(devices.identify(req.cookies[COOKIE])!.id, push);
+        return { ok: true };
+      });
+      api.post('/push/test', async (req, reply) => {
+        const sent = await devices.testPush(req.cookies[COOKIE]!).catch(() => false);
+        if (!sent) return reply.code(400).send({ error: 'Check your subscription and retry in 30 seconds.' });
+        return { ok: true };
+      });
+      api.delete('/push', async (req) => {
+        devices.subscribe(devices.identify(req.cookies[COOKIE])!.id);
+        return { ok: true };
+      });
+    },
+    { prefix: '/api' },
+  );
+  await app.register(fastifyStatic, { root: path.join(deps.config.webDist, 'phone') });
+  return app;
+}
+
+export function setupMobile(app: FastifyInstance, deps: Deps) {
+  const devices = new Devices(deps.config.home);
+  const approvals = new Approvals(deps.store, deps.sessions, (id) => devices.notify(id));
+  const port = deps.config.port + 1;
+  let server: FastifyInstance | undefined;
+  let changing = false;
+  const stop = async () => {
+    approvals.release();
+    await server?.close();
+    server = undefined;
+  };
+  const start = async () => {
+    if (!fs.existsSync(path.join(deps.config.webDist, 'phone/index.html'))) throw new Error('Missing phone build');
+    const listener = await phoneServer(deps, devices, approvals);
+    await listener.listen({ host: '127.0.0.1', port });
+    server = listener;
+  };
+  app.addHook('onListen', async () => {
+    if (devices.origin)
+      await start().catch(() => console.warn('[mobile] Unable to start phone listener. Check Settings.'));
+  });
+  app.addHook('preClose', stop);
+
+  function settings(): MobileSettings {
+    return {
+      origin: devices.origin,
+      port,
+      running: !!server,
+      routing: devices.routing,
+      pending: approvals.list().length,
+      devices: devices.active.map(({ id, name, paired, push }) => ({ id, name, paired, subscribed: !!push })),
+    };
+  }
+
+  app.get('/api/mobile', async (_req, reply) => {
+    reply.header('cache-control', 'no-store');
+    return settings();
+  });
+  app.post<{ Body: { action: string; origin?: string; id?: string } }>('/api/mobile', async (req, reply) => {
+    reply.header('cache-control', 'no-store');
+    const { action, origin, id } = req.body ?? {};
+    if (changing) return reply.code(409).send({ error: 'Mobile settings are changing.' });
+    changing = true;
+    try {
+      if (action === 'enable' && validOrigin(origin) && !server) {
+        devices.enable(origin);
+        await start();
+      } else if (action === 'disable') {
+        devices.disable();
+        await stop();
+      } else if (server && action === 'pair') {
+        return devices.invite();
+      } else if (server && action === 'revoke' && id) {
+        devices.revoke(id);
+        if (!devices.active.length) approvals.release();
+      } else if (server && (action === 'pause' || action === 'resume')) {
+        devices.route(action === 'resume');
+        if (!devices.routing) approvals.release();
+      } else if (action === 'release') {
+        approvals.release();
+      } else {
+        return reply.code(400).send({ error: 'Use the HTTPS address from Tailscale Serve, without a path.' });
+      }
+      return settings();
+    } catch {
+      if (action === 'enable' && !server && devices.origin && !devices.active.length) devices.disable();
+      return reply.code(500).send({ error: `Check the web build, port ${port} and AgentVan folder permissions.` });
+    } finally {
+      changing = false;
+    }
+  });
+  return () => (server && devices.routing && devices.active.length ? approvals : undefined);
+}

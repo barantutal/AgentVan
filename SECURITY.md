@@ -39,6 +39,12 @@ We aim to acknowledge reports within **72 hours** and coordinate remediation and
    - Connected-account OAuth credentials (Gmail, Google Calendar, Slack) are stored encrypted locally under `~/.agentvan`.
    - Summarization and memory extraction mask recognized API keys, tokens, and password assignments before invoking headless models and before committing summaries to `~/.agentvan/memory`.
 
+### Optional mobile access
+
+An explicitly enabled phone listener binds to `127.0.0.1` on the daemon port plus one. Only forward this listener through private Tailscale Serve. Use a trusted machine and restrict access to your devices. Cookies are scoped by hostname, so avoid unrelated services on the same Tailscale hostname. The listener validates the configured HTTPS host and requires matching origins on writes. The main panel, shell, hooks, MCP and device administration are unavailable there.
+
+Paired devices receive a separate 90-day Secure, HttpOnly, SameSite=Strict cookie. The daemon stores its hash, device details, push subscription and Web Push signing keys in `mobile.json` under the AgentVan home directory (mode `0600`). Pairing codes and pending approvals live only in memory. A paired device can read recent conversations, including sensitive text and tool inputs, and can authorize operations that may execute code. Revoke lost devices immediately. Push messages carry only an opaque request ID or a test flag.
+
 ### Out of Scope / Unsupported Configurations
 
 - Exposing port `4777` (or Vite port `5173`) directly to a LAN or the public internet via port forwarding, reverse proxies without strong authentication, or public tunnel URLs. (For multi-device access, use a private mesh network such as Tailscale.)

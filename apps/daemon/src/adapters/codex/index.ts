@@ -1,3 +1,4 @@
+import { permissionHook } from '../../mobile/approvals.ts';
 import { execFile } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
@@ -127,7 +128,10 @@ export function createCodexAdapter(opts: { sessionsDir?: string; port: number })
       if (o.permissionMode === 'plan') args.push('--sandbox', 'read-only', '--ask-for-approval', 'on-request');
       // Use the user's normal Codex configuration. Hook review is intentionally not bypassed.
       for (const event of ['SessionStart', 'UserPromptSubmit', 'PostToolUse', 'PermissionRequest', 'Stop', 'SessionEnd']) {
-        args.push('-c', `hooks.${event}=[{hooks=[{type="command",command=${JSON.stringify(hookCommand)},timeout=3}]}]`);
+        const hook = event === 'PermissionRequest'
+          ? permissionHook(`http://127.0.0.1:${opts.port}/hooks/codex`)
+          : { command: hookCommand, timeout: 3 };
+        args.push('-c', `hooks.${event}=[{hooks=[{type="command",command=${JSON.stringify(hook.command)},timeout=${hook.timeout}}]}]`);
       }
       args.push('-c', `mcp_servers.agentvan-memory.url="http://127.0.0.1:${opts.port}/mcp"`, '-c', 'mcp_servers.agentvan-memory.env_http_headers={"X-AgentVan-Terminal"="AGENTVAN_TERMINAL_ID"}');
       if (o.resume || o.initialPrompt?.trim()) args.push('--');
