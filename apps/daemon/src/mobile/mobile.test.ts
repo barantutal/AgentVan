@@ -14,7 +14,7 @@ import type { ServerResponse } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
-import type { EventEnvelope, OrchestrationRun, PhoneState } from '@agentvan/shared';
+import type { EventEnvelope, OrchestrationRun, PhoneMessage, PhoneState } from '@agentvan/shared';
 import { claudeUsage } from '../adapters/claude-code/usage.ts';
 import { emptySummary } from '../adapters/types.ts';
 import { buildServer, type ServerDeps } from '../server.ts';
@@ -674,6 +674,13 @@ test('Review restricts the working tree diff to the granted folder and counts un
   assert.equal(response.statusCode, 200);
   assert.equal(response.headers['cache-control'], 'no-store');
   assert.ok(!response.body.includes('private'));
+  assert.deepEqual((await get(url + '?stats=1')).json(), {
+    count: 1,
+    added: 2,
+    removed: 1,
+    names: ['tracked file'],
+    untracked: 1,
+  });
   const value = response.json();
   assert.equal(value.untracked, 1);
   assert.deepEqual(value.diff.files, [
@@ -765,4 +772,142 @@ test('Codex stays busy across compaction and ignores late Stop and SessionEnd ho
   hooks('Stop', { turn_id: 'b' });
   hooks('PostToolUse', { turn_id: 'a' });
   assert.equal((await current()).action?.kind, 'message');
+});
+
+test('phone conversation pages stay ordered across new messages and never expose tool output or closed tabs', async (t) => {
+  const { search, get, sessions } = await reviewFixture(t);
+  const url = '/api/messages/' + id;
+  for (let i = 0; i < 27; i++) {
+    search.add(id, [{ id: String(i), at: null, kind: i % 2 ? 'assistant' : 'user', text: String(i) }]);
+    search.add(id, [{ id: 'tool' + i, at: null, kind: 'tool', name: 'private', summary: 'private' }]);
+  }
+  search.add('other', [{ id: 'other', kind: 'user', at: null, text: 'private' }]);
+  const page = async (before?: number) => (await get(url + (before ? '?before=' + before : ''))).json<PhoneMessage[]>();
+  const latest = await page();
+  assert.equal(latest.length, 12);
+  search.add(id, [{ id: 'new', at: null, kind: 'assistant', text: 'x'.repeat(5000) }]);
+  const middle = await page(latest[0]!.id);
+  const oldest = await page(middle[0]!.id);
+  assert.deepEqual(
+    [...oldest, ...middle, ...latest].map((m) => m.text),
+    Array.from({ length: 27 }, (_, i) => String(i)),
+  );
+  const last = (await page()).at(-1)!;
+  assert.equal(last.truncated, true);
+  assert.equal(last.text.length, 4000);
+  for (const bad of ['-1', '0', '1.5', 'a', '1&before=2', '9007199254740992'])
+    assert.equal((await get(url + '?before=' + bad)).statusCode, 400);
+  sessions.terminalClosed(terminalId);
+  assert.equal((await get(url + '?before=20')).statusCode, 404);
+});
+
+async function trackingFixture(t: TestContext) {
+  const f = fixture(t);
+  const sent: { endpoint: string; payload: object }[] = [];
+  const devices = new Devices(f.config.home, async (sub, payload) => {
+    sent.push({ endpoint: sub.endpoint, payload: JSON.parse(String(payload)) });
+    return { statusCode: 201, headers: {}, body: '' };
+  });
+  const app = await phoneServer(f, devices, f.approvals);
+  t.after(() => app.close());
+  const pair = (name: string) => {
+    const token = devices.pair(devices.invite().code, name)!;
+    const device = devices.identify(token)!.id;
+    const auth = { ...headers, cookie: '__Host-agentvan_phone=' + token };
+    const endpoint = 'https://web.push.apple.com/' + name;
+    return {
+      token,
+      device,
+      endpoint,
+      subscribe: () => devices.subscribe(device, { endpoint, keys: { auth: 'x'.repeat(22), p256dh: 'x'.repeat(87) } }),
+      watch: (enabled: unknown, session = id) =>
+        app.inject({ method: 'POST', url: '/api/sessions/' + session + '/watch', headers: auth, payload: { enabled } }),
+      state: async () => (await app.inject({ url: '/api/state', headers: auth })).json<PhoneState>().sessions[0],
+    };
+  };
+  const event = (event: EventEnvelope['event'], turnId?: string) => f.sessions.handleEvent({ ...f.env, event, turnId });
+  return { ...f, devices, sent, pair, event };
+}
+
+test('following requires a live session, persists per phone and delivers only an opaque key and the outcome', async (t) => {
+  const { devices, config, sent, event, pair, sessions } = await trackingFixture(t);
+  const phone = pair('phone');
+  const tablet = pair('tablet');
+  assert.equal((await phone.watch(true)).statusCode, 409);
+  phone.subscribe();
+  tablet.subscribe();
+  assert.equal((await phone.watch('true')).statusCode, 400);
+  assert.equal((await phone.watch(true, 'private')).statusCode, 404);
+  assert.equal((await phone.watch(true)).statusCode, 200);
+  const watch = (await phone.state())!.watchId;
+  assert.ok(watch && watch !== id);
+  assert.equal(new Devices(config.home).identify(phone.token)!.watches![0]!.key, watch);
+  assert.equal((await tablet.state())!.watchId, undefined);
+  assert.equal((await phone.watch(true)).statusCode, 200);
+  event({ kind: 'turn.started', prompt: 'private' }, 'a');
+  event({ kind: 'session.started', source: 'compact' });
+  event({ kind: 'tool.finished', tool: 'private', ok: false }, 'a');
+  event({ kind: 'attention.needed', reason: 'permission' }, 'a');
+  event({ kind: 'turn.ended', lastMessage: 'private' }, 'a');
+  event({ kind: 'turn.ended' }, 'a');
+  sessions.markSeen(id);
+  event({ kind: 'turn.started' }, 'b');
+  event({ kind: 'turn.ended' }, 'a');
+  event({ kind: 'turn.failed', error: 'private' });
+  event({ kind: 'turn.failed' });
+  event({ kind: 'turn.started' }, 'c');
+  sessions.turnInterrupted(id);
+  assert.deepEqual(
+    sent,
+    ['done', 'failed', 'stopped'].map((result) => ({ endpoint: phone.endpoint, payload: { watch, result } })),
+  );
+  await phone.watch(false);
+  assert.equal((await phone.state())!.watchId, undefined);
+  event({ kind: 'turn.started' });
+  event({ kind: 'turn.ended' });
+  await tablet.watch(true);
+  devices.revoke(tablet.device);
+  event({ kind: 'turn.started' });
+  event({ kind: 'turn.ended' });
+  assert.equal(sent.length, 3);
+  sessions.terminalClosed(terminalId);
+  assert.equal((await phone.watch(true)).statusCode, 404);
+});
+
+test('rollout errors are failures, completions are deduplicated and replaced tabs cannot notify', async (t) => {
+  const { pair, event, sessions, env, store, sent } = await trackingFixture(t);
+  const phone = pair('phone');
+  phone.subscribe();
+  await phone.watch(true);
+  const watch = (await phone.state())!.watchId;
+  const summary = emptySummary();
+  const record = (n: number, turn: string, error?: object) => {
+    const timestamp = new Date(Date.parse(env.at) + 1000 * n).toISOString();
+    const payload = { type: 'task_complete', turn_id: turn, error };
+    foldLine(summary, JSON.stringify({ timestamp, type: 'event_msg', payload }));
+    sessions.applyTranscript({
+      sessionId: id,
+      agentKind: 'codex',
+      transcriptPath: '/example.jsonl',
+      summary,
+      offset: n,
+      fileModifiedAt: timestamp,
+    });
+  };
+  event({ kind: 'turn.started' }, 'a');
+  record(1, 'a', { message: 'private' });
+  assert.equal(store.getSession(id)!.status, 'error');
+  event({ kind: 'turn.started' }, 'b');
+  record(2, 'b');
+  event({ kind: 'turn.ended' }, 'b');
+  event({ kind: 'turn.started' }, 'c');
+  store.saveTerminal({ ...store.getTerminal(terminalId)!, currentSessionId: 'other' });
+  event({ kind: 'turn.ended' }, 'c');
+  assert.deepEqual(
+    sent.map((s) => s.payload),
+    [
+      { watch, result: 'failed' },
+      { watch, result: 'done' },
+    ],
+  );
 });

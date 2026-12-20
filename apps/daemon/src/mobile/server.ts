@@ -35,6 +35,7 @@ function openSessions({ store }: Deps, control?: Continue, reviews?: { id: strin
       agent: s.agentKind,
       project: path.basename(t.cwd),
       title: (s.summary?.title || s.summary?.lastPrompt || '').slice(0, 160),
+      messageVersion: s.summary?.messageCount,
       updated: s.lastEventAt || s.createdAt,
       status: s.status,
       question: s.attention?.reason === 'question' ? s.attention.message?.slice(0, 500) : undefined,
@@ -56,6 +57,14 @@ export async function phoneServer(
   const canContinue = (token?: string) => devices.identify(token)?.canContinue === true;
   const origin = devices.origin!;
   const host = new URL(origin).host;
+  app.addHook('onReady', async () => {
+    deps.sessions.onTurnResult = (session, terminal, result) => {
+      if (devices.origin === origin) devices.notifyTurn(session, terminal, result);
+    };
+  });
+  app.addHook('onClose', async () => {
+    deps.sessions.onTurnResult = undefined;
+  });
   await app.register(cookie);
   app.addHook('onRequest', async (req, reply) => {
     reply
@@ -98,9 +107,12 @@ export async function phoneServer(
           const windows = report.windows.filter(w => w.resetsAt > now);
           return windows.length ? [{ ...report, windows }] : [];
         });
+        const sessions = openSessions(deps, device.canContinue ? control : undefined, reviews);
+        for (const s of sessions)
+          s.watchId = device.watches?.find((w) => w.session === s.id && w.terminal === s.terminalId)?.key;
         return {
           reviews: projectNames(reviews),
-          sessions: openSessions(deps, device.canContinue ? control : undefined, reviews),
+          sessions,
           canContinue: !!device.canContinue,
           approvals: approvals.list().filter((a) => !a.questions || device.canContinue),
           publicKey: devices.publicKey,
@@ -110,13 +122,26 @@ export async function phoneServer(
           now,
         };
       });
-      api.get<{ Params: { id: string } }>('/messages/:id', async (req, reply) => {
+      api.get<{ Params: { id: string }; Querystring: { before?: string } }>('/messages/:id', async (req, reply) => {
         const id = req.params.id;
         if (!openSessions(deps).some((s) => s.id === id)) return reply.code(404).send({ error: 'Session closed.' });
-        return deps.search
-          .handoffMessages(id)
-          .slice(-6)
-          .map((m) => ({ kind: m.kind, text: m.text.slice(0, 4000) }));
+        const { before } = req.query;
+        if (
+          before !== undefined &&
+          (typeof before !== 'string' || !/^[1-9]\d*$/.test(before) || !Number.isSafeInteger(+before))
+        )
+          return reply.code(400).send({ error: 'Invalid message cursor.' });
+        return deps.search.conversationPage(id, before ? +before : undefined);
+      });
+      api.post<{ Params: { id: string }; Body: { enabled?: boolean } }>('/sessions/:id/watch', async (req, reply) => {
+        const { enabled } = req.body ?? {};
+        if (typeof enabled !== 'boolean') return reply.code(400).send({ error: 'Choose a notification setting.' });
+        const open = openSessions(deps);
+        const target = open.find((s) => s.id === req.params.id);
+        if (!target || target.status === 'ended') return reply.code(404).send({ error: 'Session closed.' });
+        if (!devices.watch(identify(req)!.id, target, enabled, open))
+          return reply.code(409).send({ error: 'Enable notifications on this phone first.' });
+        return { ok: true };
       });
       api.post<{ Params: { id: string }; Body: { decision?: string } }>('/approvals/:id', async (req, reply) => {
         const decision = req.body?.decision;

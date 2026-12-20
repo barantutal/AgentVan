@@ -2,7 +2,8 @@ import { createHash, randomBytes, randomInt, randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { generateVAPIDKeys, sendNotification, type PushSubscription } from 'web-push';
-import type { PairingCode } from '@agentvan/shared';
+import type { PairingCode, PhoneSession } from '@agentvan/shared';
+import type { TurnResult } from '../sessions.ts';
 import { WAIT_SECONDS } from './approvals.ts';
 
 export const LIFETIME = 90 * 86400;
@@ -16,6 +17,7 @@ type Device = {
   projects?: Project[];
   reviews?: Project[];
   push?: PushSubscription;
+  watches?: { session: string; terminal: string; key: string }[];
 };
 type Settings = {
   origin: string;
@@ -91,7 +93,10 @@ export class Devices {
   private data: Settings | null = null;
   private code: (PairingCode & { attempts: number }) | null = null;
 
-  constructor(home: string) {
+  constructor(
+    home: string,
+    private readonly deliver = sendNotification,
+  ) {
     this.file = path.join(home, 'mobile.json');
     if (!fs.existsSync(this.file)) return;
     try {
@@ -205,10 +210,34 @@ export class Devices {
     this.save({ ...this.data!, devices: this.active.map((d) => (d.id === id ? { ...d, push } : d)) });
   }
 
+  watch(id: string, target: PhoneSession, enabled: boolean, open: PhoneSession[]) {
+    const device = this.active.find((d) => d.id === id);
+    if (!device || (enabled && !device.push)) return false;
+    // Drop old bindings when preferences change. A new thread in the same tab starts unfollowed.
+    const watches = (device.watches ?? []).filter(
+      (w) =>
+        open.some((s) => s.id === w.session && s.terminalId === w.terminal) && (enabled || w.session !== target.id),
+    );
+    if (enabled && !watches.some((w) => w.session === target.id))
+      watches.push({ session: target.id, terminal: target.terminalId, key: randomUUID() });
+    this.save({ ...this.data!, devices: this.active.map((d) => (d.id === id ? { ...d, watches } : d)) });
+    return true;
+  }
+
+  notifyTurn(session: string, terminal: string, result: TurnResult) {
+    for (const device of this.active) {
+      const watch = device.watches?.find((w) => w.session === session && w.terminal === terminal);
+      if (device.push && watch)
+        void this.send(device, { watch: watch.key, result }).catch(() =>
+          console.warn('[mobile] Push delivery failed.'),
+        );
+    }
+  }
+
   notify(id: string, question = false) {
     for (const device of this.active) {
       if (device.push && (!question || device.canContinue))
-        void this.send(device, id, question).catch(() => console.warn('[mobile] Push delivery failed.'));
+        void this.send(device, { id, question }).catch(() => console.warn('[mobile] Push delivery failed.'));
     }
   }
 
@@ -216,13 +245,13 @@ export class Devices {
     const device = this.identify(token);
     if (!device?.push || (this.lastTest.get(device.id) ?? 0) + 30000 > Date.now()) return false;
     this.lastTest.set(device.id, Date.now());
-    return this.send(device);
+    return this.send(device, { test: true });
   }
 
-  private async send(device: Device, id?: string, question = false) {
+  private async send(device: Device, payload: object) {
     try {
-      await sendNotification(device.push!, JSON.stringify(id ? { id, question } : { test: true }), {
-        TTL: WAIT_SECONDS,
+      await this.deliver(device.push!, JSON.stringify(payload), {
+        TTL: 'watch' in payload ? 3600 : WAIT_SECONDS,
         urgency: 'high',
         timeout: 8000,
         vapidDetails: { subject: this.origin!, ...this.data!.keys },

@@ -170,8 +170,8 @@ export function MobilePanel() {
         <>
           <p className="break-all text-text">{state.origin}</p>
           <p>
-            Paired phones can see battery status, provider usage limits and recent messages in open agent tabs.
-            New Claude Code and Codex sessions can wait up to
+            Paired phones can see battery status and provider usage limits. They can also browse indexed conversations
+            and follow turns in open agent tabs. New Claude Code and Codex sessions can wait up to
             two minutes for a decision before prompting locally. Allow Continue only on trusted devices. They can send
             instructions to agents, answer supported questions and interrupt active turns.
           </p>

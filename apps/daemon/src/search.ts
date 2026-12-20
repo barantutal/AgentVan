@@ -1,6 +1,8 @@
 import {
   fold,
   matchRanges,
+  PHONE_PAGE_SIZE,
+  type PhoneMessage,
   type SearchResponse,
   type SearchSessionHit,
   type SearchSnippet,
@@ -93,6 +95,17 @@ export class SearchIndex {
         .run(sessionId);
       this.db.prepare('DELETE FROM messages WHERE session_id = ?').run(sessionId);
     })();
+  }
+
+  /** Keyset pagination stays stable when the indexer appends messages between reads. */
+  conversationPage(sessionId: string, before = Number.MAX_SAFE_INTEGER): PhoneMessage[] {
+    return this.db.prepare<[string, number], Omit<PhoneMessage, 'truncated'>>(
+      `SELECT id, kind, substr(text, 1, 4001) AS text FROM messages
+       WHERE session_id = ? AND id < ? AND kind IN ('user', 'assistant')
+       ORDER BY id DESC LIMIT ${PHONE_PAGE_SIZE}`,
+    ).all(sessionId, before).reverse().map(({ id, kind, text }) => ({
+      id, kind, text: text.slice(0, 4000), truncated: text.length > 4000,
+    }));
   }
 
   /** Keep the opening request and latest user turn even outside the recent window. */

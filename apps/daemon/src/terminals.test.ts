@@ -16,7 +16,9 @@ class FakeTmux {
   paths = new Map<string, string>();
   started: Array<{ id: string; cwd: string; shellCommand?: string; env: Record<string, string> }> = [];
 
-  async listSessions(): Promise<string[] | null> {
+  failed = new Set<string>();
+  async listSessions(failed: Set<string>): Promise<string[] | null> {
+    for (const id of this.failed) failed.add(id);
     return this.sessions ? [...this.sessions] : null;
   }
 
@@ -234,4 +236,28 @@ test('agent hook events cannot bind a session onto a plain shell terminal', asyn
 
   assert.equal(store.getTerminal(terminal.id)?.currentSessionId, null);
   assert.equal(store.getSession(SID)?.terminalId, null);
+});
+
+test('a crashed CLI or missing active tab reports once, while closing from the panel stays quiet', async () => {
+  for (const reason of ['crash', 'missing', 'close']) {
+    const { store, tmux, sessions, terminals } = fixture();
+    const id = 'taaaaaaaa';
+    seedOpen(store, id, SID);
+    tmux.sessions!.add(id);
+    const results: string[] = [];
+    sessions.onTurnResult = (_, __, result) => results.push(result);
+    sessions.handleEvent({
+      terminalId: id,
+      session: { agentKind: 'claude-code', agentSessionId: SID },
+      at: new Date().toISOString(), cwd: os.tmpdir(), raw: null, transcriptPath: null,
+      event: { kind: 'turn.started' },
+    });
+    if (reason === 'crash') tmux.failed.add(id);
+    if (reason === 'missing') tmux.sessions!.delete(id);
+    if (reason === 'close') await terminals.kill(id);
+    await terminals.reconcile();
+    await terminals.reconcile();
+    assert.deepEqual(results, reason === 'close' ? [] : [reason === 'missing' ? 'stopped' : 'failed']);
+    assert.equal(store.getSession(SID)?.status, reason === 'crash' ? 'error' : 'ended');
+  }
 });

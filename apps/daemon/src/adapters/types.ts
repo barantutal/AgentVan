@@ -52,7 +52,7 @@ export interface TranscriptSummary {
   /** Time of that interrupt record, so an older interrupt isn't applied to a newer turn */
   lastInterruptAt: string | null;
   /** Latest explicit turn boundary in the transcript, independent of message text and tool output. */
-  turn?: { id?: string; at: string; state: 'started' | 'completed' | 'aborted' };
+  turn?: { id?: string; at: string; state: 'started' | 'completed' | 'aborted' | 'failed' };
 }
 
 export interface NativeMemoryFile {
