@@ -1,10 +1,14 @@
 import {
   EFFORT_CHOICES,
   MAX_ACTIVE_TAB_WINDOW_MINUTES,
+  MAX_SUMMARY_IDLE_MINUTES,
   MIN_ACTIVE_TAB_WINDOW_MINUTES,
+  MIN_SUMMARY_IDLE_MINUTES,
   MODEL_CHOICES,
+  type AgentStatusDTO,
   type SettingsDTO,
   type SettingsUpdateRequest,
+  type SummaryProvider,
 } from '@agentvan/shared';
 import { useEffect, useRef, useState } from 'react';
 import { api } from '../api.ts';
@@ -15,15 +19,28 @@ import { AGENTS, DISPLAY_MODES, MODES, PROFILES } from './Launcher.tsx';
 const field = 'w-full rounded-md border border-border bg-bg px-2.5 py-1.5 text-[13px] text-text';
 const labelClass = 'mb-1 block text-xs font-medium text-muted';
 
-function parseWindowMinutes(raw: string): number | null {
+function parseIntegerInRange(raw: string, min: number, max: number): number | null {
   const trimmed = raw.trim();
   if (!/^\d+$/.test(trimmed)) return null;
   const value = Number(trimmed);
-  if (!Number.isInteger(value) || value < MIN_ACTIVE_TAB_WINDOW_MINUTES || value > MAX_ACTIVE_TAB_WINDOW_MINUTES) {
+  if (!Number.isInteger(value) || value < min || value > max) {
     return null;
   }
   return value;
 }
+
+const parseWindowMinutes = (raw: string) =>
+  parseIntegerInRange(raw, MIN_ACTIVE_TAB_WINDOW_MINUTES, MAX_ACTIVE_TAB_WINDOW_MINUTES);
+const parseSummaryIdleMinutes = (raw: string) =>
+  parseIntegerInRange(raw, MIN_SUMMARY_IDLE_MINUTES, MAX_SUMMARY_IDLE_MINUTES);
+
+const SUMMARY_PROVIDER_LABELS: ReadonlyArray<{ value: SummaryProvider; label: string }> = [
+  { value: 'auto', label: 'Auto (first installed CLI)' },
+  { value: 'claude-code', label: 'Claude Code' },
+  { value: 'codex', label: 'OpenAI Codex' },
+  { value: 'gemini', label: 'Google Gemini CLI' },
+  { value: 'antigravity', label: 'Antigravity' },
+];
 
 function geminiKeyStatus(settings: SettingsDTO | null): string {
   if (!settings) return 'Loading…';
@@ -39,19 +56,27 @@ export function SettingsDialog() {
   const storeSettings = useStore((s) => s.settings);
   const dialogRef = useRef<HTMLDialogElement>(null);
   const [settings, setSettings] = useState<SettingsDTO | null>(storeSettings);
+  const [agentStatuses, setAgentStatuses] = useState<AgentStatusDTO[] | null>(null);
   const [windowInput, setWindowInput] = useState(() =>
     storeSettings ? String(storeSettings.activeTabWindowMinutes) : '',
   );
+  const [summaryIdleInput, setSummaryIdleInput] = useState(() =>
+    storeSettings ? String(storeSettings.summaryIdleMinutes) : '',
+  );
+  const [summaryModelInput, setSummaryModelInput] = useState(() => storeSettings?.summaryModel ?? '');
   const [geminiKeyInput, setGeminiKeyInput] = useState('');
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
     dialogRef.current?.showModal();
+    void api.agents().then(setAgentStatuses).catch(() => {});
     api.settings().then(
       (next) => {
         setSettings(next);
         setWindowInput(String(next.activeTabWindowMinutes));
+        setSummaryIdleInput(String(next.summaryIdleMinutes));
+        setSummaryModelInput(next.summaryModel);
         useStore.getState().setSettings(next);
       },
       (err: unknown) => setError(err instanceof Error ? err.message : 'Could not read settings.'),
@@ -70,10 +95,14 @@ export function SettingsDialog() {
       setSettings(next);
       useStore.getState().setSettings(next);
       if (change.activeTabWindowMinutes !== undefined) setWindowInput(String(next.activeTabWindowMinutes));
+      if (change.summaryIdleMinutes !== undefined) setSummaryIdleInput(String(next.summaryIdleMinutes));
+      if (change.summaryModel !== undefined) setSummaryModelInput(next.summaryModel);
       if (change.geminiApiKey !== undefined) setGeminiKeyInput('');
     } catch (err) {
       setSettings(previous);
       if (change.activeTabWindowMinutes !== undefined) setWindowInput(String(previous.activeTabWindowMinutes));
+      if (change.summaryIdleMinutes !== undefined) setSummaryIdleInput(String(previous.summaryIdleMinutes));
+      if (change.summaryModel !== undefined) setSummaryModelInput(previous.summaryModel);
       setError(err instanceof Error ? err.message : 'Could not save setting.');
     } finally {
       setSaving(false);
@@ -82,6 +111,9 @@ export function SettingsDialog() {
 
   const parsedWindow = parseWindowMinutes(windowInput);
   const windowDirty = settings !== null && parsedWindow !== settings.activeTabWindowMinutes;
+  const parsedSummaryIdle = parseSummaryIdleMinutes(summaryIdleInput);
+  const summaryIdleDirty = settings !== null && parsedSummaryIdle !== settings.summaryIdleMinutes;
+  const summaryModelDirty = settings !== null && summaryModelInput.trim() !== settings.summaryModel;
 
   const commitWindow = async () => {
     if (!settings || saving) return;
@@ -96,6 +128,41 @@ export function SettingsDialog() {
     }
     await update({ activeTabWindowMinutes: value });
   };
+
+  const commitSummaryIdle = async () => {
+    if (!settings || saving) return;
+    const value = parseSummaryIdleMinutes(summaryIdleInput);
+    if (value === null) {
+      setError(`Enter a whole number between ${MIN_SUMMARY_IDLE_MINUTES} and ${MAX_SUMMARY_IDLE_MINUTES}.`);
+      return;
+    }
+    if (value === settings.summaryIdleMinutes) {
+      setSummaryIdleInput(String(value));
+      return;
+    }
+    await update({ summaryIdleMinutes: value });
+  };
+
+  const commitSummaryModel = async () => {
+    if (!settings || saving) return;
+    const trimmed = summaryModelInput.trim();
+    if (trimmed === settings.summaryModel) {
+      setSummaryModelInput(trimmed);
+      return;
+    }
+    await update({ summaryModel: trimmed });
+  };
+
+  const summaryProviderOptions = SUMMARY_PROVIDER_LABELS.map((item) => {
+    if (item.value === 'auto' || !agentStatuses) return item;
+    const installed = agentStatuses.find((a) => a.kind === item.value)?.installed;
+    return installed === false ? { value: item.value, label: `${item.label} (not installed)` } : item;
+  });
+  const selectedProviderMissing =
+    settings !== null &&
+    settings.summaryProvider !== 'auto' &&
+    agentStatuses?.find((a) => a.kind === settings.summaryProvider)?.installed === false;
+  const anySummarizerInstalled = agentStatuses ? agentStatuses.some((a) => a.installed) : true;
 
   return (
     <dialog
@@ -175,11 +242,142 @@ export function SettingsDialog() {
         </fieldset>
 
         <fieldset>
+          <legend className="mb-1.5 text-[13px] font-medium">Session summaries &amp; memory extraction</legend>
+          <div className="flex flex-col gap-2">
+            <label className="flex items-center gap-2 text-[13px]">
+              <input
+                type="checkbox"
+                checked={settings?.summaryAuto ?? true}
+                disabled={!settings || saving}
+                onChange={(e) => void update({ summaryAuto: e.target.checked })}
+                className="size-3.5 shrink-0 accent-accent disabled:opacity-60"
+              />
+              Automatically summarize ended and idle sessions
+            </label>
+            <label className="flex items-center gap-2 text-[13px]">
+              <input
+                type="checkbox"
+                checked={settings?.memoryAutoExtract ?? true}
+                disabled={!settings || saving}
+                onChange={(e) => void update({ memoryAutoExtract: e.target.checked })}
+                className="size-3.5 shrink-0 accent-accent disabled:opacity-60"
+              />
+              Extract memory proposals from session summaries
+            </label>
+          </div>
+
+          <div className="mt-2.5 grid grid-cols-2 gap-3">
+            <SettingSelect
+              id="settings-summary-provider"
+              label="Summarizer CLI"
+              value={settings?.summaryProvider}
+              disabled={!settings || saving}
+              options={summaryProviderOptions}
+              onChange={(value) => void update({ summaryProvider: value as SummaryProvider })}
+            />
+            {settings?.summaryProvider === 'claude-code' ? (
+              <SettingSelect
+                id="settings-summary-model"
+                label="Summarizer model"
+                value={settings.summaryModel}
+                disabled={saving}
+                options={[{ value: '', label: 'Default (Haiku)' }, ...MODEL_CHOICES]}
+                onChange={(value) => void update({ summaryModel: value })}
+              />
+            ) : (
+              <div>
+                <label htmlFor="settings-summary-model" className={labelClass}>
+                  Summarizer model
+                </label>
+                <div className="flex gap-1.5">
+                  <input
+                    id="settings-summary-model"
+                    type="text"
+                    value={summaryModelInput}
+                    disabled={!settings || saving}
+                    onChange={(e) => setSummaryModelInput(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        void commitSummaryModel();
+                      }
+                    }}
+                    onBlur={() => void commitSummaryModel()}
+                    placeholder="Provider default"
+                    className={`${field} min-w-0 flex-1 font-mono text-xs disabled:opacity-60`}
+                  />
+                  {summaryModelDirty && (
+                    <button
+                      type="button"
+                      disabled={saving}
+                      onClick={() => void commitSummaryModel()}
+                      className="shrink-0 rounded-md border border-border bg-raised px-2 py-1 text-xs font-medium text-text hover:bg-hover disabled:opacity-50"
+                    >
+                      Save
+                    </button>
+                  )}
+                </div>
+              </div>
+            )}
+          </div>
+
+          <div className="mt-2.5">
+            <label htmlFor="settings-summary-idle" className={labelClass}>
+              Summarize idle sessions after
+            </label>
+            <div className="flex items-center gap-2">
+              <input
+                id="settings-summary-idle"
+                type="number"
+                min={MIN_SUMMARY_IDLE_MINUTES}
+                max={MAX_SUMMARY_IDLE_MINUTES}
+                step={1}
+                value={summaryIdleInput}
+                disabled={!settings || saving || !settings.summaryAuto}
+                onChange={(e) => {
+                  setSummaryIdleInput(e.target.value);
+                  if (error) setError(null);
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault();
+                    void commitSummaryIdle();
+                  }
+                }}
+                onBlur={() => void commitSummaryIdle()}
+                className={`${field} w-24 tabular-nums disabled:opacity-60`}
+              />
+              <span className="text-xs text-muted">minutes</span>
+              <button
+                type="button"
+                disabled={!settings || saving || !settings.summaryAuto || !summaryIdleDirty || parsedSummaryIdle === null}
+                onClick={() => void commitSummaryIdle()}
+                className="shrink-0 rounded-md border border-border bg-raised px-3 py-1.5 text-xs font-medium text-text hover:bg-hover disabled:opacity-50"
+              >
+                Save
+              </button>
+            </div>
+          </div>
+
+          {(selectedProviderMissing || !anySummarizerInstalled) && (
+            <p role="alert" className="mt-2 text-[11.5px] leading-snug text-attention">
+              {selectedProviderMissing
+                ? 'The selected summarizer CLI is not detected on PATH. Switch to Auto or an installed CLI.'
+                : 'No supported coding agent CLI (claude, codex, gemini, or agy) was detected on PATH.'}
+            </p>
+          )}
+          <p className="mt-1.5 text-[11.5px] leading-snug text-faint">
+            Works with any installed CLI (Claude Code, Codex, Gemini CLI, or Antigravity). Manual summarization stays
+            available even when automatic summarization is turned off.
+          </p>
+        </fieldset>
+
+        <fieldset>
           <legend className="mb-1.5 text-[13px] font-medium">"New session from summary"</legend>
           <div className="grid grid-cols-2 gap-3">
             <div>
               <label htmlFor="settings-handoff-model" className={labelClass}>
-                Model
+                Claude model
               </label>
               <select
                 id="settings-handoff-model"
@@ -217,9 +415,8 @@ export function SettingsDialog() {
             </div>
           </div>
           <p className="mt-1.5 text-[11.5px] leading-snug text-faint">
-            This model writes the summary carried into the new session, at this effort. If the existing summary was
-            written by another model, the session is summarized from scratch; if only the effort changed, an up-to-date
-            summary is not rewritten. Summaries written automatically in the background are not affected by this setting.
+            Used when Claude Code is selected (or first available under Auto) to write the handoff summary. When another
+            summarizer CLI is active, its configured summarizer model is used instead.
           </p>
         </fieldset>
 

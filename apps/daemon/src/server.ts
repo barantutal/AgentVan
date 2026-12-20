@@ -48,7 +48,7 @@ import { MemoryError, type MemoryStore } from './memory-store.ts';
 import type { SearchIndex } from './search.ts';
 import type { SessionService } from './sessions.ts';
 import type { Notifier } from './notifier.ts';
-import { isEffort, isModel, SettingsError, type Settings } from './settings.ts';
+import { isEffort, isModel, isSummaryModel, SettingsError, type Settings } from './settings.ts';
 import { SleepController, SleepError } from './sleep.ts';
 import { type Store, toSessionDTO } from './store.ts';
 import { LaunchError, type TerminalManager } from './terminals.ts';
@@ -521,7 +521,9 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
     '/api/sessions/:id/episode',
     async (req: FastifyRequest<{ Params: { id: string }; Body: SummarizeRequest | undefined }>, reply) => {
       const { model, effort } = req.body ?? {};
-      if (model !== undefined && !isModel(model)) return reply.code(400).send({ error: 'Unknown model.' });
+      if (model !== undefined && (!isSummaryModel(model) || !model.trim())) {
+        return reply.code(400).send({ error: 'Unknown model.' });
+      }
       if (effort !== undefined && (!model || !isEffort(effort))) {
         return reply.code(400).send({ error: 'Unknown effort level.' });
       }

@@ -15,8 +15,10 @@ import { type SessionRow, Store } from './store.ts';
 import {
   buildChunks,
   buildPrompt,
+  extractJsonObject,
   MASK,
   maskSecrets,
+  MultiCliRunner,
   normalizeContent,
   type LlmRequest,
   type LlmResult,
@@ -199,7 +201,7 @@ function fixture(config: SummaryConfig = CONFIG) {
     transcripts.set(file, [...(transcripts.get(file) ?? []), ...items]);
     search.add(id, items);
   };
-  return { dir, cwd, db, episodes, summarizer, memory, addSession, append, make };
+  return { dir, cwd, db, store, search, adapters: new Map([['claude-code', adapter]]), episodes, summarizer, memory, addSession, append, make };
 }
 
 const TWO_TURNS = [user('u1', 'run the hook experiments'), assistant('a1', 'done'), user('u2', 'continue'), assistant('a2', 'finished')];
@@ -392,4 +394,110 @@ test('a second session in the same repo uses the existing project; a subdirector
   assert.equal(f.episodes.get('s1').episode?.project, 'app');
   assert.equal(f.episodes.get('s2').episode?.project, 'app');
   assert.deepEqual(fs.readdirSync(path.join(f.memory.root, 'projects')), ['app']);
+});
+
+test('extractJsonObject: parses raw JSON, fenced JSON, and wrapped JSON objects', () => {
+  assert.deepEqual(extractJsonObject('{"title":"ok"}'), { title: 'ok' });
+  assert.deepEqual(extractJsonObject('Here is the result:\n```json\n{"title":"fenced","done":["a"]}\n```'), {
+    title: 'fenced',
+    done: ['a'],
+  });
+  assert.deepEqual(extractJsonObject('Summary: {"title":"braces {inside} string","done":[]} thanks!'), {
+    title: 'braces {inside} string',
+    done: [],
+  });
+  assert.equal(extractJsonObject('not json at all'), undefined);
+});
+
+test('MultiCliRunner: falls back to non-Claude CLIs, switches providers live, and strips Claude-only aliases', async () => {
+  const calls: Array<{ cli: string; model?: string; effort?: string }> = [];
+  const fake = (cli: string): LlmRunner => ({
+    model: '',
+    async run(req) {
+      calls.push({ cli, model: req.model, effort: req.effort });
+      return { content: { title: `from-${cli}` }, costUsd: null };
+    },
+  });
+
+  let provider: 'auto' | 'claude-code' | 'codex' | 'gemini' | 'antigravity' = 'auto';
+  let model = '';
+  const multi = new MultiCliRunner(
+    { codex: fake('codex'), gemini: fake('gemini') },
+    {
+      getProvider: () => provider,
+      getModel: () => model,
+      claudeDefaultModel: 'haiku',
+    },
+  );
+
+  // Without claude-code installed, auto falls back to codex.
+  assert.equal(multi.available, true);
+  assert.equal(multi.activeProvider, 'codex');
+  assert.equal(multi.model, 'codex:default');
+
+  // Claude-only alias 'opus' from handoff is stripped so Codex uses its own default instead of failing.
+  const r1 = await multi.run({ system: 's', schema: {}, prompt: 'p', model: 'opus', effort: 'high' });
+  assert.deepEqual(calls.at(-1), { cli: 'codex', model: undefined, effort: 'high' });
+  assert.equal(r1.model, 'codex:default');
+
+  // Switching provider + model live routes to Gemini and omits effort.
+  provider = 'gemini';
+  model = 'gemini-2.5-flash';
+  assert.equal(multi.activeProvider, 'gemini');
+  assert.equal(multi.model, 'gemini:gemini-2.5-flash');
+  const r2 = await multi.run({ system: 's', schema: {}, prompt: 'p', effort: 'high' });
+  assert.deepEqual(calls.at(-1), { cli: 'gemini', model: 'gemini-2.5-flash', effort: undefined });
+  assert.equal(r2.model, 'gemini:gemini-2.5-flash');
+
+  // Selecting an uninstalled provider reports unavailable and rejects cleanly.
+  provider = 'claude-code';
+  assert.equal(multi.available, false);
+  assert.equal(multi.activeProvider, null);
+  await assert.rejects(() => multi.run({ system: 's', schema: {}, prompt: 'p' }), /not installed/);
+});
+
+test('EpisodeService: dynamic config and extractEnabled toggles take effect without restart', async () => {
+  const f = fixture();
+  const settled = new Date(Date.now() - 60_000).toISOString();
+  f.addSession('s1', TWO_TURNS, { summary: { ...emptySummary(), lastActivityAt: settled }, endedAt: settled });
+  f.db.prepare("UPDATE meta SET value = ? WHERE key = 'summaries_since'").run('2026-06-01T00:00:00.000Z');
+
+  let auto = false;
+  let extractOn = false;
+  let extractedCount = 0;
+  const fakeExtractor = {
+    async extract() {
+      extractedCount += 1;
+      return 0;
+    },
+  };
+  const episodes = new EpisodeService(
+    f.db,
+    f.store,
+    f.search,
+    f.adapters,
+    f.memory,
+    f.summarizer,
+    () => ({ ...CONFIG, auto }),
+    fakeExtractor as never,
+    () => extractOn,
+  );
+
+  // Auto disabled: sweep skips.
+  episodes.sweep();
+  await episodes.idle();
+  assert.equal(f.summarizer.prompts.length, 0);
+
+  // Flip auto on, keep extraction off: sweep summarizes without extracting.
+  auto = true;
+  episodes.sweep();
+  await episodes.idle();
+  assert.equal(f.summarizer.prompts.length, 1);
+  assert.equal(extractedCount, 0);
+
+  // Flip extraction on and re-request with another model: extraction runs.
+  extractOn = true;
+  episodes.request('s1', 'sonnet');
+  await episodes.idle();
+  assert.equal(extractedCount, 1);
 });

@@ -1,6 +1,13 @@
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
-import type { EpisodeContent, TranscriptItem } from '@agentvan/shared';
+import {
+  MODEL_CHOICES,
+  type EpisodeContent,
+  type LaunchAgent,
+  type SummaryProvider,
+  type TranscriptItem,
+} from '@agentvan/shared';
+import { parseTurn } from './orchestration/providers.ts';
 import { cleanEnv } from './util.ts';
 
 // Session summarization. Design: docs/04-session-summary.md.
@@ -216,17 +223,150 @@ export interface LlmRequest {
 export interface LlmResult {
   content: unknown;
   costUsd: number | null;
+  /** Actual provider/model identifier that produced this response, when different from requested */
+  model?: string;
 }
 
 /** One-shot, tool-less, schema-bound model call. Used by summarization and proposal extraction. */
 export interface LlmRunner {
   readonly model: string;
+  /** Optional dynamic availability check (defaults to true when omitted). */
+  readonly available?: boolean;
+  /** Optional provider kind for diagnostics/UI. */
+  readonly activeProvider?: LaunchAgent | null;
   run(request: LlmRequest): Promise<LlmResult>;
 }
 
 export class SummarizerError extends Error {}
 
 const TIMEOUT_MS = 180_000;
+const AUTO_PROVIDER_ORDER: readonly LaunchAgent[] = ['claude-code', 'codex', 'gemini', 'antigravity'];
+const CLAUDE_MODEL_ALIASES = new Set(MODEL_CHOICES.map((c) => c.value));
+
+/**
+ * Extracts a JSON object from raw model text (handles bare JSON, fenced ```json blocks,
+ * or JSON objects wrapped in brief conversational preamble/epilogue).
+ */
+export function extractJsonObject(raw: string): unknown {
+  const trimmed = raw.trim();
+  if (!trimmed) return undefined;
+  try {
+    return JSON.parse(trimmed) as unknown;
+  } catch {
+    // Fall through to fence and balanced-brace extraction.
+  }
+
+  const fenceRe = /```(?:json)?\s*([\s\S]*?)```/gi;
+  let match: RegExpExecArray | null;
+  while ((match = fenceRe.exec(trimmed)) !== null) {
+    const candidate = (match[1] ?? '').trim();
+    if (!candidate) continue;
+    try {
+      return JSON.parse(candidate) as unknown;
+    } catch {
+      // Try next code block.
+    }
+  }
+
+  let start = -1;
+  let depth = 0;
+  let inString = false;
+  let escaped = false;
+  for (let i = 0; i < trimmed.length; i += 1) {
+    const ch = trimmed[i];
+    if (inString) {
+      if (escaped) {
+        escaped = false;
+      } else if (ch === '\\') {
+        escaped = true;
+      } else if (ch === '"') {
+        inString = false;
+      }
+      continue;
+    }
+    if (ch === '"') {
+      inString = true;
+      continue;
+    }
+    if (ch === '{') {
+      if (depth === 0) start = i;
+      depth += 1;
+    } else if (ch === '}' && depth > 0) {
+      depth -= 1;
+      if (depth === 0 && start !== -1) {
+        const slice = trimmed.slice(start, i + 1);
+        try {
+          return JSON.parse(slice) as unknown;
+        } catch {
+          start = -1;
+        }
+      }
+    }
+  }
+  return undefined;
+}
+
+/** Formats system instructions, strict JSON schema, and user payload for CLIs without a native --json-schema flag. */
+export function buildSchemaPrompt(system: string, schema: object, prompt: string): string {
+  return [
+    system,
+    '',
+    'CRITICAL OUTPUT REQUIREMENT:',
+    'Do not call any tools, do not inspect files, and do not run shell commands.',
+    'Reply with ONLY a single valid JSON object matching this JSON Schema (no markdown fences, no commentary):',
+    JSON.stringify(schema),
+    '',
+    prompt,
+  ].join('\n');
+}
+
+function runProcess(
+  bin: string,
+  args: string[],
+  opts: { cwd: string; env?: NodeJS.ProcessEnv; input: string; signal?: AbortSignal; label: string },
+): Promise<{ stdout: string; stderr: string; code: number | null }> {
+  return new Promise((resolve, reject) => {
+    const child = spawn(bin, args, {
+      cwd: opts.cwd,
+      env: opts.env ?? cleanEnv(),
+      stdio: ['pipe', 'pipe', 'pipe'],
+    });
+    let stdout = '';
+    let stderr = '';
+    let settled = false;
+    const finish = (fn: () => void) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      opts.signal?.removeEventListener('abort', onAbort);
+      fn();
+    };
+    const timer = setTimeout(() => {
+      child.kill('SIGKILL');
+      finish(() => reject(new SummarizerError('The model call timed out.')));
+    }, TIMEOUT_MS);
+    const onAbort = () => {
+      child.kill('SIGKILL');
+      finish(() => reject(new SummarizerError('The model call was cancelled.')));
+    };
+    opts.signal?.addEventListener('abort', onAbort);
+
+    child.stdout.on('data', (d: Buffer) => {
+      stdout += d.toString('utf8');
+    });
+    child.stderr.on('data', (d: Buffer) => {
+      stderr += d.toString('utf8');
+    });
+    child.on('error', (err) => finish(() => reject(new SummarizerError(`Could not run ${opts.label}: ${err.message}`))));
+    child.on('close', (code) => {
+      finish(() => resolve({ stdout, stderr, code }));
+    });
+    child.stdin.on('error', () => {
+      // If the process exited early, the write error is reported via `close`.
+    });
+    child.stdin.end(opts.input);
+  });
+}
 
 /**
  * Makes the model call with headless `claude -p`; uses the user's Claude Code login,
@@ -247,11 +387,12 @@ export class ClaudeCliRunner implements LlmRunner {
     fs.mkdirSync(cwd, { recursive: true });
   }
 
-  run({ system, schema, prompt, model, effort, signal }: LlmRequest): Promise<LlmResult> {
+  async run({ system, schema, prompt, model, effort, signal }: LlmRequest): Promise<LlmResult> {
+    const resolvedModel = model?.trim() || this.model;
     const args = [
       '-p',
       '--model',
-      model ?? this.model,
+      resolvedModel,
       '--output-format',
       'json',
       '--no-session-persistence',
@@ -268,70 +409,250 @@ export class ClaudeCliRunner implements LlmRunner {
     ];
     if (effort) args.push('--effort', effort);
 
-    return new Promise((resolve, reject) => {
-      const child = spawn(this.bin, args, { cwd: this.cwd, env: cleanEnv(), stdio: ['pipe', 'pipe', 'pipe'] });
-      let stdout = '';
-      let stderr = '';
-      let settled = false;
-      const finish = (fn: () => void) => {
-        if (settled) return;
-        settled = true;
-        clearTimeout(timer);
-        signal?.removeEventListener('abort', onAbort);
-        fn();
-      };
-      const timer = setTimeout(() => {
-        child.kill('SIGKILL');
-        finish(() => reject(new SummarizerError('The model call timed out.')));
-      }, TIMEOUT_MS);
-      const onAbort = () => {
-        child.kill('SIGKILL');
-        finish(() => reject(new SummarizerError('The model call was cancelled.')));
-      };
-      signal?.addEventListener('abort', onAbort);
-
-      child.stdout.on('data', (d: Buffer) => {
-        stdout += d.toString('utf8');
-      });
-      child.stderr.on('data', (d: Buffer) => {
-        stderr += d.toString('utf8');
-      });
-      child.on('error', (err) => finish(() => reject(new SummarizerError(`Could not run claude: ${err.message}`))));
-      child.on('close', (code) => {
-        finish(() => {
-          let parsed: { is_error?: boolean; result?: unknown; structured_output?: unknown; total_cost_usd?: number };
-          try {
-            parsed = JSON.parse(stdout) as typeof parsed;
-          } catch {
-            const detail = (stderr || stdout).trim().split('\n').pop()?.slice(0, 300) ?? '';
-            reject(new SummarizerError(`claude produced unexpected output (code ${code}). ${detail}`));
-            return;
-          }
-          if (parsed.is_error) {
-            reject(new SummarizerError(`The model returned an error: ${String(parsed.result ?? '').slice(0, 300)}`));
-            return;
-          }
-          let content = parsed.structured_output;
-          if (content === undefined && typeof parsed.result === 'string') {
-            // Older versions may return structured output only as text.
-            try {
-              content = JSON.parse(parsed.result) as unknown;
-            } catch {
-              content = undefined;
-            }
-          }
-          if (content === undefined) {
-            reject(new SummarizerError('The model returned no structured output.'));
-            return;
-          }
-          resolve({ content, costUsd: typeof parsed.total_cost_usd === 'number' ? parsed.total_cost_usd : null });
-        });
-      });
-
-      child.stdin.on('error', () => {
-        // If the process exited early, the write error is reported via `close`.
-      });
-      child.stdin.end(prompt);
+    const { stdout, stderr, code } = await runProcess(this.bin, args, {
+      cwd: this.cwd,
+      input: prompt,
+      signal,
+      label: 'claude',
     });
+
+    let parsed: { is_error?: boolean; result?: unknown; structured_output?: unknown; total_cost_usd?: number };
+    try {
+      parsed = JSON.parse(stdout) as typeof parsed;
+    } catch {
+      const detail = (stderr || stdout).trim().split('\n').pop()?.slice(0, 300) ?? '';
+      throw new SummarizerError(`claude produced unexpected output (code ${code}). ${detail}`);
+    }
+    if (parsed.is_error) {
+      throw new SummarizerError(`The model returned an error: ${String(parsed.result ?? '').slice(0, 300)}`);
+    }
+    let content = parsed.structured_output;
+    if (content === undefined && typeof parsed.result === 'string') {
+      content = extractJsonObject(parsed.result);
+    }
+    if (content === undefined) {
+      throw new SummarizerError('The model returned no structured output.');
+    }
+    return { content, costUsd: typeof parsed.total_cost_usd === 'number' ? parsed.total_cost_usd : null };
+  }
+}
+
+/**
+ * Headless one-shot runner for OpenAI Codex (`codex exec --json --sandbox read-only -`).
+ */
+export class CodexCliRunner implements LlmRunner {
+  constructor(
+    private readonly bin: string,
+    readonly model: string,
+    private readonly cwd: string,
+  ) {
+    fs.mkdirSync(cwd, { recursive: true });
+  }
+
+  async run({ system, schema, prompt, model, effort, signal }: LlmRequest): Promise<LlmResult> {
+    const resolvedModel = model?.trim() || this.model;
+    const args = ['exec', '--json', '--sandbox', 'read-only', '--skip-git-repo-check'];
+    if (resolvedModel) args.push('--model', resolvedModel);
+    if (effort) args.push('-c', `model_reasoning_effort=${JSON.stringify(effort)}`);
+    args.push('-');
+
+    const fullPrompt = buildSchemaPrompt(system, schema, prompt);
+    const { stdout, stderr, code } = await runProcess(this.bin, args, {
+      cwd: this.cwd,
+      input: fullPrompt,
+      signal,
+      label: 'codex',
+    });
+
+    let parsed;
+    try {
+      parsed = parseTurn('codex', stdout, true);
+    } catch (err) {
+      const detail = (stderr || stdout).trim().split('\n').pop()?.slice(0, 300) ?? '';
+      throw new SummarizerError(
+        `codex produced unexpected output (code ${code}): ${err instanceof Error ? err.message : detail}`,
+      );
+    }
+    const content = extractJsonObject(parsed.text);
+    if (content === undefined) throw new SummarizerError('Codex did not return valid JSON.');
+    return { content, costUsd: parsed.reportedUsd };
+  }
+}
+
+/**
+ * Headless one-shot runner for Google Gemini CLI (`gemini --approval-mode plan --output-format stream-json`).
+ */
+export class GeminiCliRunner implements LlmRunner {
+  constructor(
+    private readonly bin: string,
+    readonly model: string,
+    private readonly cwd: string,
+    private readonly getApiKey?: () => string | null,
+  ) {
+    fs.mkdirSync(cwd, { recursive: true });
+  }
+
+  async run({ system, schema, prompt, model, signal }: LlmRequest): Promise<LlmResult> {
+    const resolvedModel = model?.trim() || this.model;
+    const args = ['--approval-mode', 'plan', '--output-format', 'stream-json'];
+    if (resolvedModel) args.push('--model', resolvedModel);
+    args.push('-p', '');
+
+    const env = cleanEnv();
+    const apiKey = this.getApiKey?.();
+    if (apiKey) env.GEMINI_API_KEY = apiKey;
+
+    const fullPrompt = buildSchemaPrompt(system, schema, prompt);
+    const { stdout, stderr, code } = await runProcess(this.bin, args, {
+      cwd: this.cwd,
+      env,
+      input: fullPrompt,
+      signal,
+      label: 'gemini',
+    });
+
+    let parsed;
+    try {
+      parsed = parseTurn('gemini', stdout, true);
+    } catch (err) {
+      const detail = (stderr || stdout).trim().split('\n').pop()?.slice(0, 300) ?? '';
+      throw new SummarizerError(
+        `gemini produced unexpected output (code ${code}): ${err instanceof Error ? err.message : detail}`,
+      );
+    }
+    const content = extractJsonObject(parsed.text);
+    if (content === undefined) throw new SummarizerError('Gemini CLI did not return valid JSON.');
+    return { content, costUsd: parsed.reportedUsd };
+  }
+}
+
+/**
+ * Headless one-shot runner for Google Antigravity CLI (`agy --mode plan --print --input-format stream-json`).
+ */
+export class AntigravityCliRunner implements LlmRunner {
+  constructor(
+    private readonly bin: string,
+    readonly model: string,
+    private readonly cwd: string,
+  ) {
+    fs.mkdirSync(cwd, { recursive: true });
+  }
+
+  async run({ system, schema, prompt, model, signal }: LlmRequest): Promise<LlmResult> {
+    const resolvedModel = model?.trim() || this.model;
+    const args = [
+      '--sandbox',
+      '--dangerously-skip-permissions',
+      '--disable-slash-commands',
+      '--mode',
+      'plan',
+      ...(resolvedModel ? ['--model', resolvedModel] : []),
+      '--print',
+      '--input-format',
+      'stream-json',
+      '--output-format',
+      'stream-json',
+    ];
+
+    const fullPrompt = buildSchemaPrompt(system, schema, prompt);
+    const input = `${JSON.stringify({ event: 'user', message: { content: fullPrompt } })}\n`;
+    const { stdout, stderr, code } = await runProcess(this.bin, args, {
+      cwd: this.cwd,
+      input,
+      signal,
+      label: 'agy',
+    });
+
+    let parsed;
+    try {
+      parsed = parseTurn('antigravity', stdout, true);
+    } catch (err) {
+      const detail = (stderr || stdout).trim().split('\n').pop()?.slice(0, 300) ?? '';
+      throw new SummarizerError(
+        `agy produced unexpected output (code ${code}): ${err instanceof Error ? err.message : detail}`,
+      );
+    }
+    const content = extractJsonObject(parsed.text);
+    if (content === undefined) throw new SummarizerError('Antigravity CLI did not return valid JSON.');
+    return { content, costUsd: parsed.reportedUsd };
+  }
+}
+
+/**
+ * Selects among installed CLI runners according to live Settings (`summaryProvider` + `summaryModel`).
+ * Supports Claude Code, OpenAI Codex, Google Gemini CLI, and Google Antigravity CLI so
+ * summarization and memory extraction work even when Claude Code is not installed.
+ */
+export class MultiCliRunner implements LlmRunner {
+  constructor(
+    private readonly runners: Partial<Record<LaunchAgent, LlmRunner>>,
+    private readonly options: {
+      getProvider: () => SummaryProvider;
+      getModel: () => string;
+      claudeDefaultModel: string;
+    },
+  ) {}
+
+  get availableProviders(): LaunchAgent[] {
+    return AUTO_PROVIDER_ORDER.filter((kind) => Boolean(this.runners[kind]));
+  }
+
+  get activeProvider(): LaunchAgent | null {
+    const preferred = this.options.getProvider();
+    if (preferred !== 'auto') {
+      return this.runners[preferred] ? preferred : null;
+    }
+    return this.availableProviders[0] ?? null;
+  }
+
+  get available(): boolean {
+    return this.activeProvider !== null;
+  }
+
+  get model(): string {
+    const provider = this.activeProvider;
+    const configured = this.options.getModel().trim();
+    if (!provider) return configured || this.options.claudeDefaultModel;
+    if (provider === 'claude-code') return configured || this.options.claudeDefaultModel;
+    return configured ? `${provider}:${configured}` : `${provider}:default`;
+  }
+
+  private resolveTarget(requestedModel?: string): { provider: LaunchAgent; runner: LlmRunner; model?: string } {
+    const preferred = this.options.getProvider();
+    // If the user explicitly requested a Claude model alias (e.g. handoff summary with Opus) and Claude Code
+    // is available under 'auto', route directly to Claude Code.
+    if (preferred === 'auto' && requestedModel && CLAUDE_MODEL_ALIASES.has(requestedModel) && this.runners['claude-code']) {
+      return { provider: 'claude-code', runner: this.runners['claude-code'], model: requestedModel };
+    }
+
+    const provider = this.activeProvider;
+    if (!provider) {
+      const msg =
+        preferred === 'auto'
+          ? 'No supported coding agent CLI (claude, codex, gemini, or agy) is installed.'
+          : `Selected summarizer CLI "${preferred}" is not installed.`;
+      throw new SummarizerError(msg);
+    }
+    const runner = this.runners[provider]!;
+    const configured = this.options.getModel().trim();
+    const rawRequested = requestedModel?.trim() ?? '';
+
+    if (provider === 'claude-code') {
+      return { provider, runner, model: rawRequested || configured || this.options.claudeDefaultModel };
+    }
+    // Strip provider prefix (e.g. "codex:default" or "gemini:gemini-2.5-flash") and avoid passing
+    // Claude-only aliases (opus/sonnet/haiku) to non-Claude CLIs.
+    let model = rawRequested;
+    if (model.startsWith(`${provider}:`)) model = model.slice(provider.length + 1);
+    if (model === 'default' || CLAUDE_MODEL_ALIASES.has(model)) model = '';
+    return { provider, runner, model: model || configured || undefined };
+  }
+
+  async run(request: LlmRequest): Promise<LlmResult> {
+    const { provider, runner, model } = this.resolveTarget(request.model);
+    const effort = provider === 'claude-code' || provider === 'codex' ? request.effort : undefined;
+    const result = await runner.run({ ...request, model, effort });
+    const actualModel = provider === 'claude-code' ? (model ?? this.options.claudeDefaultModel) : `${provider}:${model ?? 'default'}`;
+    return { ...result, model: actualModel };
   }
 }
