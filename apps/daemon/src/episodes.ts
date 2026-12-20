@@ -86,6 +86,8 @@ export class EpisodeService {
   private stopped = false;
   private readonly since: string;
 
+  private readonly getConfig: () => SummaryConfig;
+
   constructor(
     private readonly db: DB,
     private readonly store: Store,
@@ -93,10 +95,13 @@ export class EpisodeService {
     private readonly adapters: Map<string, AgentAdapter>,
     private readonly memory: MemoryStore,
     private readonly summarizer: LlmRunner | null,
-    private readonly config: SummaryConfig,
+    config: SummaryConfig | (() => SummaryConfig),
     /** If given, memory proposals are extracted after every successful summary */
     private readonly extractor: Extractor | null = null,
+    /** Dynamic gate for automatic proposal extraction after each summary */
+    private readonly extractEnabled: () => boolean = () => true,
   ) {
+    this.getConfig = typeof config === 'function' ? config : () => config;
     const existing = db.prepare("SELECT value FROM meta WHERE key = 'summaries_since'").get() as
       | { value: string }
       | undefined;
@@ -109,7 +114,7 @@ export class EpisodeService {
   }
 
   get enabled(): boolean {
-    return this.summarizer !== null;
+    return this.summarizer !== null && this.summarizer.available !== false;
   }
 
   // --- reading ---
@@ -178,7 +183,9 @@ export class EpisodeService {
 
   /** Returns why the session cannot be summarized, or null if it can. */
   private eligibility(sessionId: string, minUserMessages: number): string | null {
-    if (!this.summarizer) return 'Summaries are off: the `claude` command was not found.';
+    if (!this.enabled) {
+      return 'Summaries are off: no supported coding agent CLI (claude, codex, gemini, or agy) is installed for the selected summarizer.';
+    }
     const session = this.store.getSession(sessionId);
     if (!session) return 'Session not found.';
     if (!session.transcriptPath) return 'This session has no transcript.';
@@ -209,7 +216,7 @@ export class EpisodeService {
 
   /** Session ended: wait for the transcript to settle, then consider summarizing. */
   onSessionEnded(sessionId: string): void {
-    if (!this.config.auto || !this.summarizer || this.stopped) return;
+    if (!this.getConfig().auto || !this.enabled || this.stopped) return;
     const timer = setTimeout(() => {
       this.timers.delete(timer);
       this.consider(sessionId);
@@ -220,12 +227,14 @@ export class EpisodeService {
 
   /** Periodic sweep: sessions that ended or have been idle for a while. */
   sweep(): void {
-    if (!this.config.auto || !this.summarizer || this.stopped) return;
+    if (!this.getConfig().auto || !this.enabled || this.stopped) return;
     for (const row of this.store.listSessions()) this.consider(row.id);
   }
 
   private consider(sessionId: string): void {
     if (this.queued.has(sessionId) || this.running === sessionId) return;
+    const cfg = this.getConfig();
+    if (!cfg.auto) return;
     const session = this.store.getSession(sessionId);
     if (!session) return;
     const dto = toSessionDTO(session);
@@ -236,10 +245,10 @@ export class EpisodeService {
 
     const idleMs = Date.now() - Date.parse(last);
     const ended = dto.status === 'ended';
-    if (ended ? idleMs < SETTLE_MS : idleMs < this.config.idleMinutes * 60_000) return;
+    if (ended ? idleMs < SETTLE_MS : idleMs < cfg.idleMinutes * 60_000) return;
     if (dto.status === 'working' || dto.status === 'starting') return;
 
-    if (this.eligibility(sessionId, this.config.minUserMessages)) return;
+    if (this.eligibility(sessionId, cfg.minUserMessages)) return;
 
     const episode = this.row(sessionId);
     if (episode) {
@@ -361,6 +370,7 @@ export class EpisodeService {
     let content = previous;
     let cost = 0;
     let maskedOut = 0;
+    let actualModel = model;
     for (const [index, chunk] of built.chunks.entries()) {
       const prompt = buildPrompt(chunk.text, content, { index, total: built.chunks.length });
       const result = await summarizer.run({
@@ -376,6 +386,7 @@ export class EpisodeService {
       content = normalized.content;
       maskedOut += normalized.maskedSecrets;
       cost += result.costUsd ?? 0;
+      if (result.model) actualModel = result.model;
     }
     const last = built.chunks.at(-1);
     if (!content || !last) throw new Error('No summary was produced.');
@@ -401,7 +412,7 @@ export class EpisodeService {
         costUsd: dto.costUsd,
         models: dto.model ? [dto.model] : [],
         summarizedThrough: last.lastItemId,
-        summarizer: model,
+        summarizer: actualModel,
         updated: at,
         truncated: built.truncated,
       },
@@ -433,14 +444,14 @@ export class EpisodeService {
         chunks: built.chunks.length,
         truncated: built.truncated ? 1 : 0,
         masked: built.maskedSecrets + maskedOut,
-        model,
+        model: actualModel,
         cost,
         at,
       });
 
     // Once the summary is complete, extract memory proposals from the part read in this run.
     // An extraction failure does not fail the summary.
-    if (this.extractor && !built.truncated) {
+    if (this.extractor && this.extractEnabled() && !built.truncated) {
       try {
         await this.extractor.extract({
           sessionId,

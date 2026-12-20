@@ -20,7 +20,14 @@ import { SessionService } from './sessions.ts';
 import { Notifier } from './notifier.ts';
 import { Settings } from './settings.ts';
 import { Store } from './store.ts';
-import { ClaudeCliRunner } from './summarizer.ts';
+import {
+  AntigravityCliRunner,
+  ClaudeCliRunner,
+  CodexCliRunner,
+  GeminiCliRunner,
+  MultiCliRunner,
+  type LlmRunner,
+} from './summarizer.ts';
 import { TerminalManager } from './terminals.ts';
 import { Tmux } from './tmux.ts';
 import path from 'node:path';
@@ -42,7 +49,12 @@ async function main() {
   const db = openDb(config.dbPath);
   const store = new Store(db);
   const sessions = new SessionService(store);
-  const settings = new Settings(db);
+  const settings = new Settings(db, process.env, undefined, {
+    summaryAuto: config.summaries.auto,
+    summaryModel: config.summaries.model === 'haiku' ? '' : config.summaries.model,
+    summaryIdleMinutes: config.summaries.idleMinutes,
+    memoryAutoExtract: config.extraction.auto,
+  });
 
   const mcpConfigPath = path.join(config.home, 'mcp-memory.json');
   const claude = createClaudeCodeAdapter({
@@ -72,13 +84,14 @@ async function main() {
     [gemini.kind, gemini],
     [antigravity.kind, antigravity],
   ]);
-  await codex.detect();
-  await gemini.detect();
-  await antigravity.detect();
-
-  const detected = await claude.detect();
-  if (!detected.installed) {
-    console.warn('Warning: `claude` command not found. Past sessions are visible but new sessions cannot be started.');
+  const [detectedCodex, detectedGemini, detectedAntigravity, detected] = await Promise.all([
+    codex.detect(),
+    gemini.detect(),
+    antigravity.detect(),
+    claude.detect(),
+  ]);
+  if (!detected.installed && !detectedCodex.installed && !detectedGemini.installed && !detectedAntigravity.installed) {
+    console.warn('Warning: no supported coding agent CLI (claude, codex, gemini, agy) was found.');
   }
   await claude.install({ port: config.port, pluginDir: config.pluginDir, mcpConfigPath });
   await gemini.install({ port: config.port, pluginDir: config.pluginDir, mcpConfigPath });
@@ -106,14 +119,43 @@ async function main() {
     },
   };
 
-  // Summarization runs on the user's Claude Code login, through headless `claude -p`.
-  const summarizer = detected.bin
-    ? new ClaudeCliRunner(detected.bin, config.summaries.model, path.join(config.home, 'tmp', 'summarizer'))
-    : null;
+  // Summarization & memory extraction work with any installed supported CLI (Claude Code, Codex, Gemini, or Antigravity).
+  const summarizerCwd = path.join(config.home, 'tmp', 'summarizer');
+  const summarizerRunners: Partial<Record<'claude-code' | 'codex' | 'gemini' | 'antigravity', LlmRunner>> = {};
+  if (detected.bin) summarizerRunners['claude-code'] = new ClaudeCliRunner(detected.bin, config.summaries.model, summarizerCwd);
+  if (detectedCodex.bin) summarizerRunners.codex = new CodexCliRunner(detectedCodex.bin, '', summarizerCwd);
+  if (detectedGemini.bin) {
+    summarizerRunners.gemini = new GeminiCliRunner(detectedGemini.bin, '', summarizerCwd, () => settings.resolveGeminiApiKey().key);
+  }
+  if (detectedAntigravity.bin) summarizerRunners.antigravity = new AntigravityCliRunner(detectedAntigravity.bin, '', summarizerCwd);
+
+  const summarizer = new MultiCliRunner(summarizerRunners, {
+    getProvider: () => settings.get().summaryProvider,
+    getModel: () => settings.get().summaryModel,
+    claudeDefaultModel: config.summaries.model,
+  });
   const memory = new MemoryStore(config.memoryDir);
   const requireMemoryApproval = () => settings.get().memoryRequireApproval;
-  const extractor = summarizer && config.extraction.auto ? new Extractor(summarizer, memory, requireMemoryApproval) : null;
-  const episodes = new EpisodeService(db, store, search, adapters, memory, summarizer, config.summaries, extractor);
+  const extractor = new Extractor(summarizer, memory, requireMemoryApproval);
+  const episodes = new EpisodeService(
+    db,
+    store,
+    search,
+    adapters,
+    memory,
+    summarizer,
+    () => {
+      const current = settings.get();
+      return {
+        auto: current.summaryAuto,
+        model: summarizer.model,
+        idleMinutes: current.summaryIdleMinutes,
+        minUserMessages: config.summaries.minUserMessages,
+      };
+    },
+    extractor,
+    () => settings.get().memoryAutoExtract,
+  );
   const memoryChanged = () => store.emit('change', { type: 'memory' });
   const mcp = new McpServer(memory, db, '0.1.0', memoryChanged, requireMemoryApproval);
   sessions.onEnded = (id) => episodes.onSessionEnded(id);
@@ -191,15 +233,24 @@ async function main() {
     episodes.sweep();
   }, SWEEP_MS);
 
+  const currentSettings = settings.get();
   const base = `http://${config.host}:${config.dev ? 5173 : config.port}`;
   console.log('');
   console.log(`  AgentVan is running${detected.version ? ` · ${detected.version}` : ''}`);
   console.log(`  Panel:     ${base}/auth?token=${config.token}`);
   console.log(`  Data:      ${config.home}`);
   console.log(
-    `  Summaries: ${!summarizer ? 'off (claude not found)' : config.summaries.auto ? `automatic, model ${config.summaries.model}` : 'manual only'}`,
+    `  Summaries: ${
+      !summarizer.available
+        ? 'off (no supported CLI found)'
+        : currentSettings.summaryAuto
+          ? `automatic · ${summarizer.activeProvider} (${summarizer.model})`
+          : `manual only · ${summarizer.activeProvider} (${summarizer.model})`
+    }`,
   );
-  console.log(`  Memory:    ${config.memoryDir}${extractor ? ' · extracting proposals from summaries' : ''}`);
+  console.log(
+    `  Memory:    ${config.memoryDir}${summarizer.available && currentSettings.memoryAutoExtract ? ' · extracting proposals from summaries' : ''}`,
+  );
   console.log('');
 
   let stopping = false;

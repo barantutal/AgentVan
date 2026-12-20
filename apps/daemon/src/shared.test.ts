@@ -173,3 +173,41 @@ test('settings: memoryRequireApproval defaults to true and validates booleans', 
   assert.throws(() => settings.update({ memoryRequireApproval: 'no' }));
   db.close();
 });
+
+test('settings: summary and memory extraction settings respect defaults, persist, and validate', () => {
+  const db = openDb(':memory:');
+  const settings = new Settings(db, {}, '/tmp', {
+    summaryAuto: false,
+    summaryModel: 'sonnet',
+    summaryIdleMinutes: 30,
+    memoryAutoExtract: false,
+  });
+
+  const initial = settings.get();
+  assert.equal(initial.summaryAuto, false);
+  assert.equal(initial.summaryProvider, 'auto');
+  assert.equal(initial.summaryModel, 'sonnet');
+  assert.equal(initial.summaryIdleMinutes, 30);
+  assert.equal(initial.memoryAutoExtract, false);
+
+  const updated = settings.update({
+    summaryAuto: true,
+    summaryProvider: 'codex',
+    summaryModel: 'gpt-5-codex',
+    summaryIdleMinutes: 45,
+    memoryAutoExtract: true,
+  });
+  assert.equal(updated.summaryAuto, true);
+  assert.equal(updated.summaryProvider, 'codex');
+  assert.equal(updated.summaryModel, 'gpt-5-codex');
+  assert.equal(updated.summaryIdleMinutes, 45);
+  assert.equal(updated.memoryAutoExtract, true);
+
+  assert.throws(() => settings.update({ summaryProvider: 'invalid-cli' }));
+  assert.throws(() => settings.update({ summaryIdleMinutes: 0 }));
+  assert.throws(() => settings.update({ summaryIdleMinutes: 1441 }));
+  assert.throws(() => settings.update({ summaryAuto: 'yes' }));
+  assert.throws(() => settings.update({ memoryAutoExtract: 1 }));
+  assert.throws(() => settings.update({ summaryModel: 'bad\nmodel' }));
+  db.close();
+});

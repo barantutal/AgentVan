@@ -203,6 +203,16 @@ export const DEFAULT_ACTIVE_TAB_WINDOW_MINUTES = 15;
 export const MIN_ACTIVE_TAB_WINDOW_MINUTES = 0;
 export const MAX_ACTIVE_TAB_WINDOW_MINUTES = 1440;
 
+export const SUMMARY_PROVIDERS = ['auto', 'claude-code', 'codex', 'gemini', 'antigravity'] as const;
+export type SummaryProvider = (typeof SUMMARY_PROVIDERS)[number];
+export const DEFAULT_SUMMARY_AUTO = true;
+export const DEFAULT_SUMMARY_PROVIDER: SummaryProvider = 'auto';
+export const DEFAULT_SUMMARY_MODEL = '';
+export const DEFAULT_SUMMARY_IDLE_MINUTES = 15;
+export const MIN_SUMMARY_IDLE_MINUTES = 1;
+export const MAX_SUMMARY_IDLE_MINUTES = 1440;
+export const DEFAULT_MEMORY_AUTO_EXTRACT = true;
+
 /** Agents the launcher can start; the first is the default. */
 export const LAUNCH_AGENTS = ['claude-code', 'codex', 'gemini', 'antigravity'] as const;
 export type LaunchAgent = (typeof LAUNCH_AGENTS)[number];
@@ -229,6 +239,16 @@ export interface SettingsDTO {
   notifyDone: boolean;
   /** Require user approval in the review queue before applying agent or extracted memory changes */
   memoryRequireApproval: boolean;
+  /** Automatically summarize ended or idle sessions in the background */
+  summaryAuto: boolean;
+  /** Which CLI runs background summarization and memory extraction ('auto' picks the first installed CLI) */
+  summaryProvider: SummaryProvider;
+  /** Model override for background summarization/extraction; '' uses the provider's fast default */
+  summaryModel: string;
+  /** Summarize an open idle session after this many minutes of inactivity */
+  summaryIdleMinutes: number;
+  /** Automatically extract durable memory proposals after each session summary */
+  memoryAutoExtract: boolean;
   /** Include tabs active within this many minutes in the "Active tabs" filter (0 = working only) */
   activeTabWindowMinutes: number;
   /** Agent preselected in the "New session" launcher */

@@ -37,8 +37,9 @@ function useFreshStart(session: SessionDTO) {
   const info = useStore((s) => s.episodes[session.id]);
   const [phase, setPhase] = useState<'idle' | 'checking' | 'summarizing'>('idle');
   const [error, setError] = useState<string | null>(null);
-  /** Model asked to write the summary */
+  /** Model asked to write the summary (null when using non-Claude provider default) */
   const [model, setModel] = useState<string | null>(null);
+  const [beforeUpdatedAt, setBeforeUpdatedAt] = useState<string | null>(null);
 
   const open = (content: EpisodeContent) => {
     setPhase('idle');
@@ -63,8 +64,12 @@ function useFreshStart(session: SessionDTO) {
       (response) => {
         if (cancelled) return;
         const episode = response.episode;
+        const matchesRequested =
+          !model ||
+          episode?.model === model ||
+          (episode?.updatedAt !== beforeUpdatedAt && Boolean(episode?.model?.includes(':')));
         // If the previous model's summary is still there, wait for the requested model's one.
-        if (episode && (episode.state !== 'ready' || episode.stale || episode.model !== model)) return;
+        if (episode && (episode.state !== 'ready' || episode.stale || !matchesRequested)) return;
         if (episode?.content) open(episode.content);
         else {
           setPhase('idle');
@@ -83,7 +88,7 @@ function useFreshStart(session: SessionDTO) {
     };
     // `open` is recreated on every render; only react to status changes.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [phase, info?.state, info?.stale, info?.updatedAt, session.id, model]);
+  }, [phase, info?.state, info?.stale, info?.updatedAt, session.id, model, beforeUpdatedAt]);
 
   const start = async () => {
     if (phase !== 'idle') return;
@@ -91,19 +96,36 @@ function useFreshStart(session: SessionDTO) {
     setPhase('checking');
     try {
       const [current, settings] = await Promise.all([api.episode(session.id), api.settings()]);
-      if (!current.enabled) throw new Error('Summarizing is off; make sure the `claude` command is installed first.');
-      const model = settings.handoffModel;
-      setModel(model);
+      if (!current.enabled) {
+        throw new Error(
+          'Summarizing is off; install a supported coding agent CLI (claude, codex, gemini, or agy) or pick an installed CLI in Settings.',
+        );
+      }
+      const useClaudeHandoff = settings.summaryProvider === 'auto' || settings.summaryProvider === 'claude-code';
+      const requestedModel = useClaudeHandoff ? settings.handoffModel : null;
+      setModel(requestedModel);
       const episode = current.episode;
-      if (episode?.content && episode.state === 'ready' && !episode.stale && episode.model === model) {
+      setBeforeUpdatedAt(episode?.updatedAt ?? null);
+      if (episode?.content && episode.state === 'ready' && !episode.stale && (!requestedModel || episode.model === requestedModel)) {
         open(episode.content);
         return;
       }
       if (!current.eligible) throw new Error(current.reason ?? 'This session can\'t be summarized.');
-      const requested = await api.summarize(session.id, { model, effort: settings.handoffEffort });
+      const requested = await api.summarize(
+        session.id,
+        requestedModel ? { model: requestedModel, effort: settings.handoffEffort } : undefined,
+      );
       const ready = requested.episode;
-      if (ready?.content && ready.state === 'ready' && !ready.stale && ready.model === model) open(ready.content);
-      else setPhase('summarizing');
+      if (
+        ready?.content &&
+        ready.state === 'ready' &&
+        !ready.stale &&
+        (!requestedModel || ready.model === requestedModel)
+      ) {
+        open(ready.content);
+      } else {
+        setPhase('summarizing');
+      }
     } catch (err) {
       setPhase('idle');
       setError(err instanceof ApiError || err instanceof Error ? err.message : 'Could not request a summary.');
@@ -184,7 +206,8 @@ export function ContextNotice({ session, variant, onDismiss, onCompact }: Props)
         )}
         {fresh.phase === 'summarizing' && (
           <span className="text-faint">
-            Summarizing the session with {MODEL_CHOICES.find((m) => m.value === fresh.model)?.label ?? fresh.model}; this makes a
+            Summarizing the session
+            {fresh.model ? ` with ${MODEL_CHOICES.find((m) => m.value === fresh.model)?.label ?? fresh.model}` : ''}; this makes a
             model call.
           </span>
         )}

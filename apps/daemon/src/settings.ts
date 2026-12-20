@@ -10,6 +10,11 @@ import {
   DEFAULT_LAUNCH_MODEL,
   DEFAULT_LAUNCH_PERMISSION_MODE,
   DEFAULT_LAUNCH_PROFILE,
+  DEFAULT_MEMORY_AUTO_EXTRACT,
+  DEFAULT_SUMMARY_AUTO,
+  DEFAULT_SUMMARY_IDLE_MINUTES,
+  DEFAULT_SUMMARY_MODEL,
+  DEFAULT_SUMMARY_PROVIDER,
   LAUNCH_AGENTS,
   LAUNCH_BASE_PROFILES,
   LAUNCH_PERMISSION_MODES,
@@ -18,8 +23,12 @@ import {
   EFFORT_CHOICES,
   type GeminiApiKeySource,
   MAX_ACTIVE_TAB_WINDOW_MINUTES,
+  MAX_SUMMARY_IDLE_MINUTES,
   MIN_ACTIVE_TAB_WINDOW_MINUTES,
+  MIN_SUMMARY_IDLE_MINUTES,
   MODEL_CHOICES,
+  SUMMARY_PROVIDERS,
+  type SummaryProvider,
   type SettingsDTO,
   type SettingsUpdateRequest,
 } from '@agentvan/shared';
@@ -34,6 +43,11 @@ const KEY = {
   notifyAttention: 'setting:notify_attention',
   notifyDone: 'setting:notify_done',
   memoryRequireApproval: 'setting:memory_require_approval',
+  summaryAuto: 'setting:summary_auto',
+  summaryProvider: 'setting:summary_provider',
+  summaryModel: 'setting:summary_model',
+  summaryIdleMinutes: 'setting:summary_idle_minutes',
+  memoryAutoExtract: 'setting:memory_auto_extract',
   activeTabWindowMinutes: 'setting:active_tab_window_minutes',
   geminiApiKey: 'setting:gemini_api_key',
   launchAgent: 'setting:launch_agent',
@@ -56,7 +70,7 @@ const LAUNCH_CHOICES = {
 type LaunchKey = keyof typeof LAUNCH_CHOICES;
 const LAUNCH_KEYS = Object.keys(LAUNCH_CHOICES) as LaunchKey[];
 
-const FLAGS = ['notifyAttention', 'notifyDone', 'memoryRequireApproval'] as const;
+const FLAGS = ['notifyAttention', 'notifyDone', 'memoryRequireApproval', 'summaryAuto', 'memoryAutoExtract'] as const;
 
 export class SettingsError extends Error {}
 
@@ -66,6 +80,20 @@ const oneOf =
     typeof value === 'string' && choices.some((c) => c.value === value);
 export const isModel = oneOf(MODEL_CHOICES);
 export const isEffort = oneOf(EFFORT_CHOICES);
+export function isSummaryProvider(value: unknown): value is SummaryProvider {
+  return typeof value === 'string' && (SUMMARY_PROVIDERS as readonly string[]).includes(value);
+}
+export function isSummaryModel(value: unknown): value is string {
+  return typeof value === 'string' && value.trim().length <= 120 && !/[\r\n\0]/.test(value);
+}
+export function isSummaryIdleMinutes(value: unknown): value is number {
+  return (
+    typeof value === 'number' &&
+    Number.isInteger(value) &&
+    value >= MIN_SUMMARY_IDLE_MINUTES &&
+    value <= MAX_SUMMARY_IDLE_MINUTES
+  );
+}
 export function isActiveTabWindowMinutes(value: unknown): value is number {
   return (
     typeof value === 'number' &&
@@ -102,11 +130,19 @@ export function maskApiKey(key: string): string {
   return `${trimmed.slice(0, 4)}…${trimmed.slice(-4)}`;
 }
 
+export interface SettingsDefaults {
+  summaryAuto?: boolean;
+  summaryModel?: string;
+  summaryIdleMinutes?: number;
+  memoryAutoExtract?: boolean;
+}
+
 export class Settings {
   constructor(
     private readonly db: DB,
     private readonly env: NodeJS.ProcessEnv = process.env,
     private readonly homeDir: string = os.homedir(),
+    private readonly defaults: SettingsDefaults = {},
   ) {}
 
   private read(key: string): string | null {
@@ -141,19 +177,44 @@ export class Settings {
       : fallback;
   }
 
+  private flag(key: (typeof FLAGS)[number], fallback: boolean): boolean {
+    const raw = this.read(KEY[key]);
+    if (raw === '1') return true;
+    if (raw === '0') return false;
+    return fallback;
+  }
+
   get(): SettingsDTO {
     const model = this.read(KEY.handoffModel);
     const effort = this.read(KEY.handoffEffort);
     const rawWindow = this.read(KEY.activeTabWindowMinutes);
     const parsedWindow = rawWindow !== null && /^\d+$/.test(rawWindow) ? Number(rawWindow) : null;
+    const rawIdle = this.read(KEY.summaryIdleMinutes);
+    const parsedIdle = rawIdle !== null && /^\d+$/.test(rawIdle) ? Number(rawIdle) : null;
+    const rawProvider = this.read(KEY.summaryProvider);
+    const rawSummaryModel = this.read(KEY.summaryModel);
+    const defaultSummaryAuto = this.defaults.summaryAuto ?? DEFAULT_SUMMARY_AUTO;
+    const defaultSummaryIdle = isSummaryIdleMinutes(this.defaults.summaryIdleMinutes)
+      ? this.defaults.summaryIdleMinutes
+      : DEFAULT_SUMMARY_IDLE_MINUTES;
+    const defaultSummaryModel =
+      typeof this.defaults.summaryModel === 'string' && isSummaryModel(this.defaults.summaryModel)
+        ? this.defaults.summaryModel.trim()
+        : DEFAULT_SUMMARY_MODEL;
+    const defaultAutoExtract = this.defaults.memoryAutoExtract ?? DEFAULT_MEMORY_AUTO_EXTRACT;
     const gemini = this.resolveGeminiApiKey();
     return {
       handoffModel: isModel(model) ? model : DEFAULT_HANDOFF_MODEL,
       handoffEffort: isEffort(effort) ? effort : DEFAULT_HANDOFF_EFFORT,
       // Notifications and memory approval are on unless turned off.
-      notifyAttention: this.read(KEY.notifyAttention) !== '0',
-      notifyDone: this.read(KEY.notifyDone) !== '0',
-      memoryRequireApproval: this.read(KEY.memoryRequireApproval) !== '0',
+      notifyAttention: this.flag('notifyAttention', true),
+      notifyDone: this.flag('notifyDone', true),
+      memoryRequireApproval: this.flag('memoryRequireApproval', true),
+      summaryAuto: this.flag('summaryAuto', defaultSummaryAuto),
+      summaryProvider: isSummaryProvider(rawProvider) ? rawProvider : DEFAULT_SUMMARY_PROVIDER,
+      summaryModel: rawSummaryModel !== null && isSummaryModel(rawSummaryModel) ? rawSummaryModel.trim() : defaultSummaryModel,
+      summaryIdleMinutes: isSummaryIdleMinutes(parsedIdle) ? parsedIdle : defaultSummaryIdle,
+      memoryAutoExtract: this.flag('memoryAutoExtract', defaultAutoExtract),
       activeTabWindowMinutes: isActiveTabWindowMinutes(parsedWindow) ? parsedWindow : DEFAULT_ACTIVE_TAB_WINDOW_MINUTES,
       launchAgent: this.launch('launchAgent', DEFAULT_LAUNCH_AGENT),
       launchModel: this.launch('launchModel', DEFAULT_LAUNCH_MODEL),
@@ -173,6 +234,17 @@ export class Settings {
     }
     for (const flag of FLAGS) {
       if (change[flag] !== undefined && typeof change[flag] !== 'boolean') throw new SettingsError(`${flag} must be true or false.`);
+    }
+    if (change.summaryProvider !== undefined && !isSummaryProvider(change.summaryProvider)) {
+      throw new SettingsError('Unknown summary provider.');
+    }
+    if (change.summaryModel !== undefined && !isSummaryModel(change.summaryModel)) {
+      throw new SettingsError('Invalid summary model.');
+    }
+    if (change.summaryIdleMinutes !== undefined && !isSummaryIdleMinutes(change.summaryIdleMinutes)) {
+      throw new SettingsError(
+        `summaryIdleMinutes must be a whole number between ${MIN_SUMMARY_IDLE_MINUTES} and ${MAX_SUMMARY_IDLE_MINUTES}.`,
+      );
     }
     if (change.activeTabWindowMinutes !== undefined && !isActiveTabWindowMinutes(change.activeTabWindowMinutes)) {
       throw new SettingsError(
@@ -199,6 +271,11 @@ export class Settings {
     if (typeof change.handoffEffort === 'string') write.run(KEY.handoffEffort, change.handoffEffort);
     for (const flag of FLAGS) {
       if (typeof change[flag] === 'boolean') write.run(KEY[flag], change[flag] ? '1' : '0');
+    }
+    if (typeof change.summaryProvider === 'string') write.run(KEY.summaryProvider, change.summaryProvider);
+    if (typeof change.summaryModel === 'string') write.run(KEY.summaryModel, change.summaryModel.trim());
+    if (typeof change.summaryIdleMinutes === 'number') {
+      write.run(KEY.summaryIdleMinutes, String(change.summaryIdleMinutes));
     }
     if (typeof change.activeTabWindowMinutes === 'number') {
       write.run(KEY.activeTabWindowMinutes, String(change.activeTabWindowMinutes));
