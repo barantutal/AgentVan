@@ -1165,6 +1165,7 @@ export type ReviewSummary = Pick<MemoryReview, 'id' | 'started' | 'status'>;
 
 /** The phone receives a limited view of open panel sessions. */
 export interface PhoneSession {
+  reviewId?: string;
   id: string;
   terminalId: string;
   agent: AgentKind;
@@ -1192,7 +1193,35 @@ export interface PhoneApproval {
   expires: number;
 }
 
+export interface PhoneDiff {
+  files: { name: string; added: number; removed: number; lines: string[] }[];
+  truncated: boolean;
+}
+
+export interface PhoneChanges {
+  diff: PhoneDiff;
+  untracked: number;
+}
+
+export interface PhoneRunSummary {
+  id: string;
+  goal: string;
+  phase: OrchestrationPhase;
+  updatedAt: string;
+  decision?: string;
+}
+
+export interface PhoneRun extends PhoneRunSummary {
+  branch: string;
+  leader: string;
+  tasks: { id: string; agent: string; brief: string; status: AgentActivity['status'] }[];
+  checks: { command: string; status: 'passed' | 'failed' | 'pending' }[];
+  diff?: PhoneDiff;
+  truncated: boolean;
+}
+
 export interface PhoneState {
+  reviews: { id: string; name: string }[];
   sessions: PhoneSession[];
   approvals: PhoneApproval[];
   canContinue: boolean;
@@ -1219,6 +1248,7 @@ export interface MobileSettings {
     subscribed: boolean;
     canContinue: boolean;
     projects: { id: string; path: string }[];
+    reviews: { id: string; path: string }[];
   }[];
   pending: number;
 }

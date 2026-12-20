@@ -14,7 +14,7 @@ import type { ServerResponse } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
-import type { EventEnvelope } from '@agentvan/shared';
+import type { EventEnvelope, OrchestrationRun, PhoneState } from '@agentvan/shared';
 import { createCodexAdapter } from '../adapters/codex/index.ts';
 import { TerminalManager } from '../terminals.ts';
 import { Tmux } from '../tmux.ts';
@@ -25,6 +25,8 @@ import { SessionService } from '../sessions.ts';
 import { Store } from '../store.ts';
 import { Approvals, WAIT_SECONDS } from './approvals.ts';
 import { Devices, subscription, validOrigin } from './devices.ts';
+import { git } from '../orchestration/workspace.ts';
+import { preview } from './review.ts';
 import { phoneServer } from './server.ts';
 
 const host = 'mac.alpha.ts.net:8443';
@@ -525,4 +527,139 @@ test('New task fails closed when a project changes, a grant is revoked mid-launc
   assert.equal(result.statusCode, 409);
   assert.ok(!result.body.includes(cwd));
   assert.equal(launches.length, 0);
+});
+
+async function reviewFixture(t: TestContext) {
+  const f = fixture(t);
+  const { devices, config } = f;
+  const root = realpathSync(config.home);
+  const cwd = join(root, 'widget');
+  mkdirSync(cwd);
+  const token = devices.pair(devices.invite().code, 'Reader')!;
+  const device = devices.identify(token)!.id;
+  const auth = { ...headers, cookie: '__Host-agentvan_phone=' + token };
+  const run = {
+    id: 'allowed-run',
+    cwd,
+    branch: 'main',
+    phase: 'review',
+    goal: 'Review mobile',
+    updatedAt: f.env.at,
+    leader: 'codex',
+    plan: { tasks: [{ id: 'first', brief: 'Cover reviews', agent: 'codex' }], checks: [['npm', 'test']] },
+    evidence: ['["npm","test"] ✓\nprivate output'],
+    pendingDecision: { kind: 'approve_delivery', title: 'Approve local delivery', detail: 'private detail' },
+    work: { first: { status: 'done', workspace: '/private/worker' } },
+    diff: 'diff --git a/a b/a\n@@ -1 +1 @@\n-old\n+new\n',
+    note: 'private note',
+    accountAssignments: [{ id: 'private account' }],
+  } as unknown as OrchestrationRun;
+  const other = { ...run, id: 'other-run', cwd: root, goal: 'private goal' };
+  const orchestration = {
+    summaries: () => [run, other].map((r) => ({ ...r, pendingDecision: r.pendingDecision ?? null })),
+    get: (id: string) => (id === run.id ? run : other),
+  };
+  const app = await phoneServer({ ...f, orchestration }, devices, f.approvals);
+  t.after(() => app.close());
+  const get = (url: string) => app.inject({ url, headers: auth });
+  const state = async () => (await get('/api/state')).json<PhoneState>();
+  const grant = () => {
+    assert.ok(devices.allowProject(device, cwd, 'reviews'));
+    return devices.identify(token)!.reviews![0]!.id;
+  };
+  return { ...f, root, cwd, device, auth, app, get, grant, state, run };
+}
+
+test('Review grants are opt-in, independent of launches, and bound to one phone and directory', async (t) => {
+  const { devices, device, cwd, state, grant, app, get, config } = await reviewFixture(t);
+  devices.setContinue(device, true);
+  devices.allowProject(device, cwd);
+  const launch = devices.active[0]!.projects![0]!;
+  assert.deepEqual((await state()).reviews, []);
+  assert.equal((await get('/api/review/' + launch.id + '/runs')).statusCode, 404);
+  const id = grant();
+  const url = '/api/review/' + id + '/runs';
+  assert.equal(new Devices(config.home).active[0]!.reviews![0]!.id, id);
+  assert.deepEqual((await state()).reviews, [{ id, name: 'widget' }]);
+  assert.equal((await app.inject({ url, headers })).statusCode, 401);
+  const second = devices.pair(devices.invite().code, 'Tablet')!;
+  assert.equal(
+    (await app.inject({ url, headers: { ...headers, cookie: '__Host-agentvan_phone=' + second } })).statusCode,
+    404,
+  );
+  devices.removeProject(device, id, 'reviews');
+  assert.equal((await get(url)).statusCode, 404);
+  assert.equal(devices.active[0]!.projects![0]!.id, launch.id);
+  const fresh = grant();
+  renameSync(cwd, cwd + '-old');
+  mkdirSync(cwd);
+  assert.equal((await get('/api/review/' + fresh + '/runs')).statusCode, 404);
+});
+
+test('Review restricts the working tree diff to the granted folder and counts untracked files without exposing them', async (t) => {
+  const { root, cwd, grant, get } = await reviewFixture(t);
+  const url = '/api/review/' + grant() + '/changes';
+  assert.equal((await get(url)).statusCode, 409);
+  await git(root, ['init', '-b', 'main']);
+  writeFileSync(join(root, 'unrelated'), 'outside\n');
+  writeFileSync(join(cwd, 'tracked file'), 'before\n');
+  await git(root, ['add', '.']);
+  await git(root, ['commit', '-m', 'initial']);
+  assert.deepEqual((await get(url)).json(), { diff: { files: [], truncated: false }, untracked: 0 });
+  writeFileSync(join(root, 'unrelated'), 'private outside\n');
+  writeFileSync(join(cwd, 'tracked file'), 'after\n');
+  await git(cwd, ['add', 'tracked file']);
+  writeFileSync(join(cwd, 'tracked file'), 'after\nunstaged\n');
+  writeFileSync(join(cwd, 'private-notes'), 'private untracked');
+  const response = await get(url + '?cwd=' + encodeURIComponent(root));
+  assert.equal(response.statusCode, 200);
+  assert.equal(response.headers['cache-control'], 'no-store');
+  assert.ok(!response.body.includes('private'));
+  const value = response.json();
+  assert.equal(value.untracked, 1);
+  assert.deepEqual(value.diff.files, [
+    { name: 'tracked file', added: 2, removed: 1, lines: ['@@ -1 +1,2 @@', '-before', '+after', '+unstaged'] },
+  ]);
+});
+
+test('Review exposes a read-only run projection with no private activity, account or check logs', async (t) => {
+  const { grant, get, app, auth, run } = await reviewFixture(t);
+  const url = '/api/review/' + grant() + '/runs';
+  const list = await get(url);
+  assert.deepEqual(
+    list.json().map((r: { id: string }) => r.id),
+    [run.id],
+  );
+  assert.ok(!list.body.includes('private'));
+  assert.equal((await get(url + '/other-run')).statusCode, 404);
+  const result = await get(url + '/' + run.id);
+  assert.ok(!result.body.includes('private'));
+  assert.equal(result.json().decision, 'Approve local delivery');
+  assert.equal(result.json().tasks[0].status, 'done');
+  assert.deepEqual(result.json().checks, [{ command: 'npm test', status: 'passed' }]);
+  assert.equal(result.json().diff.files[0].added, 1);
+  assert.equal(
+    (await app.inject({ url: url + '/' + run.id, method: 'POST', headers: auth, payload: { action: 'apply' } }))
+      .statusCode,
+    404,
+  );
+  assert.equal((await get('/api/orchestration/runs')).statusCode, 404);
+  run.phase = 'running';
+  const running = (await get(url + '/' + run.id)).json();
+  assert.equal(running.diff, undefined);
+  assert.equal(running.checks[0].status, 'pending');
+});
+
+test('Review marks incomplete previews and omits binary payloads', () => {
+  const header = 'diff --git a/image b/image\n';
+  const patch = preview(
+    header + 'GIT binary patch\nliteral 123\nsecret\n' + header + '@@ -1 +1 @@\n+' + 'x'.repeat(1100),
+  );
+  assert.equal(patch.truncated, true);
+  assert.deepEqual(patch.files[0]?.lines, ['Binary content hidden']);
+  assert.ok(!JSON.stringify(patch).includes('secret'));
+  assert.equal(patch.files[1]?.lines[1]?.length, 1001);
+  assert.equal(preview(header.repeat(55)).files.length, 50);
+  assert.equal(preview(header + '+a\n'.repeat(1800)).truncated, true);
+  assert.equal(preview(header + 'a'.repeat(100000)).truncated, true);
 });

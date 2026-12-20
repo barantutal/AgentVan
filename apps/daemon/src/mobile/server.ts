@@ -2,22 +2,24 @@ import fs from 'node:fs';
 import path from 'node:path';
 import cookie from '@fastify/cookie';
 import fastifyStatic from '@fastify/static';
-import Fastify, { type FastifyInstance } from 'fastify';
+import Fastify, { type FastifyInstance, type FastifyRequest } from 'fastify';
 import type { MobileSettings, PhoneSession, PhoneState } from '@agentvan/shared';
 import type { ServerDeps } from '../server.ts';
 import { toSessionDTO } from '../store.ts';
+import { reviewRoutes, type ReviewDeps } from './review.ts';
 import { taskRoutes, type TaskDeps } from './tasks.ts';
 import { Continue, promptText } from './continue.ts';
 import { Approvals } from './approvals.ts';
-import { Devices, LIFETIME, subscription, validOrigin } from './devices.ts';
+import { Devices, LIFETIME, projectNames, subscription, validOrigin } from './devices.ts';
 
 const COOKIE = '__Host-agentvan_phone';
 type Deps = Pick<ServerDeps, 'store' | 'sessions' | 'search' | 'config'> &
-  TaskDeps & {
+  TaskDeps &
+  ReviewDeps & {
     terminals?: Pick<ServerDeps['terminals'], 'phoneInput'>;
   };
 
-function openSessions({ store }: Deps, control?: Continue) {
+function openSessions({ store }: Deps, control?: Continue, reviews?: { id: string; path: string }[]) {
   const sessions: PhoneSession[] = [];
   for (const t of store.listTerminals({ openOnly: true })) {
     if (!t.currentSessionId || t.agentKind === 'shell') continue;
@@ -26,6 +28,7 @@ function openSessions({ store }: Deps, control?: Continue) {
     const session: PhoneSession = {
       id: s.id,
       terminalId: t.id,
+      reviewId: reviews?.find((p) => p.path === t.cwd)?.id,
       agent: s.agentKind,
       project: path.basename(t.cwd),
       title: (s.summary?.title || s.summary?.lastPrompt || '').slice(0, 160),
@@ -75,15 +78,23 @@ export async function phoneServer(deps: Deps, devices: Devices, approvals: Appro
       api.addHook('preHandler', async (req, reply) => {
         if (!devices.identify(req.cookies[COOKIE])) return reply.code(401).send({ error: 'Pair this device.' });
       });
-      taskRoutes(api, deps, (req) => (devices.origin === origin ? devices.identify(req.cookies[COOKIE]) : undefined));
-      api.get('/state', async (req): Promise<PhoneState> => ({
-        sessions: openSessions(deps, canContinue(req.cookies[COOKIE]) ? control : undefined),
-        canContinue: canContinue(req.cookies[COOKIE]),
-        approvals: approvals.list().filter((a) => !a.questions || canContinue(req.cookies[COOKIE])),
-        publicKey: devices.publicKey,
-        subscribed: !!devices.identify(req.cookies[COOKIE])?.push,
-        now: Date.now(),
-      }));
+      const identify = (req: FastifyRequest) =>
+        devices.origin === origin ? devices.identify(req.cookies[COOKIE]) : undefined;
+      taskRoutes(api, deps, identify);
+      reviewRoutes(api, deps, identify);
+      api.get('/state', async (req): Promise<PhoneState> => {
+        const device = identify(req)!;
+        const reviews = device.reviews ?? [];
+        return {
+          reviews: projectNames(reviews),
+          sessions: openSessions(deps, device.canContinue ? control : undefined, reviews),
+          canContinue: !!device.canContinue,
+          approvals: approvals.list().filter((a) => !a.questions || device.canContinue),
+          publicKey: devices.publicKey,
+          subscribed: !!device.push,
+          now: Date.now(),
+        };
+      });
       api.get<{ Params: { id: string } }>('/messages/:id', async (req, reply) => {
         const id = req.params.id;
         if (!openSessions(deps).some((s) => s.id === id)) return reply.code(404).send({ error: 'Session closed.' });
@@ -190,12 +201,13 @@ export function setupMobile(app: FastifyInstance, deps: Deps) {
       running: !!server,
       routing: devices.routing,
       pending: approvals.list().length,
-      devices: devices.active.map(({ id, name, paired, push, canContinue, projects }) => ({
+      devices: devices.active.map(({ id, name, paired, push, canContinue, projects, reviews }) => ({
         id,
         name,
         paired,
         subscribed: !!push,
         canContinue: !!canContinue,
+        reviews: (reviews ?? []).map(({ id, path }) => ({ id, path })),
         projects: (projects ?? []).map(({ id, path }) => ({ id, path })),
       })),
     };
@@ -223,15 +235,27 @@ export function setupMobile(app: FastifyInstance, deps: Deps) {
           return devices.invite();
         } else if (server && id && (action === 'allow-continue' || action === 'deny-continue')) {
           devices.setContinue(id, action === 'allow-continue');
-        } else if (server && action === 'allow-project' && id && typeof project === 'string') {
+        } else if (
+          server &&
+          (action === 'allow-project' || action === 'allow-review') &&
+          id &&
+          typeof project === 'string'
+        ) {
+          const review = action === 'allow-review';
           if (
             !path.isAbsolute(project) ||
-            !deps.store.listSessions().some((row) => toSessionDTO(row).projectCwd === project) ||
-            !devices.allowProject(id, project)
+            (!deps.store.listSessions().some((row) => toSessionDTO(row).projectCwd === project) &&
+              !(review && deps.orchestration?.summaries().some((run) => run.cwd === project))) ||
+            !devices.allowProject(id, project, review ? 'reviews' : 'projects')
           )
-            return reply.code(400).send({ error: 'Choose an available project from your session history.' });
-        } else if (server && action === 'remove-project' && id && typeof project === 'string') {
-          devices.removeProject(id, project);
+            return reply.code(400).send({ error: 'Choose an available project from your history.' });
+        } else if (
+          server &&
+          (action === 'remove-project' || action === 'remove-review') &&
+          id &&
+          typeof project === 'string'
+        ) {
+          devices.removeProject(id, project, action === 'remove-review' ? 'reviews' : 'projects');
         } else if (server && action === 'revoke' && id) {
           devices.revoke(id);
           if (!devices.active.length) approvals.release();

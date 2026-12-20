@@ -16,7 +16,7 @@ Run every coding agent session from a single browser tab or standalone Electron 
 
 - **Unified Agent Terminal Panel:** Launch and manage interactive CLI sessions (or plain shells) in tabs, pinned split view, or grid view. Terminals run inside an isolated `tmux` server (`tmux -L agentvan`) and survive closing the browser, desktop window, or daemon.
 - **Live Status & Attention Routing:** Hook-driven state tracking (`working`, `waiting`, `needs permission`, `error`) gathers sessions waiting on your input at the top of the sidebar, updates unread badges, and delivers clickable desktop notifications.
-- **[Mobile approvals](#mobile-approvals):** Pair a phone over Tailscale to receive Web Push alerts, review recent messages and approve or reject individual Claude Code and Codex permission requests. Enable Continue per device to follow up on a task, answer questions or interrupt the current turn. Choose which projects each phone can start tasks in.
+- **[Mobile approvals](#mobile-approvals):** Pair a phone over Tailscale to receive Web Push alerts, review recent messages and approve or reject individual Claude Code and Codex permission requests. Enable Continue per device to follow up on a task, answer questions or interrupt the current turn. Grant each phone access to start tasks or review Git changes and orchestration runs in selected projects.
 - **Cross-Agent History & Full-Text Search:** Indexes transcripts and session summaries across all four supported CLIs into SQLite FTS5. Jump directly to any prompt, reply, or tool call—with diacritic and Turkish suffix folding (`"test"` matches `"testlerde"`, `"sinir"` matches `"sınır"`). Resume past sessions in one click.
 - **Git-Backed Memory Store & MCP Server:** Rolling session summaries and extracted memory proposals (with verified user quotes) live as Markdown files in a local Git repository (`~/.agentvan/memory`). Agents query and propose records via MCP (`memory_search`, `memory_get`, `memory_propose`, `memory_delete`, `episode_search`, `episode_get`) with an approval queue (or optional direct writes).
 - **[Review with agent](#review-with-agent):** Let Codex or Claude Code work through your memory inbox in batches. Preview the proposed edits or apply eligible decisions automatically, then focus on the questions that need your judgment.
@@ -315,6 +315,20 @@ Use **Remove** beside a project to prevent future launches. Existing sessions ke
 <summary>Preview a new task on a phone</summary>
 
 <img src="docs/assets/mobile-new-task.png" width="300" alt="AgentVan task form with the project, Codex, a test request and the Start task button">
+
+</details>
+
+**Review a project.** In desktop **Settings → Mobile approvals**, expand **Review** under a trusted phone. Select a project from your session or orchestration history and click **Allow**. Review starts off for every phone. Grant it separately from New tasks and Continue.
+
+- Tap **Review** on the phone and choose a project, or open a matching session and tap **Review project changes**.
+- **Changes** compares the folder with `HEAD`, including staged and unstaged changes across sessions. Tap a file to expand its diff. Use **Refresh** for a new snapshot. The view counts untracked files without showing names or contents. Binary content is hidden and incomplete previews are marked.
+- **Runs** shows up to 30 recent orchestration runs for the selected project. Open a run for task status, acceptance checks, pending decisions and candidate changes when available. Active run details refresh every eight seconds while visible. Make orchestration decisions on desktop.
+
+<details>
+<summary>Preview project changes and a run on a phone</summary>
+
+<img src="docs/assets/mobile-review.png" width="300" alt="A tracked TypeScript file with added and removed lines in the phone review screen">
+<img src="docs/assets/mobile-runs.png" width="300" alt="An orchestration run with two completed tasks, a passed check and a delivery decision waiting on desktop">
 
 </details>
 
