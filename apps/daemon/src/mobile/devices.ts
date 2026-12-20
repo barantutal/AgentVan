@@ -14,6 +14,7 @@ type Device = {
   hash: string;
   canContinue?: boolean;
   projects?: Project[];
+  reviews?: Project[];
   push?: PushSubscription;
 };
 type Settings = {
@@ -71,6 +72,17 @@ function directory(cwd: string) {
 
 export function available(project: Project) {
   return directory(project.path) === project.directory;
+}
+
+export function projectNames(grants: Project[]) {
+  return grants.map(({ id, path: cwd }) => {
+    const name = path.basename(cwd) || cwd;
+    const duplicate = grants.some((g) => g.id !== id && path.basename(g.path) === name);
+    if (!duplicate) return { id, name };
+    const label = path.basename(path.dirname(cwd)) + '/' + name;
+    const ambiguous = grants.some((g) => g.id !== id && g.path.endsWith('/' + label));
+    return { id, name: ambiguous ? label + ' · ' + id.slice(0, 6) : label };
+  });
 }
 
 export class Devices {
@@ -165,7 +177,7 @@ export class Devices {
     this.save({ ...this.data!, devices: this.active.map((d) => (d.id === id ? { ...d, canContinue } : d)) });
   }
 
-  allowProject(id: string, cwd: string) {
+  allowProject(id: string, cwd: string, scope: 'projects' | 'reviews' = 'projects') {
     const device = this.active.find((d) => d.id === id);
     if (!device) return false;
     let real: string;
@@ -176,18 +188,16 @@ export class Devices {
     }
     const key = directory(real);
     if (!key) return false;
-    const projects = (device.projects ?? []).filter((p) => p.path !== real);
+    const projects = (device[scope] ?? []).filter((p) => p.path !== real);
     projects.push({ id: randomUUID(), path: real, directory: key });
-    this.save({ ...this.data!, devices: this.active.map((d) => (d.id === id ? { ...d, projects } : d)) });
+    this.save({ ...this.data!, devices: this.active.map((d) => (d.id === id ? { ...d, [scope]: projects } : d)) });
     return true;
   }
 
-  removeProject(id: string, project: string) {
+  removeProject(id: string, project: string, scope: 'projects' | 'reviews' = 'projects') {
     this.save({
       ...this.data!,
-      devices: this.active.map((d) =>
-        d.id === id ? { ...d, projects: d.projects?.filter((p) => p.id !== project) } : d,
-      ),
+      devices: this.active.map((d) => (d.id === id ? { ...d, [scope]: d[scope]?.filter((p) => p.id !== project) } : d)),
     });
   }
 

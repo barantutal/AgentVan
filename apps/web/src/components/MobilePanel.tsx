@@ -6,40 +6,52 @@ import { api } from '../api.ts';
 const button =
   'rounded-md border border-border bg-raised px-2.5 py-1.5 text-xs text-text hover:bg-hover disabled:opacity-50';
 
-function TaskProjects({
+function ProjectAccess({
   device,
+  review = false,
   change,
 }: {
   device: MobileSettings['devices'][number];
-  change: (action: 'allow-project' | 'remove-project', project: string) => void;
+  review?: boolean;
+  change: (action: 'allow-project' | 'remove-project' | 'allow-review' | 'remove-review', project: string) => void;
 }) {
   const [paths, setPaths] = useState<string[]>();
   const [project, setProject] = useState('');
   const [error, setError] = useState(false);
-  const choices = paths?.filter((path) => !device.projects.some((p) => p.path === path));
+  const grants = review ? device.reviews : device.projects;
+  const choices = paths?.filter((path) => !grants.some((p) => p.path === path));
   return (
     <details
       className="mt-2"
       onToggle={(e) => {
         if (!e.currentTarget.open) return;
         setError(false);
-        api.projects().then(
-          (rows) => setPaths(rows.map((p) => p.path)),
+        Promise.all([api.projects(), review ? api.runList() : []]).then(
+          ([rows, runs]) => setPaths([...new Set([...rows.map((p) => p.path), ...runs.map((r) => r.cwd)])]),
           () => setError(true),
         );
       }}
     >
-      <summary className="cursor-pointer text-text">New tasks · {device.projects.length || 'Off'}</summary>
-      <p className="my-2">
-        Allow this phone to start agents in selected folders. Codex can edit files and run commands in the workspace.
-        Other agents start in manual mode. Agents may access other files and use your account credits.
-      </p>
-      {device.projects.map((p) => (
+      <summary className="cursor-pointer text-text">
+        {review ? 'Review' : 'New tasks'} · {grants.length || 'Off'}
+      </summary>
+      {review ? (
+        <p className="my-2">
+          Share tracked Git changes and orchestration details with this phone. Diffs and tasks can include sensitive
+          text. Review is read-only.
+        </p>
+      ) : (
+        <p className="my-2">
+          Allow this phone to start agents in selected folders. Codex can edit files and run commands in the workspace.
+          Other agents start in manual mode. Agents may access other files and use your account credits.
+        </p>
+      )}
+      {grants.map((p) => (
         <div key={p.id} className="mb-2 flex items-center justify-between gap-2">
           <code className="break-all text-text">
             {p.path} · {p.id.slice(0, 6)}
           </code>
-          <button className={button} onClick={() => change('remove-project', p.id)}>
+          <button className={button} onClick={() => change(review ? 'remove-review' : 'remove-project', p.id)}>
             Remove
           </button>
         </div>
@@ -53,7 +65,7 @@ function TaskProjects({
       ) : (
         <div className="flex gap-2">
           <select
-            aria-label="Project for new tasks"
+            aria-label={review ? 'Project for review' : 'Project for new tasks'}
             className="min-w-0 flex-1 rounded-md border border-border bg-bg px-2 text-text"
             value={project}
             onChange={(e) => setProject(e.target.value)}
@@ -69,7 +81,7 @@ function TaskProjects({
             className={button}
             disabled={!project || !choices?.includes(project)}
             onClick={() => {
-              change('allow-project', project);
+              change(review ? 'allow-review' : 'allow-project', project);
               setProject('');
             }}
           >
@@ -179,7 +191,8 @@ export function MobilePanel() {
                   Revoke
                 </button>
               </div>
-              <TaskProjects device={device} change={(action, project) => run(action, device.id, project)} />
+              <ProjectAccess device={device} change={(action, project) => run(action, device.id, project)} />
+              <ProjectAccess device={device} review change={(action, project) => run(action, device.id, project)} />
             </div>
           ))}
           {invite && (

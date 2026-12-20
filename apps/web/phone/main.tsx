@@ -3,6 +3,7 @@ import { createRoot } from 'react-dom/client';
 import type { PhoneApproval, PhoneSession, PhoneState } from '@agentvan/shared';
 import { AnswerQuestions, Continue } from './Continue.tsx';
 import { api, agents, Unpaired } from './api.ts';
+import { ProjectReview } from './ProjectReview.tsx';
 import { NewTask } from './NewTask.tsx';
 import './style.css';
 
@@ -177,7 +178,12 @@ function Review({
   );
 }
 
-type Selection = { request: string } | { session: string } | { compose: true } | { launch: string };
+type Selection =
+  | { request: string }
+  | { session: string }
+  | { compose: true }
+  | { launch: string }
+  | { review: true; project?: string; from?: string };
 function App() {
   const [data, setData] = useState<PhoneState>();
   const [paired, setPaired] = useState<boolean>();
@@ -323,13 +329,16 @@ function App() {
           <button
             className="back"
             onClick={() => {
-              select(null);
+              select('review' in selection && selection.from ? { session: selection.from } : null);
+              window.scrollTo(0, 0);
               setNotice('');
             }}
           >
-            ‹ All sessions
+            {'review' in selection && selection.from ? '‹ Back to session' : '‹ All sessions'}
           </button>
-          {'compose' in selection ? (
+          {'review' in selection ? (
+            <ProjectReview projects={data.reviews} initial={selection.project} />
+          ) : 'compose' in selection ? (
             <NewTask
               offline={offline}
               started={(terminalId) => {
@@ -379,6 +388,16 @@ function App() {
                 ) : (
                   <aside>{session.question || 'Check the desktop for this request.'}</aside>
                 ))
+              )}
+              {!request && session.reviewId && (
+                <button
+                  onClick={() => {
+                    select({ review: true, project: session.reviewId, from: session.id });
+                    window.scrollTo(0, 0);
+                  }}
+                >
+                  Review project changes
+                </button>
               )}
               <Conversation key={session.id} session={session} expanded={!request} />
               {!request && session.action && (
@@ -436,6 +455,21 @@ function App() {
               })}
             </section>
           )}
+          <button
+            className="row review-link"
+            disabled={offline}
+            onClick={() => {
+              select({ review: true });
+              setNotice('');
+              window.scrollTo(0, 0);
+            }}
+          >
+            <span className="name">
+              <strong>Review</strong>
+              <span>Git changes and orchestration runs</span>
+            </span>
+            <span aria-hidden>›</span>
+          </button>
           {sessions.length > 0 && (
             <section>
               <small>Open on desktop · {sessions.length}</small>

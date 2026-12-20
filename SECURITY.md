@@ -51,6 +51,8 @@ Starting new tasks requires a separate desktop grant for each phone and project.
 
 A project grant limits the starting directory. A trusted phone can direct an agent to modify files, run tools and consume account credits. Codex uses `workspace-write` with `on-request` approvals, so sandboxed operations can run without individual prompts. Other agents use AgentVan's manual mode. Review local CLI permissions, trusted projects, plugins and hooks before granting access. Pausing approval routing leaves New tasks and Continue permissions unchanged.
 
+Review requires a separate per-device grant for each project. Grant it only for trusted repositories. Git changes can expose source code and secrets, including removed lines, surrounding context and changes from other sessions. A phone can read orchestration goals, task briefs, check commands and status, decision titles and candidate diffs. The read-only routes omit raw activity logs, check output, account assignments and untracked file contents. They accept no paths, Git arguments or orchestration actions. The daemon checks the granted directory identity before reading and again after Git returns. Remove the Review grant to stop future reads. This cannot retract information the phone has already received.
+
 ### Out of Scope / Unsupported Configurations
 
 - Exposing port `4777` (or Vite port `5173`) directly to a LAN or the public internet via port forwarding, reverse proxies without strong authentication, or public tunnel URLs. (For multi-device access, use a private mesh network such as Tailscale.)

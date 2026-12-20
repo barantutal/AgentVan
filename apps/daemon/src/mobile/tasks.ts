@@ -1,10 +1,9 @@
 import { randomUUID } from 'node:crypto';
-import path from 'node:path';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { LAUNCH_AGENTS, type LaunchAgent, type PhoneTaskOptions } from '@agentvan/shared';
 import type { AgentAdapter } from '../adapters/types.ts';
 import type { TerminalManager } from '../terminals.ts';
-import { available, type Devices } from './devices.ts';
+import { available, projectNames, type Devices } from './devices.ts';
 
 export type TaskDeps = {
   adapters?: ReadonlyMap<string, Pick<AgentAdapter, 'detect'>>;
@@ -40,14 +39,7 @@ export function taskRoutes(
     const detected = await Promise.all(candidates.map(installed));
     const agents = candidates.filter((_, i) => detected[i]);
     const grants = identify(req)?.projects?.filter(available) ?? [];
-    const projects = grants.map(({ id, path: cwd }) => {
-      const name = path.basename(cwd) || cwd;
-      const duplicate = grants.some((g) => g.id !== id && path.basename(g.path) === name);
-      if (!duplicate) return { id, name };
-      const label = path.basename(path.dirname(cwd)) + '/' + name;
-      const ambiguous = grants.some((g) => g.id !== id && g.path.endsWith('/' + label));
-      return { id, name: ambiguous ? label + ' · ' + id.slice(0, 6) : label };
-    });
+    const projects = projectNames(grants);
     const ticket = randomUUID();
     for (const [id, form] of forms) if (form.expires <= Date.now()) forms.delete(id);
     if (projects.length && agents.length) forms.set(device.id, { ticket, agents, expires: Date.now() + 30 * 60_000 });

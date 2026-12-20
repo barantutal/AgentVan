@@ -323,7 +323,118 @@ article small {
   border: 1px solid #343b46;
   border-radius: 12px;
 }
-.task span {
+.task > .actions > span {
   font-size: 13px;
   color: var(--muted);
+}
+.review-link {
+  margin-top: 20px;
+}
+.project-review .review-tabs {
+  justify-content: center;
+  padding: 4px;
+  gap: 4px;
+  border-radius: 14px;
+  background: #16191f;
+}
+.review-tabs button {
+  min-height: 42px;
+  padding: 8px;
+  background: none;
+  border-color: transparent;
+  color: var(--muted);
+}
+.review-tabs button[aria-pressed='true'] {
+  background: #303641;
+  color: #fff;
+}
+.review-toolbar {
+  color: var(--muted);
+  margin: 6px 0 13px;
+}
+.review-toolbar button {
+  width: auto;
+  min-height: 44px;
+  padding: 8px;
+  background: none;
+  border: none;
+  color: #a9c5ff;
+}
+.project-review .run strong {
+  white-space: normal;
+}
+.project-review .done,
+.project-review .passed {
+  color: #76daa7;
+}
+.project-review .failed {
+  color: #ff9999;
+}
+.project-review .running {
+  color: #9cbfff;
+}
+.project-review article .actions {
+  color: var(--muted);
+  font-size: 13px;
+  margin-bottom: 4px;
+}
+.project-review .check {
+  border-top: 1px solid var(--edge);
+  padding: 12px 0;
+  font-size: 14px;
+}
+.patch {
+  margin: 10px 0;
+  border-radius: 12px;
+  border: 1px solid var(--edge);
+  background: #14171d;
+  overflow: hidden;
+}
+.patch summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: inherit;
+  padding: 14px 12px;
+  border: 0;
+}
+.patch summary::before {
+  content: '›';
+  color: var(--muted);
+  font-size: 20px;
+  line-height: 1;
+}
+.patch[open] summary::before {
+  transform: rotate(90deg);
+}
+.patch summary span:first-child {
+  flex: 1;
+  font-weight: 600;
+  font-size: 14px;
+}
+.patch pre {
+  padding: 0;
+  margin: 0;
+  border-radius: 0;
+  background: #101319;
+  border-top: 1px solid var(--edge);
+  tab-size: 2;
+}
+.patch pre span {
+  display: block;
+  min-height: 1.6em;
+  padding: 2px 10px;
+  unicode-bidi: isolate;
+}
+.patch .hunk {
+  background: #1b2637;
+  color: #9cbfff;
+}
+.patch .addition {
+  background: #112b23;
+  color: #97ecc1;
+}
+.patch .deletion {
+  background: #361c23;
+  color: #ffb3b3;
 }
