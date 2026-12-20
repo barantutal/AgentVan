@@ -190,8 +190,11 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
       for (const envelope of adapter.parseEvent(req.body, headers)) {
         sessions.handleEvent(envelope);
         if (headers['x-agentvan-decision'] === '1') {
-          const behavior = await mobile?.()?.wait(envelope, req.body, reply.raw);
-          if (behavior) return reply.send({ hookSpecificOutput: { hookEventName: 'PermissionRequest', decision: { behavior } } });
+          const result = await mobile?.()?.wait(envelope, req.body, reply.raw);
+          if (result) {
+            const decision = typeof result === 'string' ? { behavior: result } : result;
+            return reply.send({ hookSpecificOutput: { hookEventName: 'PermissionRequest', decision } });
+          }
         }
       }
     } catch (err) {

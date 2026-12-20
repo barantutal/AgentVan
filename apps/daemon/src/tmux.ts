@@ -1,4 +1,5 @@
 import { execFile } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import { promisify } from 'node:util';
@@ -145,6 +146,53 @@ export class Tmux {
     } catch {
       return null;
     }
+  }
+
+  async inspectPane(terminal: string) {
+    const target = '=' + terminal + ':';
+    const { stdout } = await this.exec([
+      'display-message',
+      '-p',
+      '-t',
+      target,
+      '#{pane_id} #{pane_pid} #{cursor_x} #{cursor_y} #{pane_dead} #{pane_in_mode} #{window_panes} #{session_windows} #{pane_active}',
+    ]);
+    const match = /^(%\d+) (\d+) (\d+) (\d+) 0 0 1 1 1$/.exec(stdout.trim());
+    if (!match) throw new Error('Agent pane unavailable.');
+    const id = match[1]!;
+    const screen = await this.exec(['capture-pane', '-p', '-e', '-t', id]);
+    return {
+      id,
+      pid: Number(match[2]),
+      x: Number(match[3]),
+      y: Number(match[4]),
+      lines: screen.stdout.trimEnd().split('\n'),
+    };
+  }
+
+  async pasteText(pane: string, text: string, current: () => boolean) {
+    // Use stdin to keep user text out of argv and the tmux command parser.
+    const buffer = 'agentvan-' + randomUUID();
+    try {
+      await new Promise<void>((resolve, reject) => {
+        const child = execFile(
+          this.bin,
+          [...this.base(), 'load-buffer', '-b', buffer, '-'],
+          { env: this.env, cwd: os.homedir(), timeout: 1500 },
+          (err) => (err ? reject(err) : resolve()),
+        );
+        child.stdin!.on('error', reject).end(text);
+      });
+      if (!current()) throw new Error('Session changed.');
+      await this.exec(['paste-buffer', '-p', '-d', '-b', buffer, '-t', pane]);
+    } catch (err) {
+      await this.exec(['delete-buffer', '-b', buffer]).catch(() => {});
+      throw err;
+    }
+  }
+
+  async agentKey(pane: string, key: 'Escape' | 'Enter') {
+    await this.exec(['send-keys', '-t', pane, key]);
   }
 
   async killSession(id: string): Promise<void> {

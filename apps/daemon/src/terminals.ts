@@ -17,6 +17,7 @@ import type { AgentAdapter } from './adapters/types.ts';
 import type { SessionService } from './sessions.ts';
 import type { Store, TerminalLaunch } from './store.ts';
 import type { Tmux } from './tmux.ts';
+import { deliver } from './mobile/composer.ts';
 import { expandHome, nowIso, shellQuote } from './util.ts';
 
 const PERMISSION_MODES: readonly PermissionMode[] = ['manual', 'acceptEdits', 'auto', 'plan'];
@@ -209,6 +210,10 @@ export class TerminalManager {
       this.sessions.terminalClosed(terminalId);
       throw err;
     }
+  }
+
+  phoneInput(terminal: string, agent: string, text: string | undefined, current: () => boolean) {
+    return deliver(this.tmux, terminal, agent, text, current);
   }
 
   async kill(id: string): Promise<void> {

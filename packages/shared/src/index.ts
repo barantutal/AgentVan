@@ -1172,6 +1172,13 @@ export interface PhoneSession {
   status: SessionStatus;
   question?: string;
   updated: string;
+  action?: { kind: 'message' | 'stop'; token: string };
+}
+
+export interface PhoneQuestion {
+  question: string;
+  multiSelect: boolean;
+  options: { label: string; description?: string }[];
 }
 
 export interface PhoneApproval {
@@ -1180,12 +1187,14 @@ export interface PhoneApproval {
   tool: string;
   cwd: string;
   input: string;
+  questions?: PhoneQuestion[];
   expires: number;
 }
 
 export interface PhoneState {
   sessions: PhoneSession[];
   approvals: PhoneApproval[];
+  canContinue: boolean;
   publicKey: string;
   subscribed: boolean;
   now: number;
@@ -1196,7 +1205,7 @@ export interface MobileSettings {
   port: number;
   running: boolean;
   routing: boolean;
-  devices: { id: string; name: string; paired: number; subscribed: boolean }[];
+  devices: { id: string; name: string; paired: number; subscribed: boolean; canContinue: boolean }[];
   pending: number;
 }
 

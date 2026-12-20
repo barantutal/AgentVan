@@ -16,7 +16,7 @@ Run every coding agent session from a single browser tab or standalone Electron 
 
 - **Unified Agent Terminal Panel:** Launch and manage interactive CLI sessions (or plain shells) in tabs, pinned split view, or grid view. Terminals run inside an isolated `tmux` server (`tmux -L agentvan`) and survive closing the browser, desktop window, or daemon.
 - **Live Status & Attention Routing:** Hook-driven state tracking (`working`, `waiting`, `needs permission`, `error`) gathers sessions waiting on your input at the top of the sidebar, updates unread badges, and delivers clickable desktop notifications.
-- **[Mobile approvals](#mobile-approvals):** Pair a phone over Tailscale to receive Web Push alerts, review recent messages and approve or reject individual Claude Code and Codex permission requests.
+- **[Mobile approvals](#mobile-approvals):** Pair a phone over Tailscale to receive Web Push alerts, review recent messages and approve or reject individual Claude Code and Codex permission requests. Enable Continue per device to follow up on a task, answer questions or interrupt the current turn.
 - **Cross-Agent History & Full-Text Search:** Indexes transcripts and session summaries across all four supported CLIs into SQLite FTS5. Jump directly to any prompt, reply, or tool call—with diacritic and Turkish suffix folding (`"test"` matches `"testlerde"`, `"sinir"` matches `"sınır"`). Resume past sessions in one click.
 - **Git-Backed Memory Store & MCP Server:** Rolling session summaries and extracted memory proposals (with verified user quotes) live as Markdown files in a local Git repository (`~/.agentvan/memory`). Agents query and propose records via MCP (`memory_search`, `memory_get`, `memory_propose`, `memory_delete`, `episode_search`, `episode_get`) with an approval queue (or optional direct writes).
 - **[Review with agent](#review-with-agent):** Let Codex or Claude Code work through your memory inbox in batches. Preview the proposed edits or apply eligible decisions automatically, then focus on the questions that need your judgment.
@@ -286,9 +286,24 @@ Mobile access starts disabled. Use the installed web app on your phone while Age
 
 </details>
 
-**While you're away.** The phone lists open agent tabs and shows up to six recent indexed messages per session (up to 4,000 characters each). Only supported permission hooks can be answered. Questions, plan reviews, missing inputs and previews over 32,000 characters stay on the computer. A mobile response goes to the matching live hook. Other CLI policies may still block the action.
+**While you're away.** The phone lists open agent tabs and shows up to six recent indexed messages per session (up to 4,000 characters each). Plan reviews, unsupported dialogs, missing inputs and previews over 32,000 characters stay on the computer. A mobile response goes to the matching live hook. Other CLI policies may still block the action.
 
-**Back at your desk.** Use **Answer all on desktop** to release pending hooks immediately, or **Pause approvals** to keep future prompts local. With a paired device and routing enabled, the CLI can wait up to two minutes even if the phone is offline. Timeouts return control to the CLI with no decision. A phone never gets direct terminal input or permission to change settings.
+**Continue a session.** In desktop **Settings → Mobile approvals**, choose **Allow Continue** next to a trusted phone. This is off by default, including for phones paired before the upgrade. Refresh the phone if needed. Use **Disable Continue** to remove this access while keeping approvals.
+
+- In a **Ready** Claude Code or Codex session, review recent messages, then use **Send message** to reply to the agent or give it the next instruction. Enter up to 1,000 characters on one line. AgentVan checks for an empty prompt and verifies the visible text before submitting it. If the CLI is displaying a dialog, a local draft, or an unfamiliar layout, check the desktop. An unconfirmed message can remain as a draft.
+- For a supported Claude Code `AskUserQuestion` request, tap **Answer** and choose options or write your own response. Submit all answers together. Questions with previews and plan approvals still need desktop review. For ordinary conversational questions, use **Send message** after the agent finishes its turn.
+- In a **Working** session, select **Stop current turn** and confirm. AgentVan sends Escape when the CLI displays its interrupt hint. The tab stays open and any changes already made remain. Some CLIs restore the interrupted prompt as a draft.
+- Messages and interrupts require a live panel session with working lifecycle hooks. They use the current CLI permission mode. A request for a changed session or a closed terminal is rejected. **Pause approvals** routes permission requests and structured questions to the desktop. Message and interrupt access is controlled separately per phone.
+
+<details>
+<summary>Preview a follow-up and a multiple-choice question</summary>
+
+<img src="docs/assets/mobile-continue.png" width="300" alt="Recent conversation and a follow-up message in AgentVan on a phone">
+<img src="docs/assets/mobile-question.png" width="300" alt="Two options selected in a Claude Code question">
+
+</details>
+
+**Back at your desk.** Use **Answer all on desktop** to release pending hooks immediately, or **Pause approvals** to keep future prompts local. With a paired device and routing enabled, the CLI can wait up to two minutes even if the phone is offline. Timeouts return control to the CLI with no decision. There is no mobile shell, raw keyboard API or device management route.
 
 **Disconnect.** Revoke a phone in Settings or choose **Disable & revoke all**. Tailscale Serve is configured independently. Remove the forwarding rule you created with `tailscale serve --https=8443 off` (adjust the HTTPS port if needed) before reusing the local port.
 

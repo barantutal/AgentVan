@@ -1,9 +1,13 @@
 // Never cache sessions or put tool inputs, project names or messages on the lock screen.
 self.addEventListener('push', (event) => {
-  const id = event.data?.json()?.id;
+  const { id, question } = event.data?.json() ?? {};
   event.waitUntil(
     self.registration.showNotification('AgentVan', {
-      body: id ? 'An agent is waiting for permission.' : 'Test notification received.',
+      body: question
+        ? 'An agent has a question.'
+        : id
+          ? 'An agent is waiting for permission.'
+          : 'Test notification received.',
       icon: '/icon-192.png',
       tag: id,
       data: { id },

@@ -209,3 +209,174 @@ test('Web Push creates an encrypted request and drops an expired subscription', 
   assert.equal(sent.length, 2);
   assert.equal(devices.identify(token)?.push, undefined);
 });
+
+test('Continue is opt-in per phone and checks the observed turn, action and device before delivery', async (t) => {
+  const f = fixture(t);
+  const { devices, sessions, env, store } = f;
+  const sent: unknown[] = [];
+  const terminals = {
+    async phoneInput(terminal: string, agent: string, message: string | undefined, current: () => boolean) {
+      assert.ok(current());
+      sent.push({ terminal, agent, message });
+      return true;
+    },
+  };
+  const app = await phoneServer({ ...f, terminals }, devices, f.approvals);
+  t.after(() => app.close());
+  const token = devices.pair(devices.invite().code, 'Test')!;
+  const auth = { ...headers, cookie: '__Host-agentvan_phone=' + token };
+  const device = devices.identify(token)!;
+  const state = async () => (await app.inject({ url: '/api/state', headers: auth })).json();
+  const send = (payload: object) =>
+    app.inject({ method: 'POST', url: '/api/sessions/' + id + '/continue', headers: auth, payload });
+  sessions.handleEvent({ ...env, event: { kind: 'turn.ended' } });
+  assert.equal((await state()).sessions[0].action, undefined);
+  assert.equal((await send({ kind: 'message', token: 'fake', message: 'hello' })).statusCode, 403);
+  devices.setContinue(device.id, true);
+  assert.equal(new Devices(f.config.home).identify(token)?.canContinue, true);
+  const ready = (await state()).sessions[0].action;
+  assert.equal(ready.kind, 'message');
+  for (const message of [' ', '/exit', ' !whoami', 'foo\nbar', '\u001b', '\u007f', 'x'.repeat(1001), 42, undefined]) {
+    assert.equal((await send({ ...ready, message })).statusCode, 400);
+  }
+  assert.equal((await send({ ...ready, kind: 'stop' })).statusCode, 409);
+  assert.equal(sent.length, 0);
+  const payload = { ...ready, message: 'Testleri de yaz.' };
+  const results = await Promise.all([send(payload), send(payload)]);
+  assert.deepEqual(results.map((r) => r.statusCode).sort(), [200, 409]);
+  assert.deepEqual(sent, [{ terminal: terminalId, agent: 'codex', message: payload.message }]);
+  assert.equal(store.getSession(id)?.status, 'waiting', 'wait for the actual hook before marking working');
+  devices.setContinue(device.id, false);
+  assert.equal((await send(payload)).statusCode, 403);
+});
+
+test('an interrupt cannot be replayed on another turn or sent to a replaced terminal', async (t) => {
+  const f = fixture(t);
+  const { devices, sessions, env, store } = f;
+  const calls: (string | undefined)[] = [];
+  const app = await phoneServer(
+    {
+      ...f,
+      terminals: {
+        async phoneInput(_terminal, _agent, text) {
+          calls.push(text);
+          return true;
+        },
+      },
+    },
+    devices,
+    f.approvals,
+  );
+  t.after(() => app.close());
+  const token = devices.pair(devices.invite().code, 'Test')!;
+  const auth = { ...headers, cookie: '__Host-agentvan_phone=' + token };
+  devices.setContinue(devices.identify(token)!.id, true);
+  const action = async () => (await app.inject({ url: '/api/state', headers: auth })).json().sessions[0].action;
+  const send = (payload: object) =>
+    app.inject({ method: 'POST', url: '/api/sessions/' + id + '/continue', headers: auth, payload });
+  assert.equal(await action(), undefined);
+  sessions.handleEvent({ ...env, event: { kind: 'turn.started' } });
+  const first = await action();
+  assert.equal(first.kind, 'stop');
+  sessions.handleEvent({
+    ...env,
+    at: new Date(Date.parse(env.at) + 1000).toISOString(),
+    event: { kind: 'turn.started' },
+  });
+  assert.equal((await send(first)).statusCode, 409);
+  const stop = await action();
+  const t1 = store.getTerminal(terminalId)!;
+  store.saveTerminal({ ...t1, currentSessionId: 'other' });
+  assert.equal((await send(stop)).statusCode, 409);
+  store.saveTerminal(t1);
+  assert.equal((await send({ ...stop, message: 'text' })).statusCode, 400);
+  assert.equal((await send(stop)).statusCode, 200);
+  assert.equal((await send(stop)).statusCode, 409);
+  assert.deepEqual(calls, [undefined]);
+  assert.equal(store.getTerminal(terminalId)?.closedAt, null);
+});
+
+test('structured Claude questions use the original input and cannot be answered with generic approval', async (t) => {
+  const f = fixture(t);
+  const { store, sessions, devices, response } = f;
+  const terminal = 't99999999';
+  store.saveTerminal({
+    ...store.getTerminal(terminalId)!,
+    id: terminal,
+    currentSessionId: 'claude',
+    agentKind: 'claude-code',
+  });
+  const env: EventEnvelope = {
+    ...f.env,
+    terminalId: terminal,
+    session: { agentKind: 'claude-code', agentSessionId: 'claude' },
+    event: { kind: 'attention.needed', reason: 'question', tool: 'AskUserQuestion' },
+  };
+  sessions.handleEvent(env);
+  const options = [
+    { label: 'A', description: 'first' },
+    { label: 'B', description: 'second' },
+  ];
+  const input = {
+    questions: [
+      { question: 'Which?', header: 'One', options },
+      { question: 'Any?', multiSelect: true, options },
+      { question: 'Other?', options },
+    ],
+  };
+  const body = { tool_input: input };
+  const approvals = new Approvals(
+    store,
+    sessions,
+    () => {},
+    () => devices.active.some((d) => d.canContinue),
+  );
+  const app = await phoneServer(f, devices, approvals);
+  t.after(() => app.close());
+  const token = devices.pair(devices.invite().code, 'Test')!;
+  const auth = { ...headers, cookie: '__Host-agentvan_phone=' + token };
+  const device = devices.identify(token)!;
+  assert.equal(approvals.wait(env, body, response), undefined);
+  devices.setContinue(device.id, true);
+  assert.equal(
+    approvals.wait(
+      { ...env, event: { kind: 'attention.needed', reason: 'question', tool: 'ExitPlanMode' } },
+      body,
+      response,
+    ),
+    undefined,
+  );
+  const wait = approvals.wait(env, body, response);
+  const request = (await app.inject({ url: '/api/state', headers: auth })).json().approvals[0];
+  assert.equal(request.questions.length, 3);
+  assert.equal(approvals.decide(request.id, 'allow'), false);
+  const answer = (answers: unknown[]) =>
+    app.inject({ method: 'POST', url: '/api/questions/' + request.id, headers: auth, payload: { answers } });
+  for (const bad of [[], [[3], [0], 'text'], [[1, 0], [1], 'text'], [[1], [1, 1], 'text'], [[0], [0], ' ']]) {
+    assert.equal((await answer(bad)).statusCode, 409);
+  }
+  const valid = [[1], [0, 1], 'Türkçe'];
+  const second = devices.pair(devices.invite().code, 'Other')!;
+  assert.equal(
+    (
+      await app.inject({
+        method: 'POST',
+        url: '/api/questions/' + request.id,
+        headers: { ...headers, cookie: '__Host-agentvan_phone=' + second },
+        payload: { answers: valid },
+      })
+    ).statusCode,
+    403,
+  );
+  assert.equal((await answer(valid)).statusCode, 200);
+  assert.deepEqual(await wait, {
+    behavior: 'allow',
+    updatedInput: { ...input, answers: { 'Which?': 'B', 'Any?': 'A, B', 'Other?': 'Türkçe' } },
+  });
+  assert.equal((await answer(valid)).statusCode, 409);
+  sessions.handleEvent(env);
+  const pending = approvals.wait(env, body, response);
+  devices.setContinue(device.id, false);
+  assert.deepEqual(approvals.list(), []);
+  assert.equal(await pending, undefined);
+});
