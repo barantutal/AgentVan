@@ -32,7 +32,7 @@ export function useContextWeight(session: SessionDTO | null): ContextWeight | nu
  * or it wasn't written by the model chosen in settings (Opus by default), it first has
  * that model summarize (a model call), then opens the launcher prefilled with the summary.
  */
-function useFreshStart(session: SessionDTO) {
+export function useFreshStart(session: SessionDTO, onSummary?: (content: EpisodeContent) => void) {
   const openLauncher = useStore((s) => s.openLauncher);
   const info = useStore((s) => s.episodes[session.id]);
   const [phase, setPhase] = useState<'idle' | 'checking' | 'summarizing'>('idle');
@@ -43,6 +43,7 @@ function useFreshStart(session: SessionDTO) {
 
   const open = (content: EpisodeContent) => {
     setPhase('idle');
+    if (onSummary) return onSummary(content);
     openLauncher({
       cwd: session.cwd ?? undefined,
       prompt: continuationPrompt(content),

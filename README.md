@@ -14,6 +14,7 @@ Run every coding agent session from a single browser tab or standalone Electron 
 
 ## Highlights
 
+- **[Chat](#chat)** · Start a Claude Code, Codex or Antigravity conversation from the web or desktop panel, stream replies, review file edits and resume after a reload.
 - **Unified Agent Terminal Panel:** Launch and manage interactive CLI sessions (or plain shells) in tabs, pinned split view, or grid view. Terminals run inside an isolated `tmux` server (`tmux -L agentvan`) and survive closing the browser, desktop window, or daemon.
 - **Live Status & Attention Routing:** Hook-driven state tracking (`working`, `waiting`, `needs permission`, `error`) gathers sessions waiting on your input at the top of the sidebar, updates unread badges, and delivers clickable desktop notifications.
 - **[Mobile approvals](#mobile-approvals):** Pair a phone over Tailscale to follow individual sessions, browse conversations, respond to Claude Code and Codex permission requests and review supported Gemini and Antigravity tool calls. Enable Continue per device to send follow-ups or interrupt the current turn in all four CLIs, and answer supported Claude Code, Gemini and Antigravity questions. Grant each phone access to start tasks or review Git changes and orchestration runs in selected projects.
@@ -36,6 +37,8 @@ Run every coding agent session from a single browser tab or standalone Electron 
 ---
 
 ## Quick Start
+
+This checkout contains **AgentVan 1.0.0-rc.1**, the first release candidate for 1.0. To try it alongside an existing installation, run `npm run desktop:preview` after installing dependencies. The installation commands below track published releases. See the [upgrade and recovery guide](docs/19-chat-release.md).
 
 ### Install on macOS via Homebrew (Recommended)
 
@@ -167,7 +170,7 @@ Install with `curl -fsSL https://antigravity.google/cli/install.sh | bash` (shar
 
 ## Orchestrator Mode
 
-Open **Orchestrator** from the left rail or **New session → Open Orchestrator** to coordinate complex Git changes across one or more CLIs:
+Open **Orchestrator** from the left rail or **the terminal launcher → Open Orchestrator** to coordinate complex Git changes across one or more CLIs:
 
 1. Select a Git repository on a named branch, describe the goal, pick a lead CLI/model, and choose which CLI accounts and resource ceilings (`parallel` workers, task timeout, max retries, paid spend limit, token ceiling) apply.
 2. Review the leader's proposed task breakdown. Choose **Edit plan** to add tasks, reassign agents, adjust file ownership and dependencies, or change acceptance checks in the visual editor or JSON view. Approve the plan to start execution.
@@ -176,6 +179,31 @@ Open **Orchestrator** from the left rail or **New session → Open Orchestrator*
 5. Inspect the final combined diff and passing check evidence, then click **Approve local delivery** to apply the patch to your working tree. Reopen **Previous runs** at any time to inspect or resume paused work.
 
 Optional **Connected accounts** (**Settings → Connected accounts**) let you authorize read-only Gmail, Google Calendar, and Slack OAuth integrations (encrypted locally) and grant specific agents lookup access per run. Full details and benchmark scripts: [docs/11-orchestration.md](docs/11-orchestration.md).
+
+---
+
+## Chat
+
+Run `npm run desktop:preview` to try this checkout alongside a running installation. It opens Electron on local port 4787 with a separate `~/.agentvan-chat-preview` profile and tmux socket. Automatic summaries and extraction start disabled. Both installations still use the same local CLI accounts, native transcripts and project files.
+
+**New session** opens Chat by default for supported agents. **Sessions → New CLI session** opens the terminal launcher directly. To change the default, use **Settings → New session defaults → Open new sessions in**. Existing chats, terminals and outstanding approvals stay in place.
+
+Open **Chats → New chat** to start a conversation at any time. Choose a project, an agent (Claude Code, Codex or Antigravity) and a model. The agent and model stay with the conversation. Press **Enter** to send and **Shift + Enter** for another line. Chat uses local CLI accounts. Codex requires a ChatGPT login. Gemini opens the interactive terminal launcher.
+
+- **Current checkout** shows the selected branch and other existing Git worktrees. Choosing a worktree changes the project folder for this new chat. Existing chats stay in their original folders.
+- **Attach files** accepts files from the picker, clipboard or drag and drop on desktop and web. Attach up to four PNG, JPEG, WebP or UTF-8 text files per message, with a combined limit of 4 MiB and a text limit of 128 KiB. Remove files before using the terminal launcher. File contents go to the selected provider when you send.
+- **Ask before edits** keeps one-time edit reviews. **Read only** removes Claude's editing tools and blocks edit approvals for Claude and Codex. Antigravity offers **Deny edit requests** under its own CLI sandbox. Permission changes apply on the next message and persist for follow-ups.
+- **Fable** uses Claude Code's `fable` model alias. Access depends on the local Claude account.
+
+**Continue a session in Chat.** Select an agent terminal or History entry, then click **Chats** at the top of the rail or **Continue in chat** in the header. Existing chats reopen directly. For eligible Claude Code and Codex sessions, review recent messages and send a follow-up to create an independent copy with native history in the same folder. The original session remains available. **Reopen last chat** returns to a previous continuation.
+
+**Use summary instead** prepares editable context from local records. This is also the fallback for other agents, a change of provider, or unavailable history. **Use AI summary** can run the configured summarizer and consume quota. Check the selected provider and edit the draft before sending. A session that is still working can change files in the shared project.
+
+Find pending questions and edits under **Needs you**. Inspect each proposed change before choosing **Allow once** or **Deny**. **Stop** interrupts the current turn. Completed edits remain in place. Open a conversation under **Chats** or choose **Open chat** from History. If the daemon restarted during work, review the project, enter a new message and choose **Resume & send**.
+
+Open **Changes** for the [chat workspace](docs/17-chat-workspace.md). Review staged and unstaged changes, open **Context** for memory and orchestration, or choose **Handoff** to review a message for the other agent. The terminal icon opens a shell drawer in the chat folder.
+
+Claude Code and Codex support single-choice questions and file changes. Codex can also run read-only commands. Antigravity supports reviewed single-file edits and text follow-ups. See [provider coverage and phone access](docs/18-chat-mobile.md). Use the terminal workspace for other permissions, custom tools and MCP. Messages are stored in AgentVan's local database and the agent's native session history. See [the chat design](docs/15-chat-preview.md) and [provider differences and recovery](docs/16-chat-providers.md).
 
 ---
 
@@ -244,6 +272,7 @@ Click the switcher icon next to the grid button to search open agent sessions by
 
 | Action | macOS Desktop | Browser & Linux |
 | --- | --- | --- |
+| New session (shell in Terminals) | `Cmd+T` | `Ctrl+T` when available |
 | Next / previous visible session | `Ctrl+Tab` / `Ctrl+Shift+Tab` | `Ctrl+Shift+→` / `Ctrl+Shift+←` |
 | Open recent sessions | `Cmd+E` | `Ctrl+Shift+Space` |
 | Jump to next session waiting on you | `Cmd+Shift+J` | `Ctrl+Shift+↓` |
@@ -286,6 +315,8 @@ Mobile access starts disabled. Use the installed web app on your phone while Age
 2. Paste the resulting private URL (such as `https://mac.example.ts.net:8443`) into Settings, click **Enable**, then **Pair phone**. Keep the QR and code private. Each code expires after five minutes or five failed attempts.
 3. Scan the QR. On iPhone, use Safari → Share → Add to Home Screen, open the installed app and enter the code shown on the computer. On Android, open the link in Chrome and optionally install it. Tap **Pair this device**, **Enable notifications**, then **Send test notification**. Notifications are optional. Browser push services deliver generic alerts with opaque IDs.
 4. Launch or resume a fresh tab in AgentVan to load the hooks. Keep the CLI's usual hook trust and approval checks enabled. For Claude Code and Codex, review the tool, directory and full input on the phone before tapping **Approve once** or **Reject**.
+
+**Chat sharing.** Under the paired device, open **Chats** and allow an exact project folder to share its chats. **Allow Continue** enables messages, stop, answers and eligible file decisions for shared chats. See [phone controls and restrictions](docs/18-chat-mobile.md#share-an-existing-chat-with-a-phone).
 
 **Gemini and Antigravity tool reviews.** In desktop **Settings → Mobile approvals**, enable **Review Gemini and Antigravity tool calls on paired phones**. This is off by default and applies to all paired phones. It pauses supported commands and file changes for up to two minutes before the CLI checks its normal permissions, including in auto mode. Read the directory and full arguments before deciding.
 
@@ -440,6 +471,13 @@ Overall roadmap and architectural overview: [PLAN.md](PLAN.md).
 | [docs/10-session-load-selection.md](docs/10-session-load-selection.md) | Per-session custom tool, connector, MCP server, and plugin picker |
 | [docs/11-orchestration.md](docs/11-orchestration.md) | Multi-CLI Git worktree orchestration, connected OAuth accounts, and benchmarks |
 | [docs/12-memory-review.md](docs/12-memory-review.md) | Agent-assisted inbox review, evidence, privacy and undo |
+| [docs/13-agentvan-1.md](docs/13-agentvan-1.md) | AgentVan 1.0 roadmap for a chat-first workspace |
+| [docs/14-chat-probe.md](docs/14-chat-probe.md) | Phase 0 experiments with Claude Code and Codex |
+| [docs/15-chat-preview.md](docs/15-chat-preview.md) | Phase 1 Claude Code chat, permissions and reconnect behavior |
+| [docs/16-chat-providers.md](docs/16-chat-providers.md) | Phase 2 Codex, chat notifications and session recovery |
+| [docs/17-chat-workspace.md](docs/17-chat-workspace.md) | Phase 3 changes, context, shell and agent handoff |
+| [docs/18-chat-mobile.md](docs/18-chat-mobile.md) | Phase 4 provider coverage and phone access |
+| [docs/19-chat-release.md](docs/19-chat-release.md) | Phase 5 session defaults, upgrade, rollback and release checks |
 
 ---
 

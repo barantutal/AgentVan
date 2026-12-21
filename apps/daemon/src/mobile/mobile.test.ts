@@ -1,3 +1,5 @@
+import { randomUUID } from 'node:crypto';
+import { ChatError, ChatService, type ChatEvent, type ChatProvider } from '../chat/service.ts';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import {
@@ -77,7 +79,7 @@ function fixture(t: TestContext, agentKind = 'codex') {
   sessions.handleEvent(env);
   const response = new EventEmitter() as ServerResponse;
   const input = { tool_input: { command: 'npm test' } };
-  return { config, store, sessions, search, devices, approvals, pushed, env, response, input };
+  return { db, config, store, sessions, search, devices, approvals, pushed, env, response, input };
 }
 
 test('private origin, bounded single-use invite, device storage and revocation', (t) => {
@@ -1069,4 +1071,163 @@ test('rollout errors are failures, completions are deduplicated and replaced tab
       { watch, result: 'done' },
     ],
   );
+});
+
+async function chatFixture(t: TestContext, agent: 'claude-code' | 'codex' | 'antigravity' = 'claude-code') {
+  const f = fixture(t);
+  const { devices } = f;
+  const cwd = realpathSync(f.config.home);
+  let emit!: (event: ChatEvent) => void;
+  const provider: ChatProvider = (_chat, _resume, _text, send) => {
+    emit = send;
+    return { interrupt() {}, close() {} };
+  };
+  const chats = new ChatService(f.db, { [agent]: provider }, () => {});
+  const app = await phoneServer({ ...f, chats }, devices, f.approvals);
+  t.after(() => app.close());
+  const chat = chats.command({ action: 'create', agent, cwd, turnId: randomUUID(), model: '', text: 'Private first prompt' });
+  if (agent !== 'claude-code') emit({ type: 'session', id: randomUUID() });
+  const token = devices.pair(devices.invite().code, 'shared')!;
+  const device = devices.identify(token)!.id;
+  const auth = { ...headers, cookie: '__Host-agentvan_phone=' + token };
+  const url = '/api/chat/' + chat.id;
+  const get = (path = url) => app.inject({ url: path, headers: auth });
+  const list = async () => (await get('/api/state')).json<PhoneState>().chats;
+  const grant = () => devices.identify(token)?.chatProjects?.[0]?.id;
+  const post = (body: object) => app.inject({ method: 'POST', url, headers: auth,
+    payload: { grant: grant(), turnId: chat.turnId, ...body } });
+  return { chat, chats, send: (e: ChatEvent) => emit(e), devices, device, cwd, get, list, grant, post, app, url };
+}
+
+test('phone chat sharing is opt-in, per device and directory, and read-only without Continue', async t => {
+  const { devices, device, cwd, get, list, post, send, app, url, grant } = await chatFixture(t);
+  devices.allowProject(device, cwd, 'reviews');
+  devices.allowProject(device, cwd, 'projects');
+  assert.deepEqual(await list(), []);
+  assert.equal((await get()).statusCode, 404);
+  devices.allowProject(device, cwd, 'chatProjects');
+  const other = devices.pair(devices.invite().code, 'other')!;
+  assert.equal((await app.inject({ url, headers: { ...headers, cookie: '__Host-agentvan_phone=' + other } })).statusCode, 404);
+  send({ type: 'tool', name: 'Read', detail: 'private tool log' });
+  send({ type: 'text', text: 'a'.repeat(4100) });
+  send({ type: 'request', request: { tool: 'Edit', id: 'edit', path: 'file', after: 'private patch' }, answer: () => assert.fail() });
+  const state = (await list())[0]!;
+  assert.equal(state.action, undefined);
+  assert.equal(state.grant, grant());
+  const page = await get();
+  assert.equal(page.json().messages[1].text.length, 4000);
+  assert.equal(page.json().messages[1].truncated, true);
+  assert.doesNotMatch(page.body, /private patch|private tool log/);
+  assert.equal((await post({ action: 'decide', requestId: 'edit', allow: true })).statusCode, 403);
+  devices.setContinue(device, true);
+  assert.equal((await get()).json().pending.id, 'edit');
+  devices.revoke(device);
+  send({ type: 'end' });
+  assert.equal((await get()).statusCode, 401);
+  assert.equal((await post({ action: 'decide', requestId: 'edit', allow: true })).statusCode, 401);
+});
+
+test('phone and desktop share exactly one pending decision, guarded by routing and project identity', async t => {
+  const { chat, chats, devices, device, cwd, get, list, send, post, grant } = await chatFixture(t, 'codex');
+  devices.allowProject(device, cwd, 'chatProjects');
+  devices.setContinue(device, true);
+  const decisions: boolean[] = [];
+  const request = { tool: 'Patch' as const, id: 'patch', changes: [{ path: 'x', diff: '+one', kind: 'add' as const }] };
+  send({ type: 'request', request, answer: yes => decisions.push(yes) });
+  const phone = { action: 'decide', requestId: request.id, allow: true };
+  devices.route(false);
+  assert.equal((await post(phone)).statusCode, 409);
+  devices.route(true);
+  const old = grant();
+  devices.removeProject(device, old!, 'chatProjects');
+  assert.equal((await get()).statusCode, 404);
+  devices.allowProject(device, cwd, 'chatProjects');
+  assert.equal((await post({ ...phone, grant: old })).statusCode, 403);
+  assert.equal((await post({ ...phone, turnId: randomUUID() })).statusCode, 409);
+  assert.equal((await list())[0]?.action, 'decide');
+  assert.equal((await post(phone)).statusCode, 200);
+  const desktop = { action: 'decide' as const, id: chat.id, turnId: chat.turnId, requestId: request.id, allow: false };
+  assert.throws(() => chats.command(desktop), ChatError);
+  send({ type: 'request', request: { ...request, id: 'new' }, answer: yes => decisions.push(yes) });
+  chats.command({ ...desktop, requestId: 'new' });
+  assert.equal((await post({ ...phone, requestId: 'new' })).statusCode, 409);
+  assert.deepEqual(decisions, [true, false]);
+  send({ type: 'end' });
+});
+
+test('Continue answers a single listed choice, stops a live turn and rejects stale follow-ups', async t => {
+  const { devices, device, cwd, send, post, list } = await chatFixture(t);
+  devices.allowProject(device, cwd, 'chatProjects');
+  devices.setContinue(device, true);
+  let answer: string | undefined;
+  send({ type: 'request', request: { tool: 'AskUserQuestion', id: 'q', question: { text: 'Color?', options: ['Blue'] } },
+    answer: (_, text) => { answer = text; } });
+  const decision = { action: 'decide', requestId: 'q', allow: true };
+  assert.equal((await post({ ...decision, choice: 1 })).statusCode, 409);
+  assert.equal((await post({ ...decision, choice: 0 })).statusCode, 200);
+  assert.equal(answer, 'Blue');
+  assert.equal((await post({ action: 'stop' })).statusCode, 200);
+  send({ type: 'end' });
+  assert.equal((await list())[0]?.status, 'stopped');
+  assert.equal((await post({ action: 'send', text: '/command' })).statusCode, 400);
+  assert.equal((await post({ action: 'send', text: 'continue' })).statusCode, 200);
+  assert.equal((await post({ action: 'send', text: 'continue' })).statusCode, 409);
+  send({ type: 'end' });
+});
+
+test('Google tool reviews and every patch path are checked before exposing a phone decision', async t => {
+  const { devices, device, cwd, get, send, post } = await chatFixture(t, 'antigravity');
+  devices.allowProject(device, cwd, 'chatProjects');
+  devices.setContinue(device, true);
+  const request = { tool: 'Edit' as const, path: 'test', id: '1', after: 'reviewed' };
+  send({ type: 'request', request, answer: () => {} });
+  assert.equal((await get()).json().pending, undefined);
+  devices.setGoogleReviews(true);
+  assert.equal((await get()).json().pending.id, '1');
+  assert.equal((await post({ action: 'decide', requestId: '1', allow: false })).statusCode, 200);
+  send({ type: 'request', request: { ...request, path: '../outside', id: '2' }, answer: () => assert.fail() });
+  assert.equal((await get()).json().pending, undefined);
+  assert.equal((await post({ action: 'decide', requestId: '2', allow: true })).statusCode, 409);
+  send({ type: 'end' });
+});
+
+test('phone chat pages stay within one chat and a replaced directory invalidates the grant', async t => {
+  const { devices, device, cwd, get, list, url, chats, chat, send } = await chatFixture(t);
+  const folder = join(cwd, 'selected');
+  mkdirSync(folder);
+  send({ type: 'end' });
+  const second = chats.command({ action: 'create', cwd: folder, model: '', turnId: randomUUID(), text: 'selected' });
+  devices.allowProject(device, folder, 'chatProjects');
+  send({ type: 'end' });
+  let previous = second.turnId;
+  for (let i = 0; i < 6; i++) {
+    const turnId = randomUUID();
+    chats.command({ action: 'send', id: second.id, previous, turnId, text: 'turn ' + i });
+    send({ type: 'end' });
+    previous = turnId;
+  }
+  assert.deepEqual((await list()).map(c => c.id), [second.id]);
+  assert.equal((await get(url)).statusCode, 404);
+  const target = '/api/chat/' + second.id;
+  const latest = (await get(target)).json();
+  assert.equal(latest.messages.length, 6);
+  const older = (await get(target + '?before=' + latest.before)).json();
+  assert.deepEqual(older.messages.map((m: PhoneMessage) => m.text), ['selected']);
+  assert.equal((await get(target + '?before=-1')).statusCode, 400);
+  assert.notEqual(second.id, chat.id);
+  renameSync(folder, folder + '-old');
+  mkdirSync(folder);
+  assert.deepEqual(await list(), []);
+  assert.equal((await get(target)).statusCode, 404);
+});
+
+test('oversized previews stay on desktop without leaking a partial approval', async t => {
+  const { devices, device, cwd, get, send, post } = await chatFixture(t);
+  devices.allowProject(device, cwd, 'chatProjects');
+  devices.setContinue(device, true);
+  send({ type: 'request', request: { tool: 'Write', path: 'file', id: 'big', after: 'x'.repeat(32001) },
+    answer: () => assert.fail() });
+  assert.equal((await get()).json().pending, undefined);
+  assert.equal((await post({ action: 'decide', requestId: 'big', allow: true })).statusCode, 409);
+  send({ type: 'end' });
 });

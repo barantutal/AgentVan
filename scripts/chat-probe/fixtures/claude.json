@@ -1,0 +1,75 @@
+{
+  "provider": "claude",
+  "version": "2.1.353",
+  "core": "passed",
+  "question": "passed",
+  "events": [
+    {
+      "step": "start",
+      "events": [
+        "initialize.ok"
+      ]
+    },
+    {
+      "step": "remember",
+      "events": [
+        "text.delta",
+        "result.success"
+      ]
+    },
+    {
+      "step": "recall",
+      "events": [
+        "text.delta",
+        "result.success"
+      ]
+    },
+    {
+      "step": "deny",
+      "events": [
+        "tool.started",
+        "edit.denied",
+        "text.delta",
+        "result.success"
+      ]
+    },
+    {
+      "step": "interrupt",
+      "events": [
+        "text.delta",
+        "interrupt.sent",
+        "interrupt.ack",
+        "result.error"
+      ]
+    },
+    {
+      "step": "loss",
+      "events": [
+        "text.delta",
+        "disconnect.on.delta"
+      ]
+    },
+    {
+      "step": "resume",
+      "events": [
+        "initialize.ok"
+      ]
+    },
+    {
+      "step": "verify",
+      "events": [
+        "text.delta",
+        "result.success"
+      ]
+    },
+    {
+      "step": "question",
+      "events": [
+        "tool.started",
+        "question.answered",
+        "text.delta",
+        "result.success"
+      ]
+    }
+  ]
+}

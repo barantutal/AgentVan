@@ -137,6 +137,7 @@ function toSummary(r: OrchestrationRun): OrchestrationRunSummary {
     id: r.id,
     cwd: r.cwd,
     goal: r.goal,
+    workspaces: Object.values(r.work).map(w => w.workspace).filter(Boolean),
     phase: r.phase,
     leader: r.leader,
     createdAt: r.createdAt,

@@ -1,9 +1,10 @@
 import { type ReactNode, useLayoutEffect, useRef, useState } from 'react';
 
-export function ResizablePanel({ side, label, open = true, className, children }: {
+export function ResizablePanel({ side, label, open = true, className, children, storageKey: key }: {
   side: 'left' | 'right';
   label: string;
   open?: boolean;
+  storageKey?: string;
   className: string;
   children: ReactNode;
 }) {
@@ -11,7 +12,7 @@ export function ResizablePanel({ side, label, open = true, className, children }
   const drag = useRef<{ x: number; width: number } | null>(null);
   const left = side === 'left';
   const defaultWidth = left ? 300 : 420;
-  const storageKey = left ? 'agentvan.sidebarWidth' : 'agentvan.terminalPanelWidth';
+  const storageKey = key ?? (left ? 'agentvan.sidebarWidth' : 'agentvan.terminalPanelWidth');
   const [preferred, setPreferred] = useState(() => {
     try {
       const saved = Number(localStorage.getItem(storageKey));

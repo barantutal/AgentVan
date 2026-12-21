@@ -131,7 +131,8 @@ export function createCodexAdapter(opts: { sessionsDir?: string; port: number })
         const cache = JSON.parse(await fs.promises.readFile(path.join(path.dirname(root), 'models_cache.json'), 'utf8'));
         if (!Array.isArray(cache.models)) return [];
         return cache.models.filter((m: any) => m?.visibility === 'list' && typeof m.slug === 'string' && typeof m.display_name === 'string')
-          .map((m: any) => ({ value: m.slug, label: m.display_name, efforts: Array.isArray(m.supported_reasoning_levels) ? m.supported_reasoning_levels.map((v: any) => v?.effort).filter((v: unknown) => typeof v === 'string') : [] }));
+          .map((m: any) => ({ value: m.slug, label: m.display_name, efforts: Array.isArray(m.supported_reasoning_levels) ? m.supported_reasoning_levels.map((v: any) => v?.effort).filter((v: unknown) => typeof v === 'string') : [],
+            fast: Array.isArray(m.service_tiers) && m.service_tiers.some((t: any) => t?.id === 'priority') || undefined }));
       } catch { return []; }
     },
     buildLaunch(o) {

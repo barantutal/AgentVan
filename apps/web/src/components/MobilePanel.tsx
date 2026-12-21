@@ -1,6 +1,7 @@
 import type { MobileSettings, PairingCode } from '@agentvan/shared';
 import { QRCodeSVG } from 'qrcode.react';
 import { useEffect, useState } from 'react';
+import { useStore } from '../store.ts';
 import { api } from '../api.ts';
 
 const button =
@@ -9,16 +10,18 @@ const button =
 function ProjectAccess({
   device,
   review = false,
+  chat = false,
   change,
 }: {
   device: MobileSettings['devices'][number];
   review?: boolean;
-  change: (action: 'allow-project' | 'remove-project' | 'allow-review' | 'remove-review', project: string) => void;
+  chat?: boolean;
+  change: (action: 'allow-project' | 'remove-project' | 'allow-chat' | 'remove-chat' | 'allow-review' | 'remove-review', project: string) => void;
 }) {
   const [paths, setPaths] = useState<string[]>();
   const [project, setProject] = useState('');
   const [error, setError] = useState(false);
-  const grants = review ? device.reviews : device.projects;
+  const grants = chat ? device.chatProjects ?? [] : review ? device.reviews : device.projects;
   const choices = paths?.filter((path) => !grants.some((p) => p.path === path));
   return (
     <details
@@ -26,6 +29,10 @@ function ProjectAccess({
       onToggle={(e) => {
         if (!e.currentTarget.open) return;
         setError(false);
+        if (chat) {
+          setPaths([...new Set(Object.values(useStore.getState().chats).map(c => c.cwd))]);
+          return;
+        }
         Promise.all([api.projects(), review ? api.runList() : []]).then(
           ([rows, runs]) => setPaths([...new Set([...rows.map((p) => p.path), ...runs.map((r) => r.cwd)])]),
           () => setError(true),
@@ -33,9 +40,12 @@ function ProjectAccess({
       }}
     >
       <summary className="cursor-pointer text-text">
-        {review ? 'Review' : 'New tasks'} · {grants.length || 'Off'}
+        {chat ? 'Chats' : review ? 'Review' : 'New tasks'} · {grants.length || 'Off'}
       </summary>
-      {review ? (
+      {chat ? (
+        <p className="my-2">Share past and future chats in these folders. With Allow Continue, this phone can also send messages,
+          stop turns, answer questions and review file edits. Antigravity edits require Google tool reviews.</p>
+      ) : review ? (
         <p className="my-2">
           Share tracked Git changes and orchestration details with this phone. Diffs and tasks can include sensitive
           text. Review is read-only.
@@ -51,7 +61,7 @@ function ProjectAccess({
           <code className="break-all text-text">
             {p.path} · {p.id.slice(0, 6)}
           </code>
-          <button className={button} onClick={() => change(review ? 'remove-review' : 'remove-project', p.id)}>
+          <button className={button} onClick={() => change(chat ? 'remove-chat' : review ? 'remove-review' : 'remove-project', p.id)}>
             Remove
           </button>
         </div>
@@ -65,7 +75,7 @@ function ProjectAccess({
       ) : (
         <div className="flex gap-2">
           <select
-            aria-label={review ? 'Project for review' : 'Project for new tasks'}
+            aria-label={chat ? 'Project for chats' : review ? 'Project for review' : 'Project for new tasks'}
             className="min-w-0 flex-1 rounded-md border border-border bg-bg px-2 text-text"
             value={project}
             onChange={(e) => setProject(e.target.value)}
@@ -81,7 +91,7 @@ function ProjectAccess({
             className={button}
             disabled={!project || !choices?.includes(project)}
             onClick={() => {
-              change(review ? 'allow-review' : 'allow-project', project);
+              change(chat ? 'allow-chat' : review ? 'allow-review' : 'allow-project', project);
               setProject('');
             }}
           >
@@ -207,6 +217,7 @@ export function MobilePanel() {
                 </button>
               </div>
               <ProjectAccess device={device} change={(action, project) => run(action, device.id, project)} />
+              <ProjectAccess device={device} chat change={(action, project) => run(action, device.id, project)} />
               <ProjectAccess device={device} review change={(action, project) => run(action, device.id, project)} />
             </div>
           ))}

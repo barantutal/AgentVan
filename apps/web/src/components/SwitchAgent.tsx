@@ -1,4 +1,5 @@
 import type { SessionDTO } from '@agentvan/shared';
+import { sessionChatPane } from '../newSession.ts';
 import { useStore } from '../store.ts';
 import { Dropdown, MenuHeading, MenuOption } from './Dropdown.tsx';
 import { Icon } from './Icon.tsx';
@@ -42,4 +43,18 @@ export function SwitchAgent({ session, compact = false }: { session: SessionDTO;
       )}
     </Dropdown>
   );
+}
+
+export function ContinueInChat({ session, compact = false }: { session: SessionDTO; compact?: boolean }) {
+  const removed = useStore(s => s.removedHistory.has(session.id));
+  if (removed || !session.cwd) return null;
+  return <button type="button" title="Continue in chat" aria-label="Continue in chat"
+    className="flex h-8 shrink-0 items-center gap-1.5 rounded-md border border-border px-2.5 text-xs font-medium text-accent hover:bg-raised"
+    onClick={() => {
+      const { activate, chats } = useStore.getState();
+      activate(sessionChatPane(session, chats));
+    }}>
+    <Icon name="chat" size={14} />
+    {!compact && <span className="hidden @min-[720px]/pane:inline">Continue in chat</span>}
+  </button>;
 }

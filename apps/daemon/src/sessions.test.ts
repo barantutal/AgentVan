@@ -120,6 +120,9 @@ test('migration repairs existing history from transcript or terminal metadata an
 
   // Recreate schema v11, before project_cwd and the summary index.
   db.exec(`
+    DROP TABLE chat_files;
+    DROP TABLE chat_turns;
+    DROP TABLE chats;
     DROP TRIGGER episodes_insert;
     DROP TRIGGER episodes_update;
     DROP TRIGGER episodes_delete;
@@ -132,6 +135,7 @@ test('migration repairs existing history from transcript or terminal metadata an
   db.close();
   db = openDb(file);
   assert.ok(db.prepare("SELECT rowid FROM episodes_fts WHERE episodes_fts MATCH 'onceki'").get());
+  assert.equal(db.prepare('SELECT COUNT(*) FROM chat_turns').pluck().get(), 0);
   const migrated = new Store(db);
   assert.equal(migrated.getSession('task-101')?.projectCwd, PROJECT);
   assert.equal(migrated.getSession('terminal-only')?.projectCwd, PROJECT);

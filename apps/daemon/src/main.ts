@@ -1,3 +1,8 @@
+import { antigravityChat } from './adapters/antigravity/chat.ts';
+import { codexChat } from './adapters/codex/chat.ts';
+import { claudeChat } from './adapters/claude-code/chat.ts';
+import { sessionSource } from './chat/source.ts';
+import { ChatService } from './chat/service.ts';
 import { Devices } from './mobile/devices.ts';
 import { MemoryReviews } from './memory-review.ts';
 import { readUserTurns } from './review-evidence.ts';
@@ -82,7 +87,11 @@ async function main() {
       ),
     ],
   });
-  const antigravity = createAntigravityAdapter({ port: config.port });
+  const antigravity = createAntigravityAdapter({
+    port: config.port,
+    // Side-by-side preview and test profiles must not replace the installed CLI plugin.
+    pluginDir: process.env.AGENTVAN_ANTIGRAVITY_PLUGIN_DIR || undefined,
+  });
   const adapters = new Map<string, AgentAdapter>([
     [claude.kind, claude],
     [codex.kind, codex],
@@ -162,7 +171,7 @@ async function main() {
     () => settings.get().memoryAutoExtract,
   );
   const memoryChanged = () => store.emit('change', { type: 'memory' });
-  const mcp = new McpServer(memory, db, '0.6.0', memoryChanged, requireMemoryApproval);
+  const mcp = new McpServer(memory, db, '1.0.0-rc.1', memoryChanged, requireMemoryApproval);
   sessions.onEnded = (id) => episodes.onSessionEnded(id);
 
   const notifier = new Notifier(store, settings);
@@ -177,7 +186,16 @@ async function main() {
   );
   const reviews = new MemoryReviews(path.join(config.home, 'memory-reviews'), memory,
     orchestration.providers, readUserTurns(store, adapters, memory), memoryChanged);
+  const chats = new ChatService(db, {
+    'claude-code': detected.bin ? claudeChat(detected.bin) : undefined,
+    codex: detectedCodex.bin ? codexChat(detectedCodex.bin) : undefined,
+    antigravity: detectedAntigravity.bin ? antigravityChat(detectedAntigravity.bin) : undefined,
+  }, (chat, request) => {
+    store.emit('change', { type: 'chat', chat });
+    if (request) notifier.chatRequest(chat, request);
+  }, id => sessionSource(store, search, id));
   const app = await buildServer({
+    chats,
     devices,
     reviews,
     accounts,
@@ -208,6 +226,7 @@ async function main() {
     process.exit(1);
   }
 
+  chats.recover();
   orchestration.recover();
   for (const i of indexers) void i.start();
 
@@ -269,6 +288,7 @@ async function main() {
     clearInterval(reconcileTimer);
     clearInterval(sweepTimer);
     for (const i of indexers) i.stop();
+    chats.close();
     episodes.stop();
     await reviews.stop();
     await orchestration.stop();

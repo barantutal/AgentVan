@@ -2,7 +2,13 @@
 // Design: docs/01-adapter-and-event-model.md
 
 export type AgentKind = 'claude-code' | 'codex' | 'gemini' | 'antigravity' | 'shell' | (string & {});
-export interface AgentModelChoice { value: string; label: string; efforts: string[] }
+export interface AgentModelChoice {
+  value: string;
+  label: string;
+  efforts: string[];
+  /** The model offers a faster service tier */
+  fast?: boolean;
+}
 export interface AgentStatusDTO { kind: LaunchAgent; installed: boolean; version?: string }
 
 export const GEMINI_MODEL_CHOICES: ReadonlyArray<AgentModelChoice> = [
@@ -117,7 +123,13 @@ export interface ProjectDTO {
   lastActivityAt: string | null;
 }
 
+export * from './chat.ts';
+import type { ChatAgent, ChatRequest, ChatSummary } from './chat.ts';
+
 export interface StateSnapshot {
+  settings?: SettingsDTO;
+  chats?: ChatSummary[];
+  chatAgents?: ChatAgent[];
   sessions: SessionDTO[];
   removedHistory: string[];
   terminals: TerminalDTO[];
@@ -185,6 +197,7 @@ export interface SummarizeRequest {
 
 /** Models selectable in settings; values are `claude --model` aliases */
 export const MODEL_CHOICES: ReadonlyArray<{ value: string; label: string }> = [
+  { value: 'fable', label: 'Fable' },
   { value: 'opus', label: 'Opus' },
   { value: 'sonnet', label: 'Sonnet' },
   { value: 'haiku', label: 'Haiku' },
@@ -216,6 +229,7 @@ export const MAX_SUMMARY_IDLE_MINUTES = 1440;
 export const DEFAULT_MEMORY_AUTO_EXTRACT = true;
 
 /** Agents the launcher can start; the first is the default. */
+export const LAUNCH_SURFACES = ['chat', 'terminal'] as const;
 export const LAUNCH_AGENTS = ['claude-code', 'codex', 'gemini', 'antigravity'] as const;
 export type LaunchAgent = (typeof LAUNCH_AGENTS)[number];
 export const LAUNCH_PERMISSION_MODES = ['auto', 'acceptEdits', 'manual', 'plan', ''] as const;
@@ -253,6 +267,8 @@ export interface SettingsDTO {
   memoryAutoExtract: boolean;
   /** Include tabs active within this many minutes in the "Active tabs" filter (0 = working only) */
   activeTabWindowMinutes: number;
+  /** Preferred UI for new sessions with a supported agent. */
+  launchSurface: (typeof LAUNCH_SURFACES)[number];
   /** Agent preselected in the "New session" launcher */
   launchAgent: LaunchAgent;
   /** Claude Code model preselected in the launcher; '' = the CLI's own default */
@@ -290,6 +306,7 @@ export type NotificationKind = 'permission' | 'question' | 'done' | 'error';
 
 /** A desktop notification decided by the daemon; panels show it unless the user is looking at that session. */
 export interface AgentVanNotification {
+  chatId?: string;
   sessionId: string;
   terminalId: string | null;
   kind: NotificationKind;
@@ -308,6 +325,7 @@ export interface IndexingState {
 /** Messages from the server over /ws/events */
 export type ServerMessage =
   | ({ type: 'snapshot' } & StateSnapshot)
+  | { type: 'chat'; chat: ChatSummary }
   | { type: 'session'; session: SessionDTO }
   | { type: 'history-removed'; sessionIds: string[] }
   | { type: 'terminal'; terminal: TerminalDTO }
@@ -1085,6 +1103,7 @@ export type OrchestrationPhase =
   | 'cancelled';
 
 export interface OrchestrationRunSummary {
+  workspaces?: string[];
   id: string;
   cwd: string;
   goal: string;
@@ -1259,7 +1278,21 @@ export interface HostBattery {
   state: 'charging' | 'discharging' | 'full' | 'idle' | 'unknown';
 }
 
+export interface PhoneChat extends Pick<ChatSummary, 'id' | 'agent' | 'title' | 'status' | 'updatedAt' | 'turnId'> {
+  project: string;
+  grant: string;
+  action?: 'send' | 'stop' | 'decide';
+}
+
+export interface PhoneChatPage {
+  messages: { kind: 'user' | 'assistant'; text: string; truncated: boolean }[];
+  before?: number;
+  turnId: string;
+  pending?: ChatRequest;
+}
+
 export interface PhoneState {
+  chats: PhoneChat[];
   battery?: HostBattery;
   usage: ProviderUsage[];
   reviews: { id: string; name: string }[];
@@ -1289,6 +1322,7 @@ export interface MobileSettings {
     paired: number;
     subscribed: boolean;
     canContinue: boolean;
+    chatProjects: { id: string; path: string }[];
     projects: { id: string; path: string }[];
     reviews: { id: string; path: string }[];
   }[];

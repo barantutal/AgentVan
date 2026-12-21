@@ -10,6 +10,7 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, session, shell } from 'electron';
 import { checkDependencies } from './dependencies.js';
+import { daemonEnv } from './environment.js';
 import { createWindowController } from './window.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -59,24 +60,6 @@ function loginEnv() {
       },
     );
   });
-}
-
-/** @param {NodeJS.ProcessEnv} env */
-function daemonEnv(env) {
-  /** @type {NodeJS.ProcessEnv} */
-  const out = {};
-  for (const [key, value] of Object.entries(env)) {
-    // Electron's own variables can break the daemon's Node.
-    if (value === undefined || key.startsWith('ELECTRON_') || key === 'NODE_OPTIONS') continue;
-    out[key] = value;
-  }
-  // AGENTVAN_* (and legacy KERVAN_*) settings passed to Electron take precedence.
-  for (const [key, value] of Object.entries(process.env)) {
-    if ((key.startsWith('AGENTVAN_') || key.startsWith('KERVAN_')) && value !== undefined) out[key] = value;
-  }
-  delete out.AGENTVAN_DEV;
-  delete out.KERVAN_DEV;
-  return out;
 }
 
 /** @param {NodeJS.ProcessEnv} env */

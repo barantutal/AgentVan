@@ -133,6 +133,7 @@ test('settings: launcher defaults are stored and validated', () => {
   const db = openDb(':memory:');
   const settings = new Settings(db);
   const initial = settings.get();
+  assert.equal(initial.launchSurface, 'chat');
   assert.equal(initial.launchAgent, 'claude-code');
   assert.equal(initial.launchModel, '');
   assert.equal(initial.launchEffort, '');
@@ -141,6 +142,7 @@ test('settings: launcher defaults are stored and validated', () => {
   assert.equal(initial.launchCodexDisplayMode, 'fullscreen');
 
   const next = settings.update({
+    launchSurface: 'terminal',
     launchAgent: 'codex',
     launchModel: 'sonnet',
     launchEffort: 'max',
@@ -148,6 +150,9 @@ test('settings: launcher defaults are stored and validated', () => {
     launchProfile: 'full',
     launchCodexDisplayMode: 'inline',
   });
+  assert.equal(new Settings(db).get().launchSurface, 'terminal');
+  assert.throws(() => settings.update({ launchSurface: 'auto' }));
+  assert.equal(settings.update({ launchSurface: 'chat' }).launchAgent, 'codex');
   assert.equal(next.launchAgent, 'codex');
   assert.equal(next.launchModel, 'sonnet');
   assert.equal(next.launchEffort, 'max');

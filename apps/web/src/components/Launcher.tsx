@@ -146,7 +146,7 @@ export function Launcher({ preset }: { preset: LauncherPreset }) {
   const defaultsFor = (from: SettingsDTO | null): LaunchDefaults => from ?? BUILTIN_DEFAULTS;
   const [initialDefaults] = useState(() => defaultsFor(storeSettings));
   const initialAgent: Agent =
-    handoff?.target ?? AGENTS.find((a) => a.value === resumed?.agentKind)?.value ?? (shell ? 'claude-code' : initialDefaults.launchAgent);
+    handoff?.target ?? preset.agent ?? AGENTS.find((a) => a.value === resumed?.agentKind)?.value ?? (shell ? 'claude-code' : initialDefaults.launchAgent);
   const [projects, setProjects] = useState<ProjectDTO[]>([]);
   const [agentStatuses, setAgentStatuses] = useState<AgentStatusDTO[] | null>(null);
   const [agent, setAgent] = useState<Agent>(initialAgent);
@@ -227,7 +227,7 @@ export function Launcher({ preset }: { preset: LauncherPreset }) {
       .agents()
       .then((list) => {
         setAgentStatuses(list);
-        if (touched.current || resuming || handoff) return;
+        if (touched.current || resuming || handoff || preset.agent) return;
         const currentInstalled = list.find((item) => item.kind === agent)?.installed ?? true;
         if (!currentInstalled) {
           const fallback = list.find((item) => item.installed)?.kind;
@@ -244,7 +244,7 @@ export function Launcher({ preset }: { preset: LauncherPreset }) {
       .then((next) => {
         setSettings(next);
         if (touched.current) return;
-        const agentNow = handoff?.target ?? AGENTS.find((a) => a.value === resumed?.agentKind)?.value ?? next.launchAgent;
+        const agentNow = handoff?.target ?? preset.agent ?? AGENTS.find((a) => a.value === resumed?.agentKind)?.value ?? next.launchAgent;
         setAgent(agentNow);
         setModel(agentNow === 'claude-code' ? next.launchModel : '');
         setEffort(agentNow === 'claude-code' ? next.launchEffort : '');

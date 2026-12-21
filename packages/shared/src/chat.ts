@@ -1,0 +1,111 @@
+import type { PhoneMessage, TranscriptItem } from './index.ts';
+
+export type ChatAgent = 'claude-code' | 'codex' | 'antigravity';
+export const CHAT_FILE_LIMIT = 4;
+export const CHAT_BYTE_LIMIT = 4 * 1024 * 1024;
+export const CHAT_TEXT_LIMIT = 128 * 1024;
+export type ChatPermission = 'ask' | 'deny-edits';
+export interface ChatAttachment {
+  name: string;
+  /** File bytes in standard base64, never a local path or remote URL. */
+  data: string;
+}
+export interface ChatFileInfo {
+  name: string;
+  mime: string;
+  bytes: number;
+  digest: string;
+}
+export interface ChatCheckout {
+  path: string;
+  branch: string;
+  current: boolean;
+}
+export type ChatStatus = 'working' | 'approval' | 'stopping' | 'ready' | 'stopped' | 'error';
+export interface ChatSource {
+  id: string;
+  mode: 'fork' | 'summary';
+  revision: string;
+}
+export interface SessionChatPreview {
+  cwd: string;
+  prompt: string;
+  canFork: boolean;
+  revision: string;
+  hasSummary: boolean;
+  messages: PhoneMessage[];
+}
+
+export interface ChatSummary {
+  /** Independent continuation, never the provider session this chat owns. */
+  source?: ChatSource;
+  id: string;
+  agent: ChatAgent;
+  from?: { id: string; turnId: string };
+  /** Claude uses the local ID. Codex assigns its thread ID at startup. */
+  sessionId?: string;
+  cwd: string;
+  checkoutRoot?: string;
+  permission?: ChatPermission;
+  model: string;
+  /** Reasoning effort chosen at creation; the agent's default if absent. Antigravity encodes it in `model`. */
+  effort?: string;
+  /** Codex priority service tier */
+  fast?: boolean;
+  title: string;
+  updatedAt: string;
+  turnId: string;
+  status: ChatStatus;
+}
+
+export type ChatRequest =
+  | { id: string; tool: 'Edit' | 'Write'; path: string; before?: string; after: string; replaceAll?: boolean }
+  | { id: string; tool: 'Patch'; changes: ChatFileChange[] }
+  | { id: string; tool: 'AskUserQuestion'; question: { text: string; options: string[] } };
+
+export interface ChatFileChange {
+  path: string;
+  kind: 'update' | 'add' | 'delete';
+  moveTo?: string;
+  diff: string;
+}
+
+export interface ChatTurn {
+  id: string;
+  items: TranscriptItem[];
+  /** Last messages at the fork point, for display only. */
+  history?: PhoneMessage[];
+  attachments?: ChatFileInfo[];
+  permission?: ChatPermission;
+  error?: string;
+}
+
+/** The initial frame replaces local state. Subsequent frames replace just the identified turn. */
+export type ChatFrame =
+  | { type: 'snapshot'; chat: ChatSummary; turns: ChatTurn[]; pending?: ChatRequest }
+  | { type: 'turn'; chat: ChatSummary; turn: ChatTurn; pending?: ChatRequest };
+
+interface ChatPrompt {
+  text: string;
+  turnId: string;
+  attachments?: ChatAttachment[];
+  permission?: ChatPermission;
+}
+
+export type ChatCommand =
+  | (ChatPrompt & { action: 'create'; source?: ChatSource; agent?: ChatAgent; from?: ChatSummary['from']; cwd: string; model: string; effort?: string; fast?: boolean })
+  | (ChatPrompt & { action: 'send'; id: string; previous: string })
+  | { action: 'stop'; id: string; turnId: string }
+  | { action: 'decide'; id: string; turnId: string; requestId: string; allow: boolean; answer?: string };
+
+export interface ChatChanges {
+  root: string;
+  files: {
+    path: string;
+    /** Git's two-column index and working-tree status. */
+    status: string;
+    preexisting: boolean;
+    edited: boolean;
+  }[];
+  diff?: { staged?: string; unstaged?: string; notice?: string };
+}

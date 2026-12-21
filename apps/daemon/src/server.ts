@@ -1,3 +1,7 @@
+import { chatCheckouts, ReviewError } from './chat/changes.ts';
+import { ChatError, type ChatService } from './chat/service.ts';
+import { sessionSource } from './chat/source.ts';
+import type { ChatCommand, SessionChatPreview } from '@agentvan/shared';
 import type { Devices } from './mobile/devices.ts';
 import { setupMobile } from './mobile/server.ts';
 import type { MemoryReviews } from './memory-review.ts';
@@ -64,6 +68,7 @@ const COOKIE = 'agentvan_token';
 const TERMINAL_ID = /^t[0-9a-f]{8}$/;
 
 export interface ServerDeps {
+  chats?: ChatService;
   accounts: IntegrationAccounts;
   orchestration: Orchestrator;
   reviews: MemoryReviews;
@@ -215,6 +220,8 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
   // --- state ---
 
   const snapshot = (): StateSnapshot => ({
+    chats: deps.chats?.list(),
+    chatAgents: deps.chats?.available(),
     sessions: store.listSessions().map(toSessionDTO),
     removedHistory: store.listRemovedHistory(),
     terminals: store.listTerminals({ openOnly: true }),
@@ -229,6 +236,12 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
     const { cwd } = req.query;
     if (typeof cwd !== 'string') return reply.code(400).send({ error: 'Choose a project to remove from history.' });
     return { sessionIds: store.removeProjectHistory(cwd) };
+  });
+
+  app.post<{ Body: { cwd: string } }>('/api/chat-checkouts', async (req, reply) => {
+    const folder = req.body?.cwd;
+    if (typeof folder !== 'string' || folder.length > 4096) return reply.code(400).send({ error: 'Invalid folder.' });
+    return chatCheckouts(expandHome(folder));
   });
 
   app.get('/api/projects', async (): Promise<ProjectDTO[]> => {
@@ -296,6 +309,42 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
     catch (err) { return reply.code(409).send({ error: (err as Error).message }); }
   });
 
+  app.get<{ Params: { id: string; view: string }; Querystring: { file?: string } }>(
+    '/api/chats/:id/:view', async (req, reply) => {
+      reply.header('cache-control', 'no-store');
+      if (!deps.chats) return reply.code(503).send({ error: 'Chat is unavailable.' });
+      const { id, view } = req.params;
+      try {
+        if (view === 'changes') return await deps.chats.changes(id, req.query.file);
+        if (view === 'handoff') return await deps.chats.handoff(id);
+        return reply.code(404).send({ error: 'Unknown chat view.' });
+      } catch (err) {
+        if (err instanceof ChatError || err instanceof ReviewError) return reply.code(409).send({ error: err.message });
+        throw err;
+      }
+    });
+
+  app.post<{ Body: ChatCommand }>('/api/chats', async (req, reply) => {
+    if (!deps.chats) return reply.code(503).send({ error: 'Chat is unavailable.' });
+    try { return await deps.chats.submit(req.body); }
+    catch (err) {
+      if (err instanceof ChatError) return reply.code(409).send({ error: err.message });
+      throw err;
+    }
+  });
+
+  app.get<{ Params: { id: string } }>('/ws/chat/:id', { websocket: true }, (socket, req) => {
+    if (!deps.chats) return socket.close(1011);
+    try {
+      const off = deps.chats.subscribe(req.params.id, frame => {
+        if (socket.bufferedAmount > 2097152) return socket.close(1013);
+        if (socket.readyState === socket.OPEN) socket.send(JSON.stringify(frame));
+      });
+      socket.on('close', off);
+      socket.on('error', off);
+    } catch { socket.close(1008); }
+  });
+
   // --- terminals ---
   let cachedAgents: { at: number; list: AgentStatusDTO[] } | null = null;
   app.get('/api/agents', async (): Promise<AgentStatusDTO[]> => {
@@ -342,6 +391,17 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
   app.post('/api/sessions/:id/seen', async (req: FastifyRequest<{ Params: { id: string } }>) => {
     sessions.markSeen(req.params.id);
     return { ok: true };
+  });
+
+  app.get<{ Params: { id: string } }>('/api/sessions/:id/chat', async (req, reply) => {
+    reply.header('cache-control', 'no-store');
+    const { id } = req.params;
+    const source = sessionSource(store, search, id);
+    if (!source) return reply.code(404).send({ error: 'Source session or project unavailable.' });
+    const { cwd, messages, revision, canFork } = source;
+    const episode = episodes.get(id).episode;
+    const prompt = handoffPrompt(search.handoffMessages(id), episode, await workspaceStatus(cwd));
+    return { cwd, messages, revision, canFork, prompt, hasSummary: !!episode?.content && !episode.stale } satisfies SessionChatPreview;
   });
 
   app.get<{ Params: { id: string } }>('/api/sessions/:id/handoff', async (req, reply) => {
@@ -687,7 +747,7 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
     const send = (message: ServerMessage) => {
       if (socket.readyState === socket.OPEN) socket.send(JSON.stringify(message));
     };
-    send({ type: 'snapshot', ...snapshot() });
+    send({ type: 'snapshot', settings: settings.get(), ...snapshot() });
     store.on('change', send);
     notifier.panelConnected(socket);
     socket.on('message', (data: Buffer) => {

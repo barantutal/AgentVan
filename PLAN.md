@@ -1,5 +1,7 @@
 # AgentVan — Overall Plan
 
+**AgentVan 1.0** expands feature 11 into a [phased plan for a chat-first workspace](docs/13-agentvan-1.md). The sections below preserve the original roadmap and its phase numbers.
+
 > **Current status note:** This document captures the original architecture and phased design plan. In addition to Phase 0, Phase 1, and features `5`, `5b`, `6`, `7`, `7b`, `7c`, `9`, `10`, and `10b`, the codebase now also ships **additional CLI adapters** (OpenAI Codex, Google Gemini CLI, Google Antigravity CLI), **multi-CLI Git worktree orchestration & connected OAuth accounts** ([docs/11-orchestration.md](docs/11-orchestration.md)), and the **standalone Electron desktop app** (macOS & Linux). Automatic session-start memory injection (`8`, `8b`) remains the next memory milestone. See [README.md](README.md) for current usage.
 
 ## 1. Goal

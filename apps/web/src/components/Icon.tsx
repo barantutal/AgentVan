@@ -2,6 +2,11 @@ import type { ReactNode } from 'react';
 
 /** The panel's line icons; color comes from the text (currentColor). */
 export type IconName =
+  | 'paperclip'
+  | 'bolt'
+  | 'branch'
+  | 'shield'
+  | 'chat'
   | 'sessions'
   | 'orchestration'
   | 'memory'
@@ -37,6 +42,11 @@ export type IconName =
   | 'help';
 
 const ICON_PATHS: Record<IconName, ReactNode> = {
+  bolt: <path d="M13 2 4 14h7l-1 8 9-12h-7z" />,
+  paperclip: <path d="m20 11-8.7 8.7a5.7 5.7 0 0 1-8-8L12.2 3a4 4 0 0 1 5.6 5.6L9 17.3a2.2 2.2 0 0 1-3-3.2l8-8" />,
+  branch: <><circle cx="6" cy="18" r="3" /><circle cx="18" cy="6" r="3" /><path d="M6 3v12M18 9c0 5-3 9-9 9" /></>,
+  shield: <path d="M12 2 4 5v6c0 5 3.5 8.4 8 11 4.5-2.6 8-6 8-11V5zM9 12l2 2 4-5" />,
+  chat: <path d="M6 4h12a3 3 0 0 1 3 3v8a3 3 0 0 1-3 3h-8l-6 3v-4a3 3 0 0 1-1-2V7a3 3 0 0 1 3-3ZM8 9h8M8 13h5" />,
   sessions: (
     <>
       <path d="M12 3l1.7 5.3L19 10l-5.3 1.7L12 17l-1.7-5.3L5 10l5.3-1.7L12 3z" />
