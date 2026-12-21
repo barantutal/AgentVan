@@ -1,4 +1,3 @@
-import { antigravityChat } from './adapters/antigravity/chat.ts';
 import { codexChat } from './adapters/codex/chat.ts';
 import { claudeChat } from './adapters/claude-code/chat.ts';
 import { sessionSource } from './chat/source.ts';
@@ -189,7 +188,6 @@ async function main() {
   const chats = new ChatService(db, {
     'claude-code': detected.bin ? claudeChat(detected.bin) : undefined,
     codex: detectedCodex.bin ? codexChat(detectedCodex.bin) : undefined,
-    antigravity: detectedAntigravity.bin ? antigravityChat(detectedAntigravity.bin) : undefined,
   }, (chat, request) => {
     store.emit('change', { type: 'chat', chat });
     if (request) notifier.chatRequest(chat, request);

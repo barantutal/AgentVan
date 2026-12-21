@@ -9,7 +9,6 @@ export interface ModelChoice { model: string; effort: string; fast: boolean }
 const tiles: Record<ChatAgent | 'gemini', { mark: string; tone: string }> = {
   'claude-code': { mark: 'C', tone: 'bg-attention-soft text-attention' },
   codex: { mark: 'X', tone: 'bg-done-soft text-done' },
-  antigravity: { mark: 'A', tone: 'bg-working-soft text-working' },
   gemini: { mark: 'G', tone: 'bg-raised text-muted' },
 };
 
@@ -50,7 +49,7 @@ export function ModelPicker({ agent, models, value, change, selectAgent, availab
 
   function pick(next: string, close: () => void) {
     const options = effortChoices(agent, models, next);
-    change({ model: next, effort: chatEffort(agent, options, effort), fast: fast && !!models.find(m => m.value === next)?.fast });
+    change({ model: next, effort: chatEffort(options, effort), fast: fast && !!models.find(m => m.value === next)?.fast });
     setQuery('');
     if (!options.length) close();
   }
@@ -171,7 +170,7 @@ export function ModelPicker({ agent, models, value, change, selectAgent, availab
                 <span className="truncate text-faint" title={modelLabel}>{current?.label ?? 'Default'}</span>
               </div>
               <div className="min-h-0 flex-1 overflow-y-auto p-1.5">
-                {efforts.length > 0 && agent !== 'antigravity' && (
+                {efforts.length > 0 && (
                   <button type="button" role="menuitemradio" data-menu-item aria-checked={!effort} className={row}
                     onClick={() => { change({ ...value, effort: '' }); close(); }}>
                     <span className="flex-1">Default</span>

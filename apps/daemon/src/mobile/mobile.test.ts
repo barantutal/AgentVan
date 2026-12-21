@@ -16,7 +16,7 @@ import type { ServerResponse } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
-import type { EventEnvelope, OrchestrationRun, PhoneMessage, PhoneState } from '@agentvan/shared';
+import type { ChatAgent, EventEnvelope, OrchestrationRun, PhoneMessage, PhoneState } from '@agentvan/shared';
 import { claudeUsage } from '../adapters/claude-code/usage.ts';
 import { emptySummary } from '../adapters/types.ts';
 import { buildServer, type ServerDeps } from '../server.ts';
@@ -1073,7 +1073,7 @@ test('rollout errors are failures, completions are deduplicated and replaced tab
   );
 });
 
-async function chatFixture(t: TestContext, agent: 'claude-code' | 'codex' | 'antigravity' = 'claude-code') {
+async function chatFixture(t: TestContext, agent: ChatAgent = 'claude-code') {
   const f = fixture(t);
   const { devices } = f;
   const cwd = realpathSync(f.config.home);
@@ -1175,14 +1175,12 @@ test('Continue answers a single listed choice, stops a live turn and rejects sta
   send({ type: 'end' });
 });
 
-test('Google tool reviews and every patch path are checked before exposing a phone decision', async t => {
-  const { devices, device, cwd, get, send, post } = await chatFixture(t, 'antigravity');
+test('phone chat decisions check every patch path before exposing a decision', async t => {
+  const { devices, device, cwd, get, send, post } = await chatFixture(t, 'codex');
   devices.allowProject(device, cwd, 'chatProjects');
   devices.setContinue(device, true);
   const request = { tool: 'Edit' as const, path: 'test', id: '1', after: 'reviewed' };
   send({ type: 'request', request, answer: () => {} });
-  assert.equal((await get()).json().pending, undefined);
-  devices.setGoogleReviews(true);
   assert.equal((await get()).json().pending.id, '1');
   assert.equal((await post({ action: 'decide', requestId: '1', allow: false })).statusCode, 200);
   send({ type: 'request', request: { ...request, path: '../outside', id: '2' }, answer: () => assert.fail() });

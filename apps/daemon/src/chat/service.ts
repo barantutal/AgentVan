@@ -82,7 +82,7 @@ export class ChatService {
   }
 
   available(): ChatAgent[] {
-    return (['claude-code', 'codex', 'antigravity'] as const).filter(agent => this.providers[agent]);
+    return (['claude-code', 'codex'] as const).filter(agent => this.providers[agent]);
   }
 
   list(): ChatSummary[] {
@@ -304,8 +304,11 @@ export class ChatService {
       throw new ChatError('Enter a message up to 64,000 characters or attach a file.');
     }
     const previous = cmd.action === 'send' ? this.get(cmd.id) : undefined;
+    if (previous?.agent === 'antigravity') {
+      throw new ChatError('Antigravity chats are no longer available in Chat. Continue in a terminal session.');
+    }
     const agent = cmd.action === 'create' ? cmd.agent ?? 'claude-code' : previous!.agent;
-    if (agent !== 'claude-code' && agent !== 'codex' && agent !== 'antigravity') throw new ChatError('Unsupported chat agent.');
+    if (agent !== 'claude-code' && agent !== 'codex') throw new ChatError('Unsupported chat agent.');
     // A retry may follow a lost HTTP response. Never launch the turn twice.
     const owner = this.db.prepare<[string], string>('SELECT chat_id FROM chat_turns WHERE id = ?').pluck().get(cmd.turnId);
     if (owner) {
@@ -326,7 +329,7 @@ export class ChatService {
       return existing;
     }
     const provider = this.providers[agent];
-    const label = agent === 'codex' ? 'Codex' : agent === 'antigravity' ? 'Antigravity' : 'Claude Code';
+    const label = agent === 'codex' ? 'Codex' : 'Claude Code';
     if (!provider) throw new ChatError('Install ' + label + ' and restart AgentVan to use this chat.');
     let chat: ChatSummary;
     let history: ChatTurn['history'];
@@ -335,11 +338,11 @@ export class ChatService {
       if (typeof cmd.model !== 'string' || (cmd.model !== '' && (agent === 'claude-code'
         ? !MODEL_CHOICES.some(m => m.value === cmd.model)
         : !/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,99}$/.test(cmd.model)))) throw new ChatError('Invalid model.');
-      // Antigravity selects effort through the model ID. Only Codex exposes a faster tier to its app server.
+      // Only Codex exposes a faster tier to its app server.
       const effort = cmd.effort ?? '';
-      if (typeof effort !== 'string' || (effort !== '' && (agent === 'antigravity' || (agent === 'claude-code'
+      if (typeof effort !== 'string' || (effort !== '' && (agent === 'claude-code'
         ? !EFFORT_CHOICES.some(e => e.value === effort)
-        : !/^[a-z]{1,16}$/.test(effort))))) throw new ChatError('Invalid effort.');
+        : !/^[a-z]{1,16}$/.test(effort)))) throw new ChatError('Invalid effort.');
       if ((cmd.fast !== undefined && typeof cmd.fast !== 'boolean') || (cmd.fast && agent !== 'codex')) {
         throw new ChatError('Invalid speed.');
       }

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { chatDefaults, newChatAgent, sessionChatPane } from '../src/newSession.ts';
 
-const installed = ['claude-code', 'codex', 'antigravity'];
+const installed = ['claude-code', 'codex'];
 const settings = { launchSurface: 'chat', launchAgent: 'claude-code', launchModel: 'sonnet' };
 
 test('new sessions use the selected chat agent and only Claude inherits the saved model', () => {
@@ -17,6 +17,7 @@ test('new sessions use the selected chat agent and only Claude inherits the save
 
 test('Gemini, absent providers and old daemon snapshots keep the terminal launcher', () => {
   assert.equal(newChatAgent({ ...settings, launchAgent: 'gemini' }, installed), undefined);
+  assert.equal(newChatAgent({ ...settings, launchAgent: 'antigravity' }, installed), undefined);
   assert.equal(newChatAgent(settings, ['codex']), undefined);
   assert.equal(newChatAgent(null, installed), undefined);
   assert.equal(newChatAgent({ launchAgent: 'codex' }, installed), undefined);

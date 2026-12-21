@@ -1,8 +1,9 @@
-import { EFFORT_CHOICES, MODEL_CHOICES, type AgentModelChoice, type ChatAgent } from '@agentvan/shared';
+import { EFFORT_CHOICES, MODEL_CHOICES, type AgentModelChoice, type ChatAgent, type ChatSummaryAgent } from '@agentvan/shared';
 import { useEffect, useState } from 'react';
 import { api } from './api.ts';
 
-export const agents = { 'claude-code': 'Claude Code', codex: 'Codex', antigravity: 'Antigravity' };
+export const agents = { 'claude-code': 'Claude Code', codex: 'Codex' };
+export const chatAgentLabel = (agent: ChatSummaryAgent) => agent === 'antigravity' ? 'Antigravity' : agents[agent];
 
 const claude: AgentModelChoice[] = MODEL_CHOICES.map(m => ({ ...m, efforts: EFFORT_CHOICES.map(e => e.value) }));
 
@@ -20,14 +21,6 @@ export function useAgentModels(agent: ChatAgent, enabled: boolean): AgentModelCh
   return agent === 'claude-code' ? claude : choices[agent] ?? [];
 }
 
-/** One entry per value a chat can be created with. */
-export function useChatModels(agent: ChatAgent, enabled: boolean) {
-  const models = useAgentModels(agent, enabled);
-  // ACP expects a concrete model ID including its effort suffix.
-  return agent === 'antigravity' ? models.flatMap(m => m.efforts.length
-    ? m.efforts.map(level => ({ value: chatModelId(agent, m.value, level), label: m.label + ' · ' + level, efforts: [] })) : [m]) : models;
-}
-
 export const effortLabel = (value: string) =>
   EFFORT_CHOICES.find(e => e.value === value)?.label ?? value.charAt(0).toUpperCase() + value.slice(1);
 
@@ -37,12 +30,7 @@ export function effortChoices(agent: ChatAgent, models: readonly AgentModelChoic
   return models.find(m => m.value === model)?.efforts ?? [];
 }
 
-/** Keeps a supported effort. Antigravity families need one, so they fall back to a sensible level. */
-export function chatEffort(agent: ChatAgent, efforts: readonly string[], current: string): string {
-  if (efforts.includes(current)) return current;
-  if (agent !== 'antigravity') return '';
-  return ['high', 'medium'].find(level => efforts.includes(level)) ?? efforts[0] ?? '';
+/** Keeps a supported effort. */
+export function chatEffort(efforts: readonly string[], current: string): string {
+  return efforts.includes(current) ? current : '';
 }
-
-export const chatModelId = (agent: ChatAgent, model: string, effort: string) =>
-  agent === 'antigravity' && model && effort ? model + '-' + effort : model;

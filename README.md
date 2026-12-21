@@ -14,7 +14,7 @@ Run every coding agent session from a single browser tab or standalone Electron 
 
 ## Highlights
 
-- **[Chat](#chat)** · Start a Claude Code, Codex or Antigravity conversation from the web or desktop panel, stream replies, review file edits and resume after a reload.
+- **[Chat](#chat)** · Start a Claude Code or Codex conversation from the web or desktop panel, stream replies, review file edits and resume after a reload. Antigravity runs in the terminal.
 - **Unified Agent Terminal Panel:** Launch and manage interactive CLI sessions (or plain shells) in tabs, pinned split view, or grid view. Terminals run inside an isolated `tmux` server (`tmux -L agentvan`) and survive closing the browser, desktop window, or daemon.
 - **Live Status & Attention Routing:** Hook-driven state tracking (`working`, `waiting`, `needs permission`, `error`) gathers sessions waiting on your input at the top of the sidebar, updates unread badges, and delivers clickable desktop notifications.
 - **[Mobile approvals](#mobile-approvals):** Pair a phone over Tailscale to follow individual sessions, browse conversations, respond to Claude Code and Codex permission requests and review supported Gemini and Antigravity tool calls. Enable Continue per device to send follow-ups or interrupt the current turn in all four CLIs, and answer supported Claude Code, Gemini and Antigravity questions. Grant each phone access to start tasks or review Git changes and orchestration runs in selected projects.
@@ -188,11 +188,11 @@ Run `npm run desktop:preview` to try this checkout alongside a running installat
 
 **New session** opens Chat by default for supported agents. **Sessions → New CLI session** opens the terminal launcher directly. To change the default, use **Settings → New session defaults → Open new sessions in**. Existing chats, terminals and outstanding approvals stay in place.
 
-Open **Chats → New chat** to start a conversation at any time. Choose a project, an agent (Claude Code, Codex or Antigravity) and a model. The agent and model stay with the conversation. Press **Enter** to send and **Shift + Enter** for another line. Chat uses local CLI accounts. Codex requires a ChatGPT login. Gemini opens the interactive terminal launcher.
+Open **Chats → New chat** to start a conversation at any time. Choose a project, Claude Code or Codex, and a model. The agent and model stay with the conversation. Press **Enter** to send and **Shift + Enter** for another line. Chat uses local CLI accounts. Codex requires a ChatGPT login. Gemini and Antigravity open the interactive terminal launcher. Antigravity chats created by earlier versions remain readable but cannot be continued in Chat; continue in an Antigravity terminal session instead.
 
 - **Current checkout** shows the selected branch and other existing Git worktrees. Choosing a worktree changes the project folder for this new chat. Existing chats stay in their original folders.
 - **Attach files** accepts files from the picker, clipboard or drag and drop on desktop and web. Attach up to four PNG, JPEG, WebP or UTF-8 text files per message, with a combined limit of 4 MiB and a text limit of 128 KiB. Remove files before using the terminal launcher. File contents go to the selected provider when you send.
-- **Ask before edits** keeps one-time edit reviews. **Read only** removes Claude's editing tools and blocks edit approvals for Claude and Codex. Antigravity offers **Deny edit requests** under its own CLI sandbox. Permission changes apply on the next message and persist for follow-ups.
+- **Ask before edits** keeps one-time edit reviews. **Read only** removes Claude's editing tools and blocks edit approvals for Claude and Codex. Permission changes apply on the next message and persist for follow-ups.
 - **Fable** uses Claude Code's `fable` model alias. Access depends on the local Claude account.
 
 **Continue a session in Chat.** Select an agent terminal or History entry, then click **Chats** at the top of the rail or **Continue in chat** in the header. Existing chats reopen directly. For eligible Claude Code and Codex sessions, review recent messages and send a follow-up to create an independent copy with native history in the same folder. The original session remains available. **Reopen last chat** returns to a previous continuation.
@@ -203,7 +203,7 @@ Find pending questions and edits under **Needs you**. Inspect each proposed chan
 
 Open **Changes** for the [chat workspace](docs/17-chat-workspace.md). Review staged and unstaged changes, open **Context** for memory and orchestration, or choose **Handoff** to review a message for the other agent. The terminal icon opens a shell drawer in the chat folder.
 
-Claude Code and Codex support single-choice questions and file changes. Codex can also run read-only commands. Antigravity supports reviewed single-file edits and text follow-ups. See [provider coverage and phone access](docs/18-chat-mobile.md). Use the terminal workspace for other permissions, custom tools and MCP. Messages are stored in AgentVan's local database and the agent's native session history. See [the chat design](docs/15-chat-preview.md) and [provider differences and recovery](docs/16-chat-providers.md).
+Claude Code and Codex support single-choice questions and file changes. Codex can also run read-only commands. Antigravity is available in the terminal workspace, not Chat. Existing Antigravity chat messages remain readable and can be handed off, but cannot be continued. See [provider coverage and phone access](docs/18-chat-mobile.md). Use the terminal workspace for other permissions, custom tools and MCP. Messages are stored in AgentVan's local database and the agent's native session history. See [the chat design](docs/15-chat-preview.md) and [provider differences and recovery](docs/16-chat-providers.md).
 
 ---
 

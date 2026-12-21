@@ -33,10 +33,10 @@ export function chatRoutes(api: FastifyInstance, chats: ChatService | undefined,
     if (!device.canContinue || !chats) return;
     if (chat.status === 'approval') {
       const pending = chats.pending(chat.id);
-      if (devices.routing && pending && (chat.agent !== 'antigravity' || devices.googleReviews) &&
-          inProject(chat.cwd, pending)) return 'decide';
+      if (devices.routing && pending && inProject(chat.cwd, pending)) return 'decide';
     } else if (chat.status === 'working') return 'stop';
-    else if (chat.status !== 'stopping' && chat.sessionId && chats.available().includes(chat.agent)) return 'send';
+    else if (chat.status !== 'stopping' && chat.sessionId && chat.agent !== 'antigravity' &&
+        chats.available().includes(chat.agent)) return 'send';
   }
 
   // Authenticate every poll and mutation. No caller-supplied project path or provider command.

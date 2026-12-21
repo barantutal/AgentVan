@@ -2,6 +2,8 @@
 
 **Phase 5 · 1.0.0-rc.1 · Gemini in Terminal · 2026-12-21** · Expands [feature 11 in the original plan](../PLAN.md#53-high-effort). Phase numbers below apply only to 1.0.
 
+**Current scope update:** Antigravity Chat support has been removed. Antigravity remains available in terminal mode; existing Antigravity chats remain readable but cannot be continued. The phase notes below preserve the original release-candidate test history.
+
 ## The first experience
 
 Choose a project, start a chat, ask for a change, review the proposed action, and inspect the resulting diff without opening a terminal. Close the window and continue the same conversation later. Keep local agents, existing accounts, searchable history, memory and worktrees.
@@ -46,11 +48,11 @@ Add a file list and diff panel scoped to the selected checkout. Distinguish pre-
 
 ### 4 · Extend provider and phone support
 
-**Verified with a limitation** — [Provider checks and phone controls](18-chat-mobile.md). Antigravity passed the supported chat flows. Gemini CLI returned HTTP 401 on the first prompt and remains available in terminal mode.
+**Historically verified with a limitation** — [Provider checks and phone controls](18-chat-mobile.md). Antigravity passed the supported chat flows in the rc.1 candidate; it is now terminal-only. Gemini CLI returned HTTP 401 on the first prompt and remains available in terminal mode.
 
 Run the same capability tests for Gemini and Antigravity. Enable each verified chat action individually. Keep terminal access for providers that lack a required interaction. Connect phone conversation, approval and continuation controls to eligible chat sessions with the existing per-device and project restrictions.
 
-**Exit** — Publish a tested capability table for all four agents. Verify a phone and desktop racing to answer one request, device revocation and a phone with read-only access. Exercise terminal mode for every unsupported flow.
+**Exit** — Publish a tested capability table for all four agents. Verify a phone and desktop racing to answer one request, device revocation and a phone with read-only access. Exercise terminal mode for every unsupported flow. Existing Antigravity chats remain readable but cannot be continued in Chat.
 
 ### 5 · Switch the default and release
 

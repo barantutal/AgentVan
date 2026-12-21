@@ -3,7 +3,7 @@ import { memo, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { api, ApiError, wsUrl } from '../api.ts';
 import { activityLabel, groupActivity } from '../chatActivity.ts';
 import { chatDefaults } from '../newSession.ts';
-import { agents, chatEffort, chatModelId, effortChoices, effortLabel, useAgentModels } from '../chatModels.ts';
+import { agents, chatAgentLabel, chatEffort, effortChoices, effortLabel, useAgentModels } from '../chatModels.ts';
 import { EarlierMessages, OriginalSession, SourceEditor, type SessionDraft } from './SessionChat.tsx';
 import { projectLabels, relativeTime, sessionTitle } from '../format.ts';
 import { useStore } from '../store.ts';
@@ -37,7 +37,7 @@ export function ChatList() {
           {pending.map(c => (
             <button key={c.id} onClick={() => open(c.id)} aria-current={active?.id === c.id}
               className="block w-full rounded-lg px-3 py-2 text-left hover:bg-raised aria-[current=true]:bg-hover">
-              <span className="block truncate text-xs text-attention">{agents[c.agent ?? 'claude-code']} · {c.cwd.split('/').pop()}</span>
+              <span className="block truncate text-xs text-attention">{chatAgentLabel(c.agent ?? 'claude-code')} · {c.cwd.split('/').pop()}</span>
               <span className="block truncate text-[13px]">{c.title}</span>
             </button>
           ))}
@@ -53,7 +53,7 @@ export function ChatList() {
               className="block w-full rounded-lg px-3 py-2 text-left hover:bg-raised aria-[current=true]:bg-hover">
               <span className="block truncate text-[13px]">{c.title}</span>
               <span className="mt-1 flex justify-between text-[11px] text-faint">
-                <span className={c.status === 'error' ? 'text-error' : c.status === 'working' ? 'text-accent' : ''}>{agents[c.agent ?? 'claude-code']} · {labels[c.status]}</span>
+                <span className={c.status === 'error' ? 'text-error' : c.status === 'working' ? 'text-accent' : ''}>{chatAgentLabel(c.agent ?? 'claude-code')} · {labels[c.status]}</span>
                 {relativeTime(c.updatedAt)}
               </span>
             </button>
@@ -258,20 +258,21 @@ export function ChatView({ id, origin }: { id: string; origin?: SessionDraft }) 
   const pending = data?.pending;
   const permission = mode && mode.turnId === chat?.turnId ? mode.value : chat?.permission ?? 'ask';
   const locked = busy || !!retry || draft.reading || summarizing;
-  const agent = chat?.agent ?? selected;
-  const label = agents[agent];
+  const legacyAntigravity = chat?.agent === 'antigravity';
+  const agent: ChatAgent = chat?.agent === 'antigravity' ? 'claude-code' : chat?.agent ?? selected;
+  const label = chat ? chatAgentLabel(chat.agent) : agents[agent];
   const canFork = origin?.preview.canFork && agent === origin.session.agentKind;
   const fork = !!canFork && !preferSummary;
   const message = origin && !fork ? [summary.trim(), text.trim()].filter(Boolean).join('\n\n') : text;
   const available = (kind: ChatAgent) => installed?.includes(kind) ?? kind === 'claude-code';
   const models = useAgentModels(agent, !id);
   // Models load after the first render, so settle the effort and speed against the list when sending.
-  const effort = chatEffort(agent, effortChoices(agent, models, choice.model), choice.effort);
+  const effort = chatEffort(effortChoices(agent, models, choice.model), choice.effort);
   const fast = choice.fast && !!models.find(m => m.value === choice.model)?.fast;
   const missingSession = chat?.status === 'error' && !chat.sessionId;
   const running = chat && ['working', 'approval', 'stopping'].includes(chat.status);
   const disabled = busy || (id ? !online : !connected);
-  const canSend = available(agent) && !missingSession && !disabled && !running && !locked && (!!message.trim() || !!draft.files.length) && message.length <= 64000 && !!(id || cwd.trim());
+  const canSend = !legacyAntigravity && available(agent) && !missingSession && !disabled && !running && !locked && (!!message.trim() || !!draft.files.length) && message.length <= 64000 && !!(id || cwd.trim());
   useEffect(() => {
     if (!id && !origin) void api.projects().then(setProjects, () => {});
   }, [id, origin]);
@@ -320,8 +321,8 @@ export function ChatView({ id, origin }: { id: string; origin?: SessionDraft }) 
     const source = origin && { id: origin.session.id, revision: origin.preview.revision,
       mode: fork ? 'fork' as const : 'summary' as const };
     void command(chat ? { action: 'send', id, previous: chat.turnId, ...prompt } :
-      { action: 'create', agent, cwd: cwd.trim(), model: chatModelId(agent, choice.model, effort),
-        effort: agent === 'antigravity' ? undefined : effort || undefined, fast: fast || undefined, source, ...prompt });
+      { action: 'create', agent, cwd: cwd.trim(), model: choice.model,
+        effort: effort || undefined, fast: fast || undefined, source, ...prompt });
   }
 
   return (
@@ -372,8 +373,7 @@ export function ChatView({ id, origin }: { id: string; origin?: SessionDraft }) 
           <div className="mx-auto flex w-full max-w-3xl flex-1 flex-col justify-end px-5 pb-5 pt-8">
             <div className="mb-3 flex items-center gap-2 text-sm font-semibold text-accent"><Icon name="sessions" size={21} /> {label}</div>
             <h2 className="text-2xl font-semibold tracking-tight">What are we working on?</h2>
-            <p className="mt-2 text-[13px] text-muted">{agent === 'antigravity' ? 'Choose a trusted project. Antigravity uses its CLI sandbox and local permissions.' :
-              permission === 'deny-edits' ? `Choose a project. ${label} can read files but cannot edit them.` :
+            <p className="mt-2 text-[13px] text-muted">{permission === 'deny-edits' ? `Choose a project. ${label} can read files but cannot edit them.` :
               `Choose a project. ${label} can read its files and will ask before editing.`}</p>
             <div className="mt-5 flex gap-2">
               <input aria-label="Project folder" list="chat-projects" placeholder="Enter a project path or select a recent folder"
@@ -394,6 +394,7 @@ export function ChatView({ id, origin }: { id: string; origin?: SessionDraft }) 
           </button>}
           {connected && !installed && <p className="mb-2 text-xs text-attention">Restart AgentVan to enable the new agent selector.</p>}
           {!available(agent) && <p role="alert" className="mb-2 text-xs text-error">Install {label} and restart AgentVan to use this agent.</p>}
+          {legacyAntigravity && <p role="status" className="mb-2 text-xs text-attention">Antigravity chats are no longer available here. Continue in an Antigravity terminal session.</p>}
           {missingSession && <button className={button + ' mb-2'} onClick={() => open('')}>Start a new chat</button>}
           {pending && chat && <Permission label={label} key={pending.id} request={pending} disabled={disabled}
             decide={(allow, answer) => void command({ action: 'decide', id, turnId: chat.turnId, requestId: pending.id, allow, answer })} />}
@@ -429,7 +430,7 @@ export function ChatView({ id, origin }: { id: string; origin?: SessionDraft }) 
             <div className="flex items-center gap-1.5">
               <AttachButton draft={draft} disabled={locked} />
               {!id ? <ModelPicker agent={agent} models={models} value={{ ...choice, effort, fast }} change={setChoice} disabled={locked}
-                available={available} missing={kind => kind === 'antigravity' ? '(unavailable)' : kind === 'codex' && !installed ? '(restart required)' : '(not installed)'}
+                available={available} missing={kind => kind === 'codex' && !installed ? '(restart required)' : '(not installed)'}
                 selectAgent={kind => {
                   setSelected(kind);
                   setChoice({ model: '', effort: '', fast: false });
@@ -450,7 +451,7 @@ export function ChatView({ id, origin }: { id: string; origin?: SessionDraft }) 
           <div className="mt-1.5 flex items-center justify-between gap-1">
             <CheckoutPicker cwd={chat?.cwd ?? cwd.trim()} change={id || origin ? undefined : setCwd} browse={() => void pick()} disabled={locked} />
             <PermissionPicker value={permission} change={value => setMode({ turnId: chat?.turnId, value })}
-              google={agent === 'antigravity'} disabled={locked || !!running || (!!id && !online)} />
+              disabled={locked || !!running || (!!id && !online)} />
           </div>
           {!!draft.files.length && <p className="mt-1 px-2 text-[11px] text-muted">File contents will be sent to {label} with your message.</p>}
           {!id && agent !== 'claude-code' && !models.length && <p className="mt-1 px-2 text-[11px] text-faint">

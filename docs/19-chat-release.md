@@ -4,13 +4,15 @@
 
 This candidate has been tested locally in Chrome and packaged Electron on macOS arm64. The local desktop bundle is ad hoc signed. Intel macOS, Linux packages, Apple notarization and public distribution remain unverified for this candidate.
 
+**Current scope update:** Antigravity is no longer a Chat provider and remains available through the terminal. Existing Antigravity chats are preserved for reading and handoff, but cannot be continued. The release-candidate test observations below are historical and are not claims of current Chat support.
+
 ## Starting a session
 
 The first snapshot supplies the saved preferences and detected chat agents together. A workspace with no open terminals starts in the composer when the default agent supports Chat and the All tabs filter is selected. Opening the composer launches no provider process.
 
 | Action | Result |
 | --- | --- |
-| New session, session + or the application shortcut (Cmd+T / Ctrl+T) | Chat for available Claude Code, Codex and Antigravity providers. Terminal for Gemini, missing chat support or an older daemon. |
+| New session, session + or the application shortcut (Cmd+T / Ctrl+T) | Chat for available Claude Code and Codex providers. Terminal for Gemini, Antigravity, missing chat support or an older daemon. |
 | Sessions → New CLI session | Terminal launcher, even with Chat selected |
 | Open in terminal on a new chat | Review the folder, draft and agent in the launcher before starting a separate session |
 | Chats → New chat | Explicit composer, even with Terminal selected |
@@ -31,7 +33,9 @@ Choose **Settings → New session defaults → Open new sessions in → Terminal
 
 ## Verification
 
-**Automated checks.** `npm run check` passed type checking, web and phone builds, 291 daemon tests, 5 desktop tests and 17 web tests. The suite uses fake providers for chat. It covers default selection, invalid preferences, terminal fallback, preserving an unresolved request and nested desktop asset resolution.
+**Historical rc.1 automated checks.** `npm run check` passed type checking, web and phone builds, 291 daemon tests, 5 desktop tests and 17 web tests. The suite used fake providers for chat. It covered default selection, invalid preferences, terminal fallback, preserving an unresolved request and nested desktop asset resolution.
+
+**Current scope update checks.** `npm run check` passed type checking, web and phone builds, 290 daemon tests, 5 desktop tests and 17 web tests (312 total).
 
 **Upgrade rehearsal.** Created private SQLite online backups from two local profiles, opened only the copies with the candidate and ran SQLite quick checks. Compared ordered row digests for sessions, messages, terminals, episodes, orchestration runs and existing chat tables before and after migration and preference changes. Schema 13 upgraded to 15. A schema 15 preview reopened with its five chat turns intact. Reopening the database preserved the terminal preference. The original profile databases were never opened for migration. Temporary copies were removed.
 
@@ -43,10 +47,10 @@ Choose **Settings → New session defaults → Open new sessions in → Terminal
 | --- | --- |
 | Claude Code | Read and edited a fixture. Changed the default to Terminal in Chrome while desktop awaited approval. Reloaded desktop, verified the same unresolved turn and unchanged file, then approved once and checked the diff. |
 | Codex | Selected via saved default. Sent a text-only prompt in Chrome and verified the reply. Requires a ChatGPT login. |
-| Antigravity | Selected via saved default. Verified a text reply in desktop with Claude Sonnet 5.5 Low explicitly selected. The tested edit flow is limited to a reviewed single file. |
+| Antigravity | Historical rc.1 test: selected via saved default and verified a text reply in desktop with Claude Sonnet 5.5 Low explicitly selected. Antigravity is no longer available in Chat. |
 | Gemini CLI | Verified terminal routing, startup and persistence. Chat remains disabled after the [Phase 4 authentication failure](18-chat-mobile.md). |
 
-**Composer checks.** Claude Code, Codex and Antigravity each identified a color from a test image and a marker from a separate text attachment. Claude Code read a second attachment on a read-only follow-up and left the test file unchanged. The installed Claude Code CLI advertised `fable` during initialization. Model inference used the default Claude model. Chrome and Electron checks covered selecting, pasting, dropping and removing files and switching between linked worktrees.
+**Historical composer checks.** Claude Code, Codex and Antigravity each identified a color from a test image and a marker from a separate text attachment in the rc.1 candidate. Claude Code read a second attachment on a read-only follow-up and left the test file unchanged. The installed Claude Code CLI advertised `fable` during initialization. Model inference used the default Claude model. Chrome and Electron checks covered selecting, pasting, dropping and removing files and switching between linked worktrees.
 
 **Session continuation.** Claude Code and Codex recalled a test marker from separate native forks. The preview displays the 12 most recent indexed messages, clipped at 4,000 characters each. The first message checks the indexed session, folder, provider and revision before asking the CLI to fork. A fork keeps a local display snapshot. Follow-ups resume the new ID. An edited summary sent to another agent omitted the prior messages and preserved the original terminal.
 

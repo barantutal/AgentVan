@@ -192,6 +192,22 @@ test('old preview chats resume with Claude and a missing Codex thread never star
   assert.equal(calls.length, 2);
 });
 
+test('Antigravity chats stay readable but cannot be created or continued', t => {
+  const { calls, service, create, db } = fixture(t);
+  const chat = service.command(create);
+  calls[0]!.emit({ type: 'text', text: 'Saved reply' });
+  calls[0]!.emit({ type: 'end' });
+  db.prepare("UPDATE chats SET summary = json_set(summary, '$.agent', 'antigravity') WHERE id = ?").run(chat.id);
+
+  assert.deepEqual(service.available(), ['claude-code', 'codex']);
+  assert.equal(service.get(chat.id).agent, 'antigravity');
+  assert.equal(service.page(chat.id).turns[0]?.items.at(-1)?.kind, 'assistant');
+  assert.throws(() => service.command({ action: 'send', id: chat.id, previous: chat.turnId,
+    turnId: randomUUID(), text: 'Continue' }), /no longer available in Chat/);
+  assert.throws(() => service.command({ ...create, agent: 'antigravity', turnId: randomUUID() } as unknown as ChatCommand), /Unsupported chat agent/);
+  assert.equal(calls.length, 1);
+});
+
 test('expired approvals stop the runtime and cannot be replayed after the deadline', t => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const { service, create, calls } = fixture(t);

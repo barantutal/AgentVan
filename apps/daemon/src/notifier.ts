@@ -137,7 +137,7 @@ export class Notifier {
     if (!this.settings.get().notifyAttention) return;
     const kind = request.tool === 'AskUserQuestion' ? 'question' : 'permission';
     const project = chat.cwd.split('/').filter(Boolean).pop() ?? 'AgentVan';
-    const agent = chat.agent === 'codex' ? 'Codex' : chat.agent === 'antigravity' ? 'Antigravity' : 'Claude Code';
+    const agent = chat.agent === 'codex' ? 'Codex' : 'Claude Code';
     // Keep patch contents and answers out of OS notification previews.
     const notification: AgentVanNotification = {
       chatId: chat.id, sessionId: chat.sessionId ?? chat.id, terminalId: null, kind, repeat: false,
