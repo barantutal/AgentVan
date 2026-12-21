@@ -900,10 +900,6 @@ function Rail({ view }: { view: RailView }) {
     title: string;
   }> = [
     {
-      value: 'chat', icon: 'chat', label: 'Chats', title: 'Chats', badge: approvals,
-      badgeTone: 'attention', detail: approvals ? ', needs your input' : '',
-    },
-    {
       value: 'sessions',
       icon: 'sessions',
       label: 'Sessions',
@@ -911,6 +907,10 @@ function Rail({ view }: { view: RailView }) {
       badgeTone: 'attention',
       detail: waiting > 0 ? `, ${waiting} ${waiting === 1 ? 'session is' : 'sessions are'} waiting on you` : '',
       title: view === 'sessions' ? `Sessions (click to ${sidebarOpen ? 'hide' : 'show'} sidebar)` : 'Sessions',
+    },
+    {
+      value: 'chat', icon: 'chat', label: 'Chats', title: 'Chats', badge: approvals,
+      badgeTone: 'attention', detail: approvals ? ', needs your input' : '',
     },
     {
       value: 'terminals',
