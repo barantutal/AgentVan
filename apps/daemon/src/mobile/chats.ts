@@ -13,7 +13,7 @@ type Device = NonNullable<ReturnType<Devices['identify']>>;
 
 // A phone can only review whole requests inside the pinned folder. Send no partial patch.
 function inProject(cwd: string, request: ChatRequest): request is PhoneChatRequest {
-  if (request.tool === 'Command' || request.tool === 'Permissions') return false;
+  if (request.tool === 'Command' || request.tool === 'Permissions' || request.tool === 'ClaudeTool' || request.tool === 'CodexTool') return false;
   if (JSON.stringify(request).length > 32000) return false;
   if (request.tool === 'AskUserQuestion') return true;
   return filesInProject(cwd, request);
@@ -50,7 +50,7 @@ function messagesFor(turn: ChatTurn, grant: string): PhoneChatPage['messages'] {
 export function chatRoutes(api: FastifyInstance, chats: ChatService | undefined, devices: Devices,
   identify: (req: FastifyRequest) => Device | undefined, adapters: TaskDeps['adapters']) {
   const streams = new Set<PassThrough>();
-  const desktopOnly = (chat: ChatSummary) => ['auto', 'full', 'accept-edits'].includes(chat.permission ?? '');
+  const desktopOnly = (chat: ChatSummary) => !!chat.claudeProfile || !!chat.codexProfile || ['auto', 'full', 'accept-edits'].includes(chat.permission ?? '');
   const unsubscribe = chats?.onRequest((chat, request) => {
     if (desktopOnly(chat)) return;
     if (inProject(chat.cwd, request)) devices.notifyChat(chat.id, chat.cwd, request.tool === 'AskUserQuestion');

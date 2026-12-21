@@ -1,4 +1,4 @@
-import { type SessionChatPreview, type ChatAgent, type ChatAnswer, type ChatCommand, type ChatPermission, type ChatFrame, type ChatRequest, type ChatSummary, type ChatTurn } from '@agentvan/shared';
+import { codexAgentsEnabled, type ChatToolProfile, type SessionChatPreview, type ChatAgent, type ChatAnswer, type ChatCommand, type ChatPermission, type ChatFrame, type ChatRequest, type ChatSummary, type ChatTurn } from '@agentvan/shared';
 import { memo, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { api, ApiError, wsUrl } from '../api.ts';
 import { activityLabel, groupActivity, toolTitle } from '../chatActivity.ts';
@@ -7,7 +7,7 @@ import { agents, chatAgentLabel, chatEffort, effortChoices, effortLabel, useAgen
 import { EarlierMessages, OriginalSession, SourceEditor, type SessionDraft } from './SessionChat.tsx';
 import { projectLabels, relativeTime, sessionTitle } from '../format.ts';
 import { newChatPane, useStore } from '../store.ts';
-import { AttachButton, CheckoutPicker, DraftFiles, PermissionPicker, useAttachments } from './ChatComposer.tsx';
+import { AttachButton, CheckoutPicker, ChatTools, DraftFiles, PermissionPicker, useAttachments } from './ChatComposer.tsx';
 import { ChatPanel, ChatShell, type ChatTab } from './ChatWorkspace.tsx';
 import { Icon } from './Icon.tsx';
 import { AgentLogo } from './AgentLogo.tsx';
@@ -155,6 +155,27 @@ const Turn = memo(function Turn({ turn }: { turn: ChatTurn }) {
   );
 });
 
+function ToolReview({ request }: { request: Extract<ChatRequest, { tool: 'ClaudeTool' | 'CodexTool' }> }) {
+  const { command, ...options } = request.input;
+  const provider = request.tool === 'ClaudeTool' ? 'Claude' : 'Codex';
+  const bash = request.tool === 'ClaudeTool' && request.name === 'Bash' && typeof command === 'string';
+  const args = bash ? options : request.input;
+  const code = 'rounded-md border border-border bg-bg px-3 py-2 font-mono text-xs whitespace-pre-wrap';
+  return <>
+    <h3 className="bg-attention-soft px-4 py-3 font-semibold wrap-anywhere">
+      {bash ? 'Allow Claude to run this command?' : `Allow ${provider} to use ${request.name}?`}
+    </h3>
+    <div className="space-y-2 px-4 py-3 wrap-anywhere">
+      {request.reason && <p dir="auto">{request.reason}</p>}
+      {request.environment && <p className="text-xs text-muted">Environment · <code>{request.environment}</code></p>}
+      {bash && <pre dir="ltr" className={code}>{command}</pre>}
+      {Object.keys(args).length > 0 && <pre dir="ltr" className={code}>{JSON.stringify(args, null, 2)}</pre>}
+      <p className="text-xs text-muted">Project folder · <code dir="ltr">{request.cwd}</code></p>
+      <p className="text-xs text-attention">This action can affect files outside the project or send data over the network.</p>
+    </div>
+  </>;
+}
+
 function Permission({ request, disabled, decide, label, drafts }: {
   label: string;
   drafts: Map<string, QuestionDraft>; request: ChatRequest; disabled: boolean; decide: (allow: boolean, answers?: ChatAnswer[], remember?: boolean) => void;
@@ -165,8 +186,10 @@ function Permission({ request, disabled, decide, label, drafts }: {
   const scope = request.tool === 'Permissions' ? 'Allow for this turn' : 'Allow once';
   return (
     <section className="mb-3 max-h-[44vh] overflow-auto rounded-xl border border-attention/40 bg-panel text-[13px]"
-      aria-label={request.tool === 'Command' ? 'Command approval' : request.tool === 'Permissions' ? 'Access approval' : 'File approval'}>
-      {request.tool === 'Command' || request.tool === 'Permissions' ? (
+      aria-label={request.tool === 'CodexTool' ? 'Codex tool approval' : request.tool === 'ClaudeTool' ? 'Claude tool approval' : request.tool === 'Command' ? 'Command approval' : request.tool === 'Permissions' ? 'Access approval' : 'File approval'}>
+      {request.tool === 'ClaudeTool' || request.tool === 'CodexTool' ? (
+        <ToolReview request={request} />
+      ) : request.tool === 'Command' || request.tool === 'Permissions' ? (
         <>
           <h3 className="bg-attention-soft px-4 py-3 font-semibold">
             {request.tool === 'Command' ? 'Allow Codex to run this command?' : 'Allow Codex extra access for this turn?'}
@@ -284,6 +307,7 @@ export function ChatView({ id, origin }: { id: string; origin?: SessionDraft }) 
   const draft = useAttachments(setError);
   const [dragging, setDragging] = useState(false);
   const [mode, setMode] = useState<{ turnId?: string; key: string; value: ChatPermission }>();
+  const [tools, setTools] = useState<{ turnId?: string; key: string; value: ChatToolProfile }>();
   const scroller = useRef<HTMLDivElement>(null);
   const pinned = useRef(true);
   const input = useRef<HTMLTextAreaElement>(null);
@@ -302,6 +326,13 @@ export function ChatView({ id, origin }: { id: string; origin?: SessionDraft }) 
   const project = useProjectPermissions(chat?.cwd ?? cwd.trim(), agent);
   const override = mode && mode.turnId === chat?.turnId && mode.key === project.key ? mode.value : undefined;
   const permission = override ?? chat?.permission ?? (!id ? project.data?.mode : undefined) ?? (!id && agent === 'codex' ? 'supervised' : 'ask');
+  const savedTools = agent === 'codex'
+    ? (chat?.status === 'working' ? data?.turns.at(-1)?.codexProfile : chat?.codexProfile)
+    : chat?.claudeProfile;
+  const selectedTools = tools && tools.turnId === chat?.turnId && tools.key === project.key ? tools.value : savedTools;
+  const toolProfile = permission === 'deny-edits' ? 'files' : selectedTools ?? 'files';
+  const claudeProfile = agent === 'claude-code' ? toolProfile : undefined;
+  const codexProfile = agent === 'codex' && toolProfile !== 'files' ? toolProfile : undefined;
   const label = chat ? chatAgentLabel(chat.agent) : agents[agent];
   const canFork = origin?.preview.canFork && agent === origin.session.agentKind;
   const fork = !!canFork && !preferSummary;
@@ -351,6 +382,7 @@ export function ChatView({ id, origin }: { id: string; origin?: SessionDraft }) 
         setText('');
         draft.clear();
         setMode(undefined);
+        setTools(undefined);
         const active = useStore.getState().active;
         if (cmd.action === 'create' && active === pane && active?.kind === 'chat' && !active.id && active.sourceId === origin?.session.id) open(response.id);
         else input.current?.focus();
@@ -373,7 +405,11 @@ export function ChatView({ id, origin }: { id: string; origin?: SessionDraft }) 
     if (canDirect) return direct('queue');
     if (!canSend) return;
     if (permission === 'full' && !window.confirm('Allow Codex full access for this turn? It can run commands, change files outside the project and use the network without prompts.')) return;
-    const prompt = { confirmFull: permission === 'full', turnId: crypto.randomUUID(), text: message, attachments: draft.payload, permission };
+    if (claudeProfile === 'full' && chat?.claudeProfile !== 'full' &&
+        !window.confirm('Enable Full tools for this chat? Configured MCP servers can start processes and connect to services when Claude starts. Use only in trusted projects.')) return;
+    if (codexProfile === 'full' && chat?.codexProfile !== 'full' &&
+        !window.confirm('Enable Full tools for this Codex chat? Plugins, apps and MCP servers can start processes or access signed-in services. Some tools may run without prompts under their configured policies. Use only in trusted projects.')) return;
+    const prompt = { confirmFull: permission === 'full', turnId: crypto.randomUUID(), text: message, attachments: draft.payload, permission, claudeProfile, codexProfile };
     const source = origin && { id: origin.session.id, revision: origin.preview.revision,
       mode: fork ? 'fork' as const : 'summary' as const };
     void command(chat ? { action: 'send', id, previous: chat.turnId, ...prompt } :
@@ -462,7 +498,8 @@ export function ChatView({ id, origin }: { id: string; origin?: SessionDraft }) 
             <div className={sidebarOpen ? 'max-[700px]:hidden' : undefined}>
               <Permission drafts={questionDrafts.current} label={label} key={pending.id} request={pending} disabled={disabled}
                 decide={(allow, answers, remember) => void command({ action: 'decide', id, turnId: chat.turnId, requestId: pending.id, allow, answers,
-                  grant: !allow ? undefined : remember ? 'project' : pending.tool === 'Permissions' ? 'turn' : pending.tool === 'Command' ? 'once' : undefined })} />
+                  grant: !allow ? undefined : remember ? 'project' : pending.tool === 'Permissions' ? 'turn' :
+                    pending.tool === 'Command' || pending.tool === 'ClaudeTool' || pending.tool === 'CodexTool' ? 'once' : undefined })} />
             </div>
           </>}
           {chat && !!queued?.length && <section aria-label="Message queue" className="mb-2 max-h-28 overflow-auto rounded-lg border border-border bg-bg text-xs">
@@ -509,6 +546,7 @@ export function ChatView({ id, origin }: { id: string; origin?: SessionDraft }) 
                 available={available} missing={kind => kind === 'codex' && !installed ? '(restart required)' : '(not installed)'}
                 selectAgent={kind => {
                   setSelected(kind);
+                  setTools(undefined);
                   if (mode && ['supervised', 'auto', 'full'].includes(mode.value) && kind !== 'codex') setMode(undefined);
                   setChoice({ model: '', effort: '', fast: false });
                   setError('');
@@ -529,9 +567,12 @@ export function ChatView({ id, origin }: { id: string; origin?: SessionDraft }) 
               </div>
             </div>
           </div>
-          <div className="mt-1.5 flex items-center justify-between gap-1">
+          <div className="mt-1.5 flex flex-wrap items-center justify-between gap-1">
             <CheckoutPicker cwd={chat?.cwd ?? cwd.trim()} change={id || origin ? undefined : setCwd} browse={() => void pick()} disabled={locked} />
-            <div className="flex shrink-0 items-center">
+            <div className="ml-auto flex shrink-0 items-center">
+              {!legacyAntigravity && <ChatTools codex={agent === 'codex'} value={toolProfile} readOnly={permission === 'deny-edits'}
+                change={value => setTools({ turnId: chat?.turnId, key: project.key, value })}
+                disabled={locked || !!running || (!!id && !online)} />}
               <PermissionPicker codex={agent === 'codex'} value={permission} change={value => setMode({ turnId: chat?.turnId, value, key: project.key })}
                 disabled={locked || !!running || (!!id && !online)} />
               <ProjectPermissions key={project.key} project={project} disabled={locked || (!!id && !online)} />
@@ -540,6 +581,17 @@ export function ChatView({ id, origin }: { id: string; origin?: SessionDraft }) 
           {!id && project.error && !override && <p role="alert" className="px-2 text-xs text-error">{project.error}
             <button className="ml-2 underline" onClick={() => void project.update()}>Retry</button></p>}
           {!id && project.data?.mode && !override && <p className="px-2 text-xs text-muted">Using the project default for {label}</p>}
+          {chat && !running && codexAgentsEnabled(codexProfile) && !codexAgentsEnabled(chat.codexProfile) &&
+            <p className="mt-1 px-2 text-xs text-attention">Enabling subagents starts a new Codex thread in this chat. It receives excerpts from the first and last five turns. Reattach any files you still need.</p>}
+          {fork && codexAgentsEnabled(codexProfile) && <p className="mt-1 px-2 text-xs text-attention">
+            A full-history copy keeps the original thread’s subagent restrictions. Choose Use summary instead to start with subagents enabled.
+          </p>}
+          {codexProfile && <p className="mt-1 px-2 text-xs text-muted">
+            Live web search{codexProfile !== 'core' && ' and subagents'}{codexProfile === 'full' && ' · Browser, apps, plugins and MCP use your Codex configuration.'}
+          </p>}
+          {claudeProfile && claudeProfile !== 'files' && <p className="mt-1 px-2 text-xs text-muted">
+            Shell and web{claudeProfile !== 'core' && ', subagents and Chrome'}{claudeProfile === 'full' && ', configured MCP servers'} · Review tool requests here.
+          </p>}
           {permission === 'full' && <p className="mt-1 px-2 text-xs text-attention">Full access · Commands, files and network without sandbox restrictions for this turn only.</p>}
           {permission === 'auto' && <p className="mt-1 px-2 text-xs text-muted">Codex reviews requests automatically. It may approve commands and access without asking you.</p>}
           {permission === 'accept-edits' && <p className="mt-1 px-2 text-xs text-muted">Project file edits are applied automatically. Other requests still need review.</p>}

@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { ChatSummary } from '@agentvan/shared';
 import type { ChatEvent } from '../../chat/service.ts';
-import { codexProtocol } from './chat.ts';
+import { codexChatArgs, codexProtocol } from './chat.ts';
 
 const chat: ChatSummary = {
   id: 'local', agent: 'codex', title: 'Test', model: 'example', turnId: 'local-turn',
@@ -32,12 +32,91 @@ function fixture(custom: Partial<ChatSummary> = {}) {
   return { rpc, receive, sent, events, begin, notify };
 }
 
+test('Codex tool selection is independent of Full access, sandbox and reviewer', () => {
+  for (const codexProfile of [undefined, 'core', 'lean', 'full'] as const) {
+    const args = codexChatArgs({ ...chat, codexProfile, permission: 'supervised' });
+    assert.deepEqual(codexChatArgs({ ...chat, codexProfile, permission: 'full' }), args);
+    const enabled = (name: string) => args[args.indexOf(name) - 1] === '--enable';
+    assert.ok(args.includes(codexProfile ? 'web_search="live"' : 'web_search="disabled"'));
+    assert.equal(enabled('multi_agent'), codexProfile === 'lean' || codexProfile === 'full');
+    assert.ok(args.includes('agents.enabled=' + enabled('multi_agent')));
+    assert.equal(enabled('hooks'), false);
+    for (const name of ['apps', 'plugins', 'browser_use']) assert.equal(enabled(name), codexProfile === 'full');
+    const { begin, sent } = fixture({ codexProfile, permission: 'supervised' });
+    begin();
+    const start = sent.find(m => m.method === 'thread/start').params;
+    assert.equal(start.config['mcp_servers.local.enabled'], codexProfile === 'full' ? undefined : false);
+    assert.equal(start.sandbox, 'read-only');
+    assert.equal(start.approvalPolicy, 'on-request');
+    assert.equal(start.approvalsReviewer, 'user');
+    assert.equal(start.config['features.request_permissions_tool'], true);
+  }
+  assert.deepEqual(codexChatArgs({ ...chat, permission: 'deny-edits', codexProfile: 'full' }), codexChatArgs(chat));
+});
+
+const mcpCall = { id: 'mcp-item', type: 'mcpToolCall', server: 'fixture', tool: 'ping', arguments: { value: 'hello' } };
+const mcpRequest = { id: 88, method: 'mcpServer/elicitation/request', params: {
+  ...params, serverName: 'fixture', mode: 'form', message: 'Run ping?',
+  requestedSchema: { type: 'object', properties: {} },
+  _meta: { codex_approval_kind: 'mcp_tool_call', tool_name: 'ping', tool_params: mcpCall.arguments },
+} };
+
+test('Codex MCP review is bound to the active invocation and consumed once', () => {
+  for (const allow of [true, false]) {
+    const { begin, notify, receive, events, sent } = fixture({ codexProfile: 'full' });
+    begin();
+    notify('item/started', { item: mcpCall });
+    receive(mcpRequest);
+    const pending = events.at(-1)!;
+    assert.equal(pending.type, 'request');
+    assert.equal(pending.request.tool, 'CodexTool');
+    assert.equal(pending.request.name, 'fixture / ping');
+    assert.deepEqual(pending.request.input, mcpCall.arguments);
+    pending.answer(allow);
+    pending.answer(!allow);
+    assert.deepEqual(sent.filter(m => m.id === 88), [{ id: 88, result: {
+      action: allow ? 'accept' : 'decline', content: allow ? {} : null, _meta: null,
+    } }]);
+    notify('item/completed', { item: { ...mcpCall, status: 'completed' } });
+    assert.deepEqual(events.at(-1), { type: 'result', key: 'mcp-item', status: 'Completed' });
+  }
+});
+
+test('Codex declines ambiguous forms, missing turns and mismatched MCP tool inputs', () => {
+  for (const override of [{ mode: 'url' }, { serverName: 'other' }, { turnId: null },
+    { requestedSchema: { type: 'object', properties: { password: {} } } },
+    { _meta: { ...mcpRequest.params._meta, tool_params: { value: 'different' } } }]) {
+    const { begin, notify, receive, events, sent } = fixture({ codexProfile: 'full' });
+    begin();
+    notify('item/started', { item: mcpCall });
+    receive({ ...mcpRequest, params: { ...mcpRequest.params, ...override } });
+    assert.equal(sent.at(-1).result.action, 'decline');
+    assert.ok(!events.some(e => e.type === 'request'));
+  }
+  const { begin, notify, receive, sent } = fixture({ codexProfile: 'lean' });
+  begin();
+  notify('item/started', { item: mcpCall });
+  receive(mcpRequest);
+  assert.equal(sent.at(-1).result.action, 'decline');
+});
+
+test('Codex shows native web and agent activity without copying the delegation prompt', () => {
+  const { begin, notify, events } = fixture({ codexProfile: 'lean' });
+  begin();
+  notify('item/started', { item: { type: 'webSearch', id: 'w', query: 'query' } });
+  notify('item/started', { item: { type: 'collabAgentToolCall', id: 'a', tool: 'spawnAgent', prompt: 'private' } });
+  assert.deepEqual(events.slice(-2), [
+    { type: 'tool', key: 'w', name: 'WebSearch', detail: 'query' },
+    { type: 'tool', key: 'a', name: 'Agent', detail: 'spawnAgent' },
+  ]);
+});
+
 test('Codex resumes the stored thread, filters duplicated streamed text and targets the native turn for stop', () => {
   const { rpc, sent, events, begin, notify } = fixture({ sessionId: 'native' });
   begin();
   const resume = sent.find(m => m.method === 'thread/resume');
   assert.equal(resume.params.threadId, 'native');
-  assert.equal(resume.params.config.mcp_servers.local.enabled, false);
+  assert.equal(resume.params.config['mcp_servers.local.enabled'], false);
   assert.equal(resume.params.config['features.request_permissions_tool'], false);
   assert.equal(sent.at(-1).params.clientUserMessageId, chat.turnId);
   notify('item/agentMessage/delta', { itemId: 'a', delta: 'hello' });

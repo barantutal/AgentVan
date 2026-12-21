@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import {
-  CHAT_FILE_LIMIT, type ChatCheckout, type ChatPermission,
+  CHAT_FILE_LIMIT, type ChatCheckout, type ChatPermission, type ChatToolProfile,
 } from '@agentvan/shared';
 import { payload, readFiles, type DraftFile } from './AnswerFiles.tsx';
 import { api } from '../api.ts';
@@ -106,6 +106,25 @@ export function CheckoutPicker({ cwd, change, browse, disabled }: {
         <option value="browse">Choose folder…</option>
       </select>
     </>}
+  </div>;
+}
+
+export function ChatTools({ value, change, disabled, readOnly, codex }: {
+  codex: boolean;
+  value: ChatToolProfile; change: (profile: ChatToolProfile) => void; disabled: boolean; readOnly: boolean;
+}) {
+  const label = codex ? 'Codex' : 'Claude';
+  return <div className={control + ' shrink-0'} title={readOnly ? 'Read only limits tools to local inspection' : label + ' tools for this chat'}>
+    <Icon name="terminal" size={14} />
+    <span className="capitalize">{codex && value === 'files' ? 'Local' : value}</span>
+    <Icon name="chevron" size={11} className="rotate-90" />
+    <select aria-label={label + ' tool profile'} className={select} disabled={disabled || readOnly} value={value}
+      onChange={e => change(e.target.value as ChatToolProfile)}>
+      <option value="files">{codex ? 'Local · Files and shell' : 'Files · Files and questions'}</option>
+      <option value="core">Core · Files, shell and web search</option>
+      <option value="lean">Lean · Core plus subagents{!codex && ' and Chrome'}</option>
+      <option value="full">Full · Lean plus {codex ? 'browser, apps, plugins and MCP' : 'configured MCP servers'}</option>
+    </select>
   </div>;
 }
 

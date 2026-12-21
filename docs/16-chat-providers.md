@@ -12,10 +12,42 @@ Select an installed agent and a model when starting a chat. The daemon binds tha
 | Model choices | Claude aliases | Local Codex model cache, CLI default if unavailable |
 | Project inspection | Read, Glob, Grep | Commands in the read-only sandbox |
 | File decisions | Edit and Write previews | Review a patch with all affected files |
-| Elevated commands and access | Unavailable | Supervised mode on desktop and web. One command, eligible saved command rules or a turn-scoped access grant |
+| Commands and access | One-time review on desktop and web with Core, Lean or Full | Supervised mode on desktop and web. One command, eligible saved command rules or a turn-scoped access grant |
 | Questions | Single or multiple selections and custom answers | Direct forms respect the other-answer flag. Asynchronous questions use turn steering |
 | During a turn | Queue text follow-ups | Queue text follow-ups or steer the current turn |
 | Permission modes | Ask before edits, Read only, Accept edits | Also Supervised (default), Auto and one-turn Full access |
+
+## Claude tool profiles
+
+Choose a profile beside the permissions selector before sending. A follow-up can change the tools while resuming the same Claude session. Queued messages keep the current profile. New chats and older chats without a selection start with Files.
+
+| Profile | Available tools |
+| --- | --- |
+| Files | Read, Glob, Grep, questions and file edits. Read only disables edits and locks the picker to Files. |
+| Core | Files plus Bash, WebFetch and WebSearch |
+| Lean | Core plus subagents, tool search and Claude in Chrome. Browser actions require a connected browser. |
+| Full | Lean plus MCP servers available to the CLI in restricted mode |
+
+The [Claude Chat adapter](../apps/daemon/src/adapters/claude-code/chat.ts) keeps restricted mode on for all four profiles. Only Full allows configured MCP servers to start. Use it in trusted projects. The first switch to Full requires confirmation. Chrome and MCP availability depend on the local installation and account.
+
+Review the tool name, input and project folder before choosing **Allow once** or **Deny**. Accept edits and saved file rules never approve shell, web, subagent or MCP requests. A paired phone cannot send follow-ups or approve requests while Core, Lean or Full is selected.
+
+## Codex tool profiles
+
+Use the picker beside permissions to change tools for the next message in a new or existing chat. The same selection applies to queued follow-ups. **Read only** locks the picker to Local. Older clients without a selection use Local.
+
+Codex 0.178 preserves disabled subagents when resuming or forking a thread. Switching from Local or Core to Lean or Full starts a new native Codex thread inside the same AgentVan chat. AgentVan sends bounded excerpts of the first and last five turns and the current request. Earlier messages stay visible in Chat. Reattach files needed in the new thread. If startup fails before Codex confirms the new thread, the previous thread and profile remain available. When continuing a terminal session with subagents disabled, use the summary option to start with subagents.
+
+| Profile | Available tools |
+| --- | --- |
+| Local | Project files and shell under the selected permission mode |
+| Core | Local plus live web search |
+| Lean | Core plus Codex subagents |
+| Full | Lean plus available browser tools, apps, plugins and configured MCP servers |
+
+The [Codex adapter](../apps/daemon/src/adapters/codex/chat.ts) starts a fresh App Server for each turn. It keeps hooks off and leaves the user's configuration files unchanged. Tool availability depends on the local installation, account and provider policy. Full retains configured MCP tool policies, so some tools can run without asking. The separate Full access permission expires after one turn. Selecting Full tools preserves the current sandbox and reviewer.
+
+For a native MCP confirmation, AgentVan matches the server, environment, tool and arguments to a single active call in the current thread and turn. Choose **Allow once** or **Deny** on desktop or web. AgentVan declines unrelated forms, sign-in links and ambiguous requests. A paired phone cannot send follow-ups or review requests in Core, Lean or Full.
 
 ## Project permissions
 
@@ -23,7 +55,7 @@ Use the sliders beside the permission picker to change the default for new chats
 
 A reviewed request can create a rule for a Claude Edit or a single Codex update to one existing regular project file. Links, moves, additions, deletions, Write and multi-file patches need separate review in manual modes. A file rule covers future edits to the path, including new content on a different branch. Codex can remember selected Git inspections or package scripts such as `npm run check`. Commands must match the original command string, working folder, environment ID and reason. Network approval targets and additional permission profiles are excluded. A changed script can still execute new code under the same command.
 
-The daemon checks rules in SQLite for each eligible request and answers the individual provider callback. This works across new provider processes and daemon restarts. It adds a project rule marker to history. Revoking an approval affects subsequent requests. Read only continues to block mutations, and Ask before edits blocks command escalation. Auto and Full access follow the provider's own policies.
+The daemon checks rules in SQLite for each eligible request and answers the individual provider callback. This works across new provider processes and daemon restarts. It adds a project rule marker to history. Revoking an approval affects subsequent requests. Read only continues to block mutations, and Ask before edits blocks Codex command escalation. Auto and Full access follow the provider's own policies.
 
 ## Ownership and recovery
 

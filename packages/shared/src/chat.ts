@@ -1,6 +1,11 @@
 import type { PhoneMessage, PhoneQuestion, TranscriptItem } from './index.ts';
 
 export type ChatAgent = 'claude-code' | 'codex';
+export type ChatToolProfile = 'files' | 'core' | 'lean' | 'full';
+export type CodexChatProfile = Exclude<ChatToolProfile, 'files'>;
+export function codexAgentsEnabled(profile?: CodexChatProfile) {
+  return profile === 'lean' || profile === 'full';
+}
 export type ChatSummaryAgent = ChatAgent | 'antigravity';
 export const CHAT_FILE_LIMIT = 4;
 export const CHAT_BYTE_LIMIT = 4 * 1024 * 1024;
@@ -65,6 +70,8 @@ export interface ChatSummary {
   sessionId?: string;
   cwd: string;
   checkoutRoot?: string;
+  claudeProfile?: ChatToolProfile;
+  codexProfile?: CodexChatProfile;
   permission?: ChatPermission;
   model: string;
   /** Reasoning effort chosen at creation; the agent's default if absent. */
@@ -84,6 +91,8 @@ export type DesktopApproval = {
   environment?: string;
 } & (
   | { tool: 'Command'; command: string; network?: { protocol: string; host: string } }
+  | { tool: 'ClaudeTool'; name: string; input: Record<string, unknown> }
+  | { tool: 'CodexTool'; name: string; input: Record<string, unknown> }
   | { tool: 'Permissions'; network: boolean; globScanMaxDepth?: number; files: { access: 'read' | 'write' | 'deny'; path: string }[] }
 );
 
@@ -103,6 +112,8 @@ export interface ChatFileChange {
 
 export interface ChatTurn {
   id: string;
+  claudeProfile?: ChatToolProfile;
+  codexProfile?: CodexChatProfile;
   items: TranscriptItem[];
   /** Last messages at the fork point, for display only. */
   history?: PhoneMessage[];
@@ -119,6 +130,8 @@ export type ChatFrame =
 
 interface ChatPrompt {
   text: string;
+  claudeProfile?: ChatToolProfile;
+  codexProfile?: CodexChatProfile;
   turnId: string;
   attachments?: ChatAttachment[];
   permission?: ChatPermission;

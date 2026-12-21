@@ -1,5 +1,6 @@
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
 import type { DesktopApproval } from '@agentvan/shared';
 
 // Never build a grant from browser data. Keep the validated protocol payload private
@@ -31,6 +32,37 @@ export function commandApproval(p: any): DesktopApproval | undefined {
   if (target != null && (!exact(target, ['host', 'protocol']) || !visible(target.host) ||
       !['http', 'https', 'socks5Tcp', 'socks5Udp'].includes(target.protocol))) return;
   return { ...base, tool: 'Command', command: p.command, network: target ?? undefined };
+}
+
+export interface McpInvocation {
+  id: string;
+  server: string;
+  tool: string;
+  environmentId?: string | null;
+  arguments: unknown;
+}
+
+// Accept only a native, single-call confirmation for the exact invocation we saw start.
+// MCP forms and sign-in links must never be interpreted as permission to run a tool.
+export function mcpApproval(cwd: string, p: any, active: Iterable<McpInvocation>) {
+  const meta = p._meta;
+  const schema = p.requestedSchema;
+  if (p.mode !== 'form' || meta?.codex_approval_kind !== 'mcp_tool_call' ||
+      !visible(p.serverName) || !visible(meta.tool_name) || !visible(p.message) ||
+      (p.environmentId != null && !visible(p.environmentId)) ||
+      !exact(schema, ['type', 'properties', 'required', '$schema']) || schema.type !== 'object' ||
+      !exact(schema.properties, []) || (schema.required != null && (!Array.isArray(schema.required) || schema.required.length)) ||
+      JSON.stringify(p).length > 150000) return;
+  const input = meta.tool_params ?? {};
+  if (typeof input !== 'object' || Array.isArray(input)) return;
+  const matches = [...active].filter(item => item.server === p.serverName && item.tool === meta.tool_name &&
+    (item.environmentId ?? null) === (p.environmentId ?? null) && isDeepStrictEqual(item.arguments ?? {}, input));
+  if (matches.length !== 1) return;
+  const request: DesktopApproval = {
+    id: randomUUID(), cwd, tool: 'CodexTool', name: p.serverName + ' / ' + meta.tool_name,
+    reason: p.message, environment: p.environmentId ?? undefined, input,
+  };
+  return { request, item: matches[0]!.id };
 }
 
 function pathLabel(raw: any): string | undefined {
