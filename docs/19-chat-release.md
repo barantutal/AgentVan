@@ -8,7 +8,7 @@ RC2 groups chats by project and lets you archive and restore them. Claude Code a
 
 ## Starting a session
 
-The first snapshot supplies the saved preferences and detected chat agents together. A workspace with no open terminals starts in the composer when the default agent supports Chat and the All tabs filter is selected. Opening the composer launches no provider process.
+The first snapshot supplies the saved preferences and detected chat agents together. A workspace with no open terminals starts in the composer when the default agent supports Chat and the All sessions filter is selected. Opening the composer launches no provider process.
 
 | Action | Result |
 | --- | --- |
@@ -21,7 +21,7 @@ The first snapshot supplies the saved preferences and detected chat agents toget
 | History → Open chat | Original chat with its own agent, model and turn history |
 | History → Go to terminal or Resume in panel | Existing terminal or native CLI resume |
 
-Choose **Settings → Sessions → New session defaults → Open new sessions in → Terminal** to restore the previous launch behavior. Choose **Chat** to switch back. Each change takes effect across connected clients for future sessions. The preference does not restart providers, resolve pending requests or convert transcripts. Chat uses the selected agent and Claude model. The launcher's permission mode, load profile, effort and Codex display are terminal options. Chat has its own edit controls and [attachment limits](../README.md#chat). Phone sharing still requires a [separate device and project grant](18-chat-mobile.md).
+Choose **Settings → Agents → New session defaults → Open new sessions in → Terminal** to restore the previous launch behavior. Choose **Chat** to switch back. Each change takes effect across connected clients for future sessions. The preference does not restart providers, resolve pending requests or convert transcripts. Chat uses the selected agent and Claude model. The launcher's permission mode, load profile, effort and Codex display are terminal options. Chat has its own edit controls and [attachment limits](../README.md#chat). Phone sharing still requires a [separate device and project grant](18-chat-mobile.md).
 
 ## Upgrade and recovery
 

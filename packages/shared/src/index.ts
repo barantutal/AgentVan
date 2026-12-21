@@ -846,6 +846,15 @@ export function fold(text: string): string {
   return text.replace(FOLD_CHARS, (c) => FOLD_MAP[c] ?? c).toLowerCase();
 }
 
+/** Fold a memory title into a file name. An empty result needs a caller-specific fallback. */
+export function memorySlug(text: string, max = 64): string {
+  return fold(text)
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, max)
+    .replace(/-+$/, '');
+}
+
 /** Splits the query into folded terms. */
 export function searchTerms(query: string): string[] {
   return fold(query).split(/\s+/).filter(Boolean);

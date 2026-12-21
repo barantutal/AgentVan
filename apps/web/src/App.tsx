@@ -784,7 +784,7 @@ function Workspace() {
             <div className="flex flex-1 items-center justify-center p-6">
               <div className="max-w-sm text-center">
                 <h1 className="break-words text-xl font-semibold">{selectedGroup.name}</h1>
-                <p className="mt-1.5 text-sm text-muted">Right-click a tab in All tabs or Hidden tabs and choose Assign to group.</p>
+                <p className="mt-1.5 text-sm text-muted">Right-click a tab in All sessions or Hidden and choose Assign to group.</p>
               </div>
             </div>
           ) : (

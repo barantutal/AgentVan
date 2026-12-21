@@ -322,7 +322,6 @@ export function OrchestrationPanel(props: {
   const openLauncher = useStore((s) => s.openLauncher);
   const openOrchestrator = useStore((s) => s.openOrchestrator);
   const liveFromWs = useStore((s) => (props.runId ? s.liveRuns[props.runId] : undefined));
-  const summariesMap = useStore((s) => s.orchestrationRuns);
 
   const [cwd, setCwd] = useState(() => props.initialCwd ?? props.cwd ?? localStorage.getItem('agentvan.lastCwd') ?? '');
   const [projects, setProjects] = useState<ProjectDTO[]>([]);
@@ -548,10 +547,6 @@ export function OrchestrationPanel(props: {
   }, [run]);
 
   const labels = useMemo(() => projectLabels(projects.map((p) => p.path)), [projects]);
-  const previousRuns = useMemo(
-    () => Object.values(summariesMap).sort((a, b) => (b.updatedAt || b.createdAt).localeCompare(a.updatedAt || a.createdAt)),
-    [summariesMap],
-  );
 
   // Separate usage & cost & quota telemetry (Requirement #4)
   const telemetry = useMemo(() => {
@@ -791,27 +786,6 @@ export function OrchestrationPanel(props: {
 
       {!run ? (
         <div className="mx-auto flex w-full max-w-3xl flex-col gap-3.5">
-          {previousRuns.length > 0 && (
-            <label className="space-y-1 text-xs">
-              <span className="font-medium text-muted">Previous runs</span>
-              <select
-                className={field}
-                value=""
-                onChange={(e) => {
-                  const id = e.target.value;
-                  if (id) openOrchestrator({ id });
-                }}
-              >
-                <option value="">Open an existing run…</option>
-                {previousRuns.map((r) => (
-                  <option key={r.id} value={r.id}>
-                    [{r.phase}] {r.goal}
-                  </option>
-                ))}
-              </select>
-            </label>
-          )}
-
           <div className="space-y-1.5 text-xs">
             <span className="font-medium text-muted">Git repository</span>
             <div className="flex items-center gap-2">

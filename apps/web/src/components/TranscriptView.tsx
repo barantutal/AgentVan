@@ -52,13 +52,13 @@ export function Item({ item, terms, target }: { item: TranscriptItem; terms: str
   }
 }
 
+const INITIAL_LIMIT = 400;
+const MAX_LIMIT = 10_000;
+
 /**
  * Read-only transcript of a session. When opened from search, scrolls to the matching
  * entry and highlights the terms; the session can be resumed in the panel from here.
  */
-const INITIAL_LIMIT = 400;
-const MAX_LIMIT = 10_000;
-
 export function TranscriptView({ session, find }: { session: SessionDTO; find?: Find }) {
   const openLauncher = useStore((s) => s.openLauncher);
   const activate = useStore((s) => s.activate);
@@ -111,7 +111,7 @@ export function TranscriptView({ session, find }: { session: SessionDTO; find?: 
   useEffect(() => {
     if (!items || !shouldAutoScroll.current) return;
     shouldAutoScroll.current = false;
-    if (find?.summary) {
+    if (find?.summary && !latest) {
       scrollRef.current?.scrollTo({ top: 0 });
       return;
     }
