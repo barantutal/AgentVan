@@ -38,7 +38,7 @@ Run every coding agent session from a single browser tab or standalone Electron 
 
 ## Quick Start
 
-This checkout contains **AgentVan 1.0.0-rc.1**, the first release candidate for 1.0. To try it alongside an existing installation, run `npm run desktop:preview` after installing dependencies. The installation commands below track published releases. See the [upgrade and recovery guide](docs/19-chat-release.md).
+This checkout contains **AgentVan 1.0.0-rc.2**, the second release candidate for 1.0. To try it alongside an existing installation, run `npm run desktop:preview` after installing dependencies. The installation commands below track published releases. See the [upgrade and recovery guide](docs/19-chat-release.md).
 
 ### Install on macOS via Homebrew (Recommended)
 

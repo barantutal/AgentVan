@@ -224,12 +224,16 @@ jobs:
 
       - name: Bundle and publish agentvan CLI
         env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+          NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
         run: |
-          if [ -z "$NODE_AUTH_TOKEN" ]; then
+          if [ -z "$NPM_TOKEN" ]; then
             echo "No NPM_TOKEN secret configured; skipping npm publish."
             exit 0
           fi
           npm ci
           npm run build:cli
-          npm publish -w agentvan --access public
+          tag=latest
+          if [[ "$GITHUB_REF_NAME" == *-* ]]; then
+            tag=next
+          fi
+          NODE_AUTH_TOKEN="$NPM_TOKEN" npm publish -w agentvan --access public --tag "$tag"

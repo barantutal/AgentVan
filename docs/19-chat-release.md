@@ -1,8 +1,8 @@
 # 19 — AgentVan 1.0 release candidate
 
-**Phase 5 · 1.0.0-rc.1 · 2026-12-21** · [Roadmap](13-agentvan-1.md)
+**Phase 5 · 1.0.0-rc.2 · 2026-12-21** · [Roadmap](13-agentvan-1.md)
 
-This candidate has been tested locally in Chrome and packaged Electron on macOS arm64. The local desktop bundle is ad hoc signed. Intel macOS, Linux packages, Apple notarization and public distribution remain unverified for this candidate.
+RC2 groups chats by project and lets you archive and restore them. Claude Code and Codex support tool profiles, scoped approvals and interactive questions. Paired phones can start and follow chats in shared projects. See the [Chat guide](../README.md#chat) for permission controls and limits.
 
 **Current scope update:** Antigravity is no longer a Chat provider and remains available through the terminal. Existing Antigravity chats are preserved for reading and handoff, but cannot be continued. The release-candidate test observations below are historical and are not claims of current Chat support.
 
@@ -33,9 +33,13 @@ Choose **Settings → Sessions → New session defaults → Open new sessions in
 
 ## Verification
 
+**RC2 automated checks.** `npm run check` passed type checking, web and phone builds and all 352 tests (328 daemon, 5 desktop and 19 web). `npm pack -w agentvan` produced the CLI archive.
+
 **Historical rc.1 automated checks.** `npm run check` passed type checking, web and phone builds, 291 daemon tests, 5 desktop tests and 17 web tests. The suite used fake providers for chat. It covered default selection, invalid preferences, terminal fallback, preserving an unresolved request and nested desktop asset resolution.
 
-**Current scope update checks.** `npm run check` passed type checking, web and phone builds, 290 daemon tests, 5 desktop tests and 17 web tests (312 total).
+**Checks after removing Antigravity Chat (before rc.2).** `npm run check` passed type checking, web and phone builds, 290 daemon tests, 5 desktop tests and 17 web tests (312 total).
+
+### Earlier rc.1 checks
 
 **Upgrade rehearsal.** Created private SQLite online backups from two local profiles, opened only the copies with the candidate and ran SQLite quick checks. Compared ordered row digests for sessions, messages, terminals, episodes, orchestration runs and existing chat tables before and after migration and preference changes. Schema 13 upgraded to 15. A schema 15 preview reopened with its five chat turns intact. Reopening the database preserved the terminal preference. The original profile databases were never opened for migration. Temporary copies were removed.
 
