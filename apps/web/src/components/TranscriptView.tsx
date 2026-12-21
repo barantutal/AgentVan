@@ -8,7 +8,7 @@ import { HighlightTerms } from './Highlight.tsx';
 import { Markdown } from './Markdown.tsx';
 import { SwitchAgent } from './SwitchAgent.tsx';
 
-function Item({ item, terms, target }: { item: TranscriptItem; terms: string[]; target: boolean }) {
+export function Item({ item, terms, target }: { item: TranscriptItem; terms: string[]; target: boolean }) {
   const ring = target ? 'ring-2 ring-attention/70 rounded-lg' : '';
   switch (item.kind) {
     case 'user':
@@ -59,6 +59,7 @@ function Item({ item, terms, target }: { item: TranscriptItem; terms: string[]; 
 export function TranscriptView({ session, find }: { session: SessionDTO; find?: Find }) {
   const openLauncher = useStore((s) => s.openLauncher);
   const activate = useStore((s) => s.activate);
+  const chat = useStore(s => s.chats[session.id] ?? Object.values(s.chats).find(c => c.sessionId === session.id));
   const liveTerminal = useStore((s) => (session.terminalId ? s.terminals[session.terminalId] : undefined));
   const [items, setItems] = useState<TranscriptItem[] | null>(null);
   const [window_, setWindow] = useState({ hasBefore: false, hasAfter: false });
@@ -136,7 +137,10 @@ export function TranscriptView({ session, find }: { session: SessionDTO; find?: 
           </button>
         )}
         <SwitchAgent session={session} />
-        {liveTerminal ? (
+        {chat ? (
+          <button type="button" onClick={() => activate({ kind: 'chat', id: chat.id })}
+            className="shrink-0 rounded-md bg-accent px-3 py-1.5 text-xs font-semibold text-accent-text">Open chat</button>
+        ) : liveTerminal ? (
           <button
             type="button"
             onClick={() => activate({ kind: 'terminal', id: liveTerminal.id })}
@@ -163,7 +167,7 @@ export function TranscriptView({ session, find }: { session: SessionDTO; find?: 
         )}
       </header>
 
-      {maybeLive && !session.terminalId && (
+      {!chat && maybeLive && !session.terminalId && (
         <p className="border-b border-border bg-raised px-4 py-2 text-xs text-attention">
           This session may still be open outside the panel. Continuing the same session in two places mixes up the transcript.
         </p>

@@ -16,6 +16,7 @@ import {
   DEFAULT_SUMMARY_MODEL,
   DEFAULT_SUMMARY_PROVIDER,
   LAUNCH_AGENTS,
+  LAUNCH_SURFACES,
   LAUNCH_BASE_PROFILES,
   LAUNCH_PERMISSION_MODES,
   DEFAULT_HANDOFF_EFFORT,
@@ -50,6 +51,7 @@ const KEY = {
   memoryAutoExtract: 'setting:memory_auto_extract',
   activeTabWindowMinutes: 'setting:active_tab_window_minutes',
   geminiApiKey: 'setting:gemini_api_key',
+  launchSurface: 'setting:launch_surface',
   launchAgent: 'setting:launch_agent',
   launchModel: 'setting:launch_model',
   launchEffort: 'setting:launch_effort',
@@ -60,6 +62,7 @@ const KEY = {
 
 /** Launcher defaults stored as plain strings, with the values each may take. */
 const LAUNCH_CHOICES = {
+  launchSurface: LAUNCH_SURFACES,
   launchAgent: LAUNCH_AGENTS,
   launchModel: ['', ...MODEL_CHOICES.map((c) => c.value)],
   launchEffort: ['', ...EFFORT_CHOICES.map((c) => c.value)],
@@ -216,6 +219,7 @@ export class Settings {
       summaryIdleMinutes: isSummaryIdleMinutes(parsedIdle) ? parsedIdle : defaultSummaryIdle,
       memoryAutoExtract: this.flag('memoryAutoExtract', defaultAutoExtract),
       activeTabWindowMinutes: isActiveTabWindowMinutes(parsedWindow) ? parsedWindow : DEFAULT_ACTIVE_TAB_WINDOW_MINUTES,
+      launchSurface: this.launch('launchSurface', 'chat'),
       launchAgent: this.launch('launchAgent', DEFAULT_LAUNCH_AGENT),
       launchModel: this.launch('launchModel', DEFAULT_LAUNCH_MODEL),
       launchEffort: this.launch('launchEffort', DEFAULT_LAUNCH_EFFORT),

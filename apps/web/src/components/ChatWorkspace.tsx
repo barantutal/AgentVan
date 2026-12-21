@@ -1,0 +1,263 @@
+import { isShellTerminal, type ChatAgent, type ChatChanges, type ChatCommand, type ChatSummary } from '@agentvan/shared';
+import { useEffect, useState } from 'react';
+import { api, ApiError } from '../api.ts';
+import { agents, useChatModels } from '../chatModels.ts';
+import { formatContext } from '../format.ts';
+import { useStore } from '../store.ts';
+import { Icon } from './Icon.tsx';
+import { REVIEW } from './MemoryReview.tsx';
+import { ResizablePanel } from './ResizablePanel.tsx';
+import { TerminalPane } from './TerminalPane.tsx';
+
+const button = 'rounded-md border border-border px-2.5 py-1.5 text-xs font-medium hover:bg-hover disabled:opacity-50';
+const link = 'flex w-full items-center gap-2 rounded-md py-2 px-2 text-left hover:bg-hover hover:text-accent';
+const title = 'mb-1 px-2 text-[11px] font-semibold uppercase tracking-wide text-faint';
+const message = (e: unknown) => e instanceof Error ? e.message : 'Request failed.';
+const tabs = ['Changes', 'Context', 'Handoff'] as const;
+export type ChatTab = typeof tabs[number];
+
+function Diff({ text }: { text: string }) {
+  // Keep large diffs bounded in the DOM even when the file has thousands of short lines.
+  const lines = text.split('\n');
+  return <>
+    <pre className="w-max min-w-full font-mono text-[11px] leading-5">{lines.slice(0, 2000).map((line, i) => {
+      const color = line.startsWith('+') ? 'bg-done-soft text-done' : line.startsWith('-') ? 'bg-error-soft text-error'
+        : line.startsWith('@@') ? 'bg-working-soft text-working' : 'text-muted';
+      return <span key={i} className={'block px-3 ' + color}>{line || ' '}</span>;
+    })}</pre>
+    {lines.length > 2000 && <p className="p-3 text-attention">Showing the first 2,000 lines.</p>}
+  </>;
+}
+
+function Changes({ chat }: { chat: ChatSummary }) {
+  const [tree, setTree] = useState<ChatChanges & { selected: string }>();
+  const [selected, select] = useState('');
+  const [refresh, reload] = useState(0);
+  const [error, setError] = useState('');
+  const [loading, setLoading] = useState(true);
+  useEffect(() => {
+    let live = true;
+    setLoading(true);
+    setError('');
+    api.chatChanges(chat.id, selected).then(result => {
+      if (live) setTree({ ...result, selected });
+    }, e => {
+      if (!live) return;
+      if (selected) select('');
+      else { setTree(undefined); setError(message(e)); }
+    }).finally(() => { if (live) setLoading(false); });
+    return () => { live = false; };
+  }, [chat.id, chat.updatedAt, refresh, selected]);
+
+  const diff = !loading && tree?.selected === selected ? tree.diff : undefined;
+  return <>
+    <div className="flex items-center gap-2 border-b border-border px-3 py-2">
+      <div className="min-w-0 flex-1">
+        <h3 className="font-medium">Working tree{tree && ' · ' + tree.files.length}</h3>
+        <p className="truncate text-[11px] text-faint" title={tree?.root ?? chat.cwd}>{tree?.root ?? chat.cwd}</p>
+      </div>
+      <button disabled={loading} className={button} onClick={() => reload(v => v + 1)}>Refresh</button>
+    </div>
+    {error && <p className="p-4 text-muted">{error}</p>}
+    {loading && !tree && <p className="p-4 text-muted">Reading checkout…</p>}
+    {tree && !tree.files.length && <p className="p-4 text-muted">No changes in this checkout.</p>}
+    {!!tree?.files.length && <>
+      <div className={'overflow-y-auto p-2 ' + (selected ? 'max-h-[32%]' : 'flex-1')}>
+        {tree.files.map(f => (
+          <button key={f.path} className={link + ' aria-[current=true]:bg-hover'} aria-current={selected === f.path}
+            onClick={() => select(selected === f.path ? '' : f.path)}>
+            <span className="w-4 shrink-0 whitespace-pre font-mono text-accent" title="Index and working tree">{f.status}</span>
+            <span className="min-w-0 flex-1">
+              <span className="block truncate font-mono" title={f.path}>{f.path}</span>
+              <span className="text-[11px] text-muted">
+                {f.preexisting && 'Pre-existing'}
+                {f.edited && <span className="text-done">{f.preexisting && ' · '}Edited in this chat</span>}
+                {!f.edited && !f.preexisting && 'Working tree'}
+              </span>
+            </span>
+            <Icon name="chevron" size={12} className={selected === f.path ? 'rotate-90' : 'text-faint'} />
+          </button>
+        ))}
+      </div>
+      {selected && <div key={selected} className="min-h-0 flex-1 overflow-auto border-t border-border bg-bg">
+        <h4 className="sticky left-0 break-all border-b border-border bg-panel px-3 py-2 font-medium">{selected}</h4>
+        {loading && <p className="p-3 text-faint">Loading diff…</p>}
+        {diff?.notice && <p className="p-3 text-muted">{diff.notice}</p>}
+        {diff?.staged && <><h4 className="sticky left-0 px-3 py-2 text-muted">Staged</h4><Diff text={diff.staged} /></>}
+        {diff?.unstaged && <><h4 className="sticky left-0 px-3 py-2 text-muted">Unstaged</h4><Diff text={diff.unstaged} /></>}
+      </div>}
+    </>}
+  </>;
+}
+
+function Context({ chat }: { chat: ChatSummary }) {
+  const session = useStore(s => chat.sessionId ? s.sessions[chat.sessionId] : undefined);
+  const memory = useStore(s => s.agentvan);
+  const runs = useStore(s => s.orchestrationRuns);
+  const activate = useStore(s => s.activate);
+  const openRun = useStore(s => s.openOrchestrator);
+  const root = chat.checkoutRoot ?? chat.cwd;
+  const related = Object.values(runs).filter(r => r.cwd === root || r.workspaces?.includes(root))
+    .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+  const scope = memory?.scopes.find(s => s.paths.some(p => root === p || root.startsWith(p + '/')))?.name;
+  const proposals = memory?.memories.filter(m => m.status === 'inbox' && (scope === m.scope ||
+    (chat.sessionId && m.originSessionId === chat.sessionId))) ?? [];
+  const chats = useStore(s => s.chats);
+  const linked = Object.values(chats).filter(c => c.from?.id === chat.id || c.id === chat.from?.id);
+  return <div className="space-y-5 overflow-y-auto p-3">
+    <section>
+      <h3 className={title}>Session context</h3>
+      <p className="px-2 py-1 text-muted">{session?.contextTokens != null ? formatContext(session) + ' tokens' : 'Token count unavailable'}
+        {session?.model && ' · ' + session.model}</p>
+      {session?.hasTranscript ? <>
+        {chat.agent === 'claude-code' ?
+          <button className={link} onClick={() => activate({ kind: 'session', id: session.id, view: 'context' })}>
+            <Icon name="activity" size={15} /> Inspect context
+          </button> : <p className="px-2 py-1 text-faint">Detailed context breakdown is unavailable for this agent.</p>}
+        <button className={link} onClick={() => activate({ kind: 'session', id: session.id })}>
+          <Icon name="chat" size={15} /> Open transcript
+        </button>
+      </> : <p className="p-2 text-faint">Waiting for the session transcript.</p>}
+    </section>
+    <section>
+      <h3 className={title}>Memory</h3>
+      <button className={link} onClick={() => activate({ kind: 'memory', id: REVIEW, reviewIds: proposals.map(m => m.id) })}>
+        <Icon name="memory" size={15} />{proposals.length ? 'Review proposals · ' + proposals.length : 'Memory review history'}
+      </button>
+      <button className={link} onClick={() => activate({ kind: 'memory', id: '' })}>All memories</button>
+    </section>
+    <section>
+      <h3 className={title}>Orchestration</h3>
+      {related.map(run => <button key={run.id} className={link} onClick={() => openRun({ id: run.id })}>
+        <Icon name="orchestration" size={15} className="shrink-0" />
+        <span className="truncate" title={run.goal}>{run.goal}</span><span className="ml-auto text-faint">{run.phase}</span>
+      </button>)}
+      <button className={link} onClick={() => openRun({ cwd: chat.cwd })}><Icon name="plus" size={15} /> New run in this folder</button>
+    </section>
+    {!!linked.length && <section>
+      <h3 className={title}>Linked chats</h3>
+      {linked.map(c => <button key={c.id} onClick={() => activate({ kind: 'chat', id: c.id })} className={link}>
+        <Icon name="switch" size={15} className="shrink-0" />
+        <span className="truncate">{c.id === chat.from?.id ? 'Original' : 'Handoff'} · {c.title}</span>
+      </button>)}
+    </section>}
+  </div>;
+}
+
+function Handoff({ chat, disabled, visible }: { chat: ChatSummary; disabled: boolean; visible: boolean }) {
+  const installed = useStore(s => s.chatAgents);
+  const targets = installed?.filter(a => a !== chat.agent) ?? [];
+  const [selected, select] = useState<ChatAgent>();
+  const [model, setModel] = useState('');
+  const agent = selected ?? targets[0] ?? (chat.agent === 'claude-code' ? 'codex' : 'claude-code');
+  const available = targets.includes(agent);
+  const label = agents[agent];
+  const models = useChatModels(agent, visible && available);
+  const [draft, setDraft] = useState<Awaited<ReturnType<typeof api.chatHandoff>>>();
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [retry, setRetry] = useState<Extract<ChatCommand, { action: 'create' }>>();
+  const running = ['working', 'approval', 'stopping'].includes(chat.status);
+  useEffect(() => {
+    if (!visible || running || !available || draft) return;
+    setError('');
+    let live = true;
+    api.chatHandoff(chat.id).then(d => { if (live) setDraft(d); }, e => { if (live) setError(message(e)); });
+    return () => { live = false; };
+  }, [chat.id, running, available, draft, visible]);
+  async function send() {
+    if (!draft || busy) return;
+    const cmd = retry ?? { action: 'create', agent, cwd: chat.cwd, model, text: draft.prompt,
+      turnId: crypto.randomUUID(), from: { id: chat.id, turnId: draft.turnId } };
+    setBusy(true);
+    setError('');
+    try {
+      const result = await api.chat(cmd);
+      const { active, activate } = useStore.getState();
+      if (active?.kind === 'chat' && active.id === chat.id) activate({ kind: 'chat', id: result.id });
+    } catch (e) {
+      if (!(e instanceof ApiError)) {
+        setRetry(cmd);
+        setError('Delivery uncertain. Retry with the same message ID.');
+      } else { setRetry(undefined); setError(message(e)); }
+    } finally { setBusy(false); }
+  }
+  if (!visible) return null;
+  const stale = draft && draft.turnId !== chat.turnId;
+  return <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-auto p-4">
+    <h3 className="text-sm font-semibold">Hand off to {label}</h3>
+    {!!targets.length && <div className="flex gap-2">
+      <select aria-label="Handoff agent" className="min-w-0 flex-1 rounded-md border border-border bg-panel p-2"
+        disabled={busy || !!retry} value={agent} onChange={e => { select(e.target.value as ChatAgent); setModel(''); }}>
+        {targets.map(target => <option key={target} value={target}>{agents[target]}</option>)}
+      </select>
+      <select aria-label="Handoff model" className="min-w-0 flex-1 rounded-md border border-border bg-panel p-2"
+        disabled={busy || !!retry} value={model} onChange={e => setModel(e.target.value)}>
+        <option value="">Default model</option>
+        {models.map(m => <option key={m.value} value={m.value}>{m.label}</option>)}
+      </select>
+    </div>}
+    <p className="leading-relaxed text-muted">Start a separate chat in this folder. Review the message below and remove sensitive details before sending.</p>
+    {!available ? <p>Install {label} and restart AgentVan to hand off.</p>
+      : running && !retry ? <p>Wait for the current turn to finish.</p>
+      : stale && !retry ? <button className={button} onClick={() => setDraft(undefined)}>Chat changed · Rebuild draft</button>
+      : draft ? <>
+        <textarea aria-label="Handoff message" value={draft.prompt} maxLength={64000} readOnly={busy || !!retry}
+          onChange={e => setDraft({ ...draft, prompt: e.target.value })}
+          className="min-h-36 flex-1 resize-none rounded-lg border border-border bg-bg p-3 text-[13px] leading-relaxed" />
+        <button disabled={busy || disabled || !draft.prompt.trim()} onClick={() => void send()}
+          className="rounded-lg bg-accent px-3 py-2 font-semibold text-accent-text hover:opacity-90 disabled:opacity-50">
+          {retry ? 'Retry handoff' : 'Send to ' + label}
+        </button>
+      </> : !error && <p>Preparing draft…</p>}
+    {error && <p role="alert" className="text-error">{error}</p>}
+  </div>;
+}
+
+export function ChatPanel({ chat, tab, setTab, disabled }: {
+  chat: ChatSummary; tab?: ChatTab; setTab: (tab?: ChatTab) => void; disabled: boolean;
+}) {
+  return <ResizablePanel side="right" label="Chat workspace" open={!!tab} storageKey="agentvan.chatPanelWidth"
+    className="border-l border-border bg-panel text-xs @max-[660px]/workspace:absolute @max-[660px]/workspace:inset-y-0 @max-[660px]/workspace:right-0 @max-[660px]/workspace:z-10">
+    <div className="flex h-12 shrink-0 items-center gap-0.5 overflow-x-auto border-b border-border px-2">
+      {tabs.map(name => <button key={name} aria-pressed={name === tab} onClick={() => setTab(name)}
+        className="rounded-md px-2 py-1.5 font-medium text-muted hover:bg-raised aria-pressed:bg-hover aria-pressed:text-text">{name}</button>)}
+      <button aria-label="Close workspace" className="ml-auto rounded-md p-1 hover:bg-hover" onClick={() => setTab()}><Icon name="close" size={15} /></button>
+    </div>
+    {tab === 'Changes' && <Changes chat={chat} />}
+    {tab === 'Context' && <Context chat={chat} />}
+    <Handoff chat={chat} disabled={disabled} visible={tab === 'Handoff'} />
+  </ResizablePanel>;
+}
+
+export function ChatShell({ cwd, hide }: { cwd: string; hide: () => void }) {
+  const terminals = useStore(s => s.terminals);
+  const [id, setId] = useState(() => Object.values(terminals).find(t => isShellTerminal(t) && t.cwd === cwd)?.id);
+  const shells = Object.values(terminals).filter(t => isShellTerminal(t) && (t.cwd === cwd || t.id === id));
+  const terminal = shells.find(t => t.id === id) ?? shells[0];
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const confirming = useStore(s => !!terminal && s.confirmClose === terminal.id);
+  async function launch() {
+    setBusy(true);
+    setError('');
+    try { setId((await useStore.getState().openShellTerminal(cwd, true)).id); }
+    catch (e) { setError(message(e)); }
+    finally { setBusy(false); }
+  }
+  return <section aria-label="Chat shell" data-side-terminal={terminal?.id}
+    className="flex h-[30vh] min-h-32 shrink-0 flex-col border-t border-border">
+    <div className="flex items-center gap-2 px-3 py-1.5 text-xs">
+      <Icon name="terminal" size={14} />
+      {terminal && <select aria-label="Project shell" className="min-w-0 flex-1 truncate bg-panel" value={terminal.id} onChange={e => setId(e.target.value)}>
+        {shells.map((t, i) => <option key={t.id} value={t.id}>Shell {i + 1} · {t.cwd}</option>)}
+      </select>}
+      <button className={button} disabled={busy} onClick={() => void launch()}>New shell</button>
+      {terminal && <button className={button} onClick={() => useStore.getState().requestClose(terminal.id)}>{confirming ? 'Close?' : 'Close shell'}</button>}
+      <button className="ml-auto p-1" aria-label="Hide shell" onClick={hide}><Icon name="close" size={15} /></button>
+    </div>
+    {error && <p role="alert" className="px-3 text-xs text-error">{error}</p>}
+    {terminal ? <TerminalPane key={terminal.id} terminal={terminal} focused tile={false} sidePanel /> :
+      <p className="m-auto break-all px-4 text-center text-xs text-muted">Start a shell in {cwd}</p>}
+  </section>;
+}

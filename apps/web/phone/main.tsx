@@ -5,6 +5,7 @@ import { AnswerQuestions, Continue } from './Continue.tsx';
 import { api, agents, Unpaired } from './api.ts';
 import { ProjectReview } from './ProjectReview.tsx';
 import { HostStatus } from './HostStatus.tsx';
+import { ChatDetail, ChatList } from './Chats.tsx';
 import { Conversation } from './Conversation.tsx';
 import { SessionStats } from './SessionStats.tsx';
 import { NewTask } from './NewTask.tsx';
@@ -151,6 +152,7 @@ function Review({
 }
 
 type Selection =
+  | { chat: string }
   | { request: string }
   | { session: string }
   | { watch: string }
@@ -259,6 +261,7 @@ function App() {
     if ((watch || launch) && session) select({ session: session.id });
   }, [watch, launch, session]);
   const pending = data?.approvals ?? [];
+  const chat = selection && 'chat' in selection ? data?.chats?.find(c => c.id === selection.chat) : undefined;
   const sessions =
     data?.sessions
       .filter((s) => !pending.some((a) => a.sessionId === s.id))
@@ -320,7 +323,10 @@ function App() {
           >
             {'review' in selection && selection.from ? '‹ Back to session' : '‹ All sessions'}
           </button>
-          {'review' in selection ? (
+          {'chat' in selection ? (
+            chat ? <ChatDetail key={chat.id + chat.grant + chat.turnId} chat={chat} now={data.now} disabled={busy || offline}
+              act={(work, notice) => act(work, notice, true)} /> : <p>Chat no longer shared with this phone.</p>
+          ) : 'review' in selection ? (
             <ProjectReview projects={data.reviews} initial={selection.project} />
           ) : 'compose' in selection ? (
             <NewTask
@@ -464,6 +470,11 @@ function App() {
               })}
             </section>
           )}
+          <ChatList chats={data.chats ?? []} open={id => {
+            select({ chat: id });
+            setNotice('');
+            window.scrollTo(0, 0);
+          }} />
           {!offline && <HostStatus battery={data.battery} usage={data.usage} now={data.now} />}
           <button
             className="row review-link"
@@ -486,7 +497,7 @@ function App() {
               {sessions.map((s) => row(s))}
             </section>
           )}
-          {!data.sessions.length && <p>No open sessions. Start a new task here or open an agent on desktop.</p>}
+          {!data.sessions.length && !data.chats?.length && <p>No open sessions. Start a new task here or open an agent on desktop.</p>}
           <footer>
             {data.subscribed && canPush && (
               <button

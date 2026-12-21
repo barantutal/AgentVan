@@ -69,6 +69,9 @@ export class TerminalManager {
     if (agentKind === 'antigravity' && !(await adapter.detect()).installed) {
       throw new LaunchError('Antigravity CLI is not installed. Install it with: curl -fsSL https://antigravity.google/cli/install.sh | bash');
     }
+    if (req.resumeSessionId && this.store.ownsChat(req.resumeSessionId)) {
+      throw new LaunchError('Open this conversation in Chat Preview.');
+    }
     if (req.resumeSessionId && this.store.getSession(req.resumeSessionId)?.agentKind !== agentKind) throw new LaunchError('Session belongs to a different agent or does not exist.');
 
     if (typeof req.cwd !== 'string' || !req.cwd.trim()) throw new LaunchError('Project directory is required.');

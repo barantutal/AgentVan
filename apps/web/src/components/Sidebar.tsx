@@ -1,3 +1,5 @@
+import { newChatAgent } from '../newSession.ts';
+import { ChatList } from './ChatView.tsx';
 import { fold, isShellTerminal, needsAttention, type SearchResponse, searchTerms, type SessionDTO, type TerminalDTO } from '@agentvan/shared';
 import { type RefObject, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { api } from '../api.ts';
@@ -268,6 +270,7 @@ function useContentSearch(query: string, removedHistory: ReadonlySet<string>): {
 }
 
 function SessionsPanel() {
+  const prefersChat = useStore(s => !!newChatAgent(s.settings, s.chatAgents));
   const sessions = useStore((s) => s.sessions);
   const removedHistory = useStore((s) => s.removedHistory);
   const terminals = useStore((s) => s.terminals);
@@ -413,6 +416,11 @@ function SessionsPanel() {
 
   return (
     <>
+      <button type="button" onClick={() => prefersChat ? useStore.getState().openLauncher() : useStore.getState().activate({ kind: 'chat', id: '' })}
+        className="mx-3 mb-2 flex h-9 shrink-0 items-center gap-2 rounded-lg border border-border px-3 text-[13px] hover:bg-raised">
+        <Icon name={prefersChat ? 'terminal' : 'chat'} size={15} />
+        {prefersChat ? 'New CLI session' : 'New chat'}
+      </button>
       <SearchBox
         value={query}
         onChange={(value) => {
@@ -870,6 +878,7 @@ function Rail({ view }: { view: RailView }) {
   const shellCount = useStore(
     (s) => Object.values(s.terminals).filter((t) => isShellTerminal(t)).length,
   );
+  const approvals = useStore(s => Object.values(s.chats).filter(c => c.status === 'approval').length);
   const orchWaiting = useStore(
     (s) => Object.values(s.orchestrationRuns).filter((r) => r.pendingDecision !== null).length,
   );
@@ -896,6 +905,10 @@ function Rail({ view }: { view: RailView }) {
       badgeTone: 'attention',
       detail: waiting > 0 ? `, ${waiting} ${waiting === 1 ? 'session is' : 'sessions are'} waiting on you` : '',
       title: view === 'sessions' ? `Sessions (click to ${sidebarOpen ? 'hide' : 'show'} sidebar)` : 'Sessions',
+    },
+    {
+      value: 'chat', icon: 'chat', label: 'Chats', title: 'Chats', badge: approvals,
+      badgeTone: 'attention', detail: approvals ? ', needs your input' : '',
     },
     {
       value: 'terminals',
@@ -1048,14 +1061,14 @@ export function Sidebar() {
     };
   }, [loadSleep]);
   const toggleSidebar = useStore((s) => s.toggleSidebar);
-  const openLauncher = useStore((s) => s.openLauncher);
+  const newSession = useStore((s) => s.newSession);
   const openOrchestrator = useStore((s) => s.openOrchestrator);
   const sessionCount = useStore((s) =>
     Object.values(s.sessions).filter((x) => x.messageCount > 0 && !s.removedHistory.has(x.id)).length,
   );
   const orchCount = useStore((s) => Object.keys(s.orchestrationRuns).length);
 
-  const railView: RailView =
+  const railView: RailView = active?.kind === 'chat' ? 'chat' :
     active?.kind === 'memory'
       ? 'memory'
       : active?.kind === 'orchestration'
@@ -1063,7 +1076,7 @@ export function Sidebar() {
         : tabFilter === 'terminals' && !selectedTabGroupId
           ? 'terminals'
           : 'sessions';
-  const sidebarView: 'sessions' | 'orchestration' | 'memory' =
+  const sidebarView: 'sessions' | 'orchestration' | 'memory' | 'chat' = railView === 'chat' ? 'chat' :
     railView === 'memory' ? 'memory' : railView === 'orchestration' ? 'orchestration' : 'sessions';
 
   return (
@@ -1072,7 +1085,7 @@ export function Sidebar() {
       <ResizablePanel side="left" label="Sessions sidebar" open={sidebarOpen} className="shell-dark h-full border-r border-border bg-panel max-[700px]:absolute max-[700px]:left-14 max-[700px]:z-20">
         <div className="flex h-12 shrink-0 items-center gap-2 pl-[18px] pr-3">
           <h1 className="text-[15px] font-semibold">
-            {sidebarView === 'sessions' ? 'Sessions' : sidebarView === 'orchestration' ? 'Orchestrator' : 'Memory'}
+            {sidebarView === 'chat' ? 'Chats' : sidebarView === 'sessions' ? 'Sessions' : sidebarView === 'orchestration' ? 'Orchestrator' : 'Memory'}
           </h1>
           {sidebarView === 'sessions' && sessionCount > 0 && (
             <span className="text-xs tabular-nums text-faint">{sessionCount}</span>
@@ -1084,7 +1097,7 @@ export function Sidebar() {
             {sidebarView === 'sessions' && (
               <button
                 type="button"
-                onClick={() => openLauncher()}
+                onClick={() => newSession()}
                 aria-label="New session"
                 title="New session"
                 className="flex size-8 items-center justify-center rounded-[9px] border border-border bg-bg text-text hover:bg-raised"
@@ -1116,7 +1129,7 @@ export function Sidebar() {
         </div>
 
         <div className="flex min-h-0 flex-1 flex-col">
-          {sidebarView === 'sessions' ? (
+          {sidebarView === 'chat' ? <ChatList /> : sidebarView === 'sessions' ? (
             <SessionsPanel />
           ) : sidebarView === 'orchestration' ? (
             <OrchestrationSidebarPanel />

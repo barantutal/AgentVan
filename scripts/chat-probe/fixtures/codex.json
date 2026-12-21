@@ -1,0 +1,82 @@
+{
+  "provider": "codex",
+  "version": "0.178.0",
+  "core": "passed",
+  "question": "passed",
+  "events": [
+    {
+      "step": "start",
+      "events": [
+        "thread.started"
+      ]
+    },
+    {
+      "step": "remember",
+      "events": [
+        "turn.started",
+        "text.delta",
+        "turn.completed"
+      ]
+    },
+    {
+      "step": "recall",
+      "events": [
+        "turn.started",
+        "text.delta",
+        "turn.completed"
+      ]
+    },
+    {
+      "step": "deny",
+      "events": [
+        "turn.started",
+        "text.delta",
+        "tool.started",
+        "edit.denied",
+        "turn.completed"
+      ]
+    },
+    {
+      "step": "interrupt",
+      "events": [
+        "turn.started",
+        "text.delta",
+        "interrupt.sent",
+        "interrupt.ack",
+        "turn.interrupted"
+      ]
+    },
+    {
+      "step": "loss",
+      "events": [
+        "turn.started",
+        "text.delta",
+        "disconnect.on.delta"
+      ]
+    },
+    {
+      "step": "resume",
+      "events": [
+        "thread.resumed"
+      ]
+    },
+    {
+      "step": "verify",
+      "events": [
+        "turn.started",
+        "text.delta",
+        "turn.completed"
+      ]
+    },
+    {
+      "step": "question",
+      "events": [
+        "turn.started",
+        "question.steered",
+        "answer.ack",
+        "text.delta",
+        "turn.completed"
+      ]
+    }
+  ]
+}

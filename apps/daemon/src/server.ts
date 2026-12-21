@@ -1,3 +1,6 @@
+import { ReviewError } from './chat/changes.ts';
+import { ChatError, type ChatService } from './chat/service.ts';
+import type { ChatCommand } from '@agentvan/shared';
 import type { Devices } from './mobile/devices.ts';
 import { setupMobile } from './mobile/server.ts';
 import type { MemoryReviews } from './memory-review.ts';
@@ -64,6 +67,7 @@ const COOKIE = 'agentvan_token';
 const TERMINAL_ID = /^t[0-9a-f]{8}$/;
 
 export interface ServerDeps {
+  chats?: ChatService;
   accounts: IntegrationAccounts;
   orchestration: Orchestrator;
   reviews: MemoryReviews;
@@ -215,6 +219,8 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
   // --- state ---
 
   const snapshot = (): StateSnapshot => ({
+    chats: deps.chats?.list(),
+    chatAgents: deps.chats?.available(),
     sessions: store.listSessions().map(toSessionDTO),
     removedHistory: store.listRemovedHistory(),
     terminals: store.listTerminals({ openOnly: true }),
@@ -294,6 +300,42 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
   app.post('/api/orchestration/runs/:id', async (req: FastifyRequest<{ Params: { id: string }; Body: Parameters<Orchestrator['action']>[1] }>, reply) => {
     try { return await deps.orchestration.action(req.params.id, req.body); }
     catch (err) { return reply.code(409).send({ error: (err as Error).message }); }
+  });
+
+  app.get<{ Params: { id: string; view: string }; Querystring: { file?: string } }>(
+    '/api/chats/:id/:view', async (req, reply) => {
+      reply.header('cache-control', 'no-store');
+      if (!deps.chats) return reply.code(503).send({ error: 'Chat is unavailable.' });
+      const { id, view } = req.params;
+      try {
+        if (view === 'changes') return await deps.chats.changes(id, req.query.file);
+        if (view === 'handoff') return await deps.chats.handoff(id);
+        return reply.code(404).send({ error: 'Unknown chat view.' });
+      } catch (err) {
+        if (err instanceof ChatError || err instanceof ReviewError) return reply.code(409).send({ error: err.message });
+        throw err;
+      }
+    });
+
+  app.post<{ Body: ChatCommand }>('/api/chats', async (req, reply) => {
+    if (!deps.chats) return reply.code(503).send({ error: 'Chat is unavailable.' });
+    try { return await deps.chats.submit(req.body); }
+    catch (err) {
+      if (err instanceof ChatError) return reply.code(409).send({ error: err.message });
+      throw err;
+    }
+  });
+
+  app.get<{ Params: { id: string } }>('/ws/chat/:id', { websocket: true }, (socket, req) => {
+    if (!deps.chats) return socket.close(1011);
+    try {
+      const off = deps.chats.subscribe(req.params.id, frame => {
+        if (socket.bufferedAmount > 2097152) return socket.close(1013);
+        if (socket.readyState === socket.OPEN) socket.send(JSON.stringify(frame));
+      });
+      socket.on('close', off);
+      socket.on('error', off);
+    } catch { socket.close(1008); }
   });
 
   // --- terminals ---
@@ -687,7 +729,7 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
     const send = (message: ServerMessage) => {
       if (socket.readyState === socket.OPEN) socket.send(JSON.stringify(message));
     };
-    send({ type: 'snapshot', ...snapshot() });
+    send({ type: 'snapshot', settings: settings.get(), ...snapshot() });
     store.on('change', send);
     notifier.panelConnected(socket);
     socket.on('message', (data: Buffer) => {

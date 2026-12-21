@@ -1,3 +1,4 @@
+import type { ChatChanges, ChatCommand, ChatSummary } from '@agentvan/shared';
 import type { ReviewAction, MemoryReview, ReviewSummary, ReviewRequest } from '@agentvan/shared';
 import type {
   DirectiveMode,
@@ -70,8 +71,12 @@ async function request<T>(path: string, init: { method?: string; body?: unknown 
 
 const reviews = '/api/agentvan-memory/reviews';
 export const api = {
+  chat: (body: ChatCommand) => request<ChatSummary>('/api/chats', { method: 'POST', body }),
+  chatChanges: (id: string, file?: string) => request<ChatChanges>(
+    '/api/chats/' + encodeURIComponent(id) + '/changes' + (file ? '?file=' + encodeURIComponent(file) : '')),
+  chatHandoff: (id: string) => request<{ turnId: string; prompt: string }>('/api/chats/' + encodeURIComponent(id) + '/handoff'),
   mobile: () => request<MobileSettings>('/api/mobile'),
-  mobileAction: (action: 'enable' | 'disable' | 'revoke' | 'pause' | 'resume' | 'release' | 'enable-google-reviews' | 'disable-google-reviews' | 'allow-continue' | 'deny-continue' | 'allow-project' | 'remove-project' | 'allow-review' | 'remove-review', options?: { origin?: string; id?: string; project?: string }) =>
+  mobileAction: (action: 'enable' | 'disable' | 'revoke' | 'pause' | 'resume' | 'release' | 'enable-google-reviews' | 'disable-google-reviews' | 'allow-continue' | 'deny-continue' | 'allow-project' | 'remove-project' | 'allow-chat' | 'remove-chat' | 'allow-review' | 'remove-review', options?: { origin?: string; id?: string; project?: string }) =>
     request<MobileSettings>('/api/mobile', { method: 'POST', body: { action, ...options } }),
   mobilePair: () => request<PairingCode>('/api/mobile', { method: 'POST', body: { action: 'pair' } }),
   reviews: () => request<ReviewSummary[]>(reviews),

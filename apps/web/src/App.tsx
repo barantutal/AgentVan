@@ -1,3 +1,4 @@
+import { ChatView } from './components/ChatView.tsx';
 import { DEFAULT_ACTIVE_TAB_WINDOW_MINUTES, isActiveTab, isShellTerminal, needsAttention, type TerminalDTO } from '@agentvan/shared';
 import { type DragEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Icon } from './components/Icon.tsx';
@@ -296,7 +297,7 @@ function Workspace() {
   const mode = useStore((s) => s.mode);
   const setMode = useStore((s) => s.setMode);
   const activate = useStore((s) => s.activate);
-  const openLauncher = useStore((s) => s.openLauncher);
+  const newSession = useStore((s) => s.newSession);
 
   const [draggedId, setDraggedId] = useState<string | null>(null);
   const [dropTarget, setDropTarget] = useState<{ id: string; position: 'before' | 'after' } | null>(null);
@@ -545,6 +546,41 @@ function Workspace() {
     clearDrag();
   };
 
+  const stash = useStore(s => s.stash);
+  const inspector = activeOrchestration ? (
+    <OrchestrationPanel
+      key={`orch:${activeOrchestration.id || 'new'}:${activeOrchestration.cwd ?? ''}`}
+      runId={activeOrchestration.id || undefined}
+      initialCwd={activeOrchestration.cwd}
+      initialGoal={activeOrchestration.goal}
+    />
+  ) : activeMemory !== null ? (
+    <MemoryView id={activeMemory} />
+  ) : active?.kind === 'config' ? (
+    <ProjectConfigView cwd={active.id} />
+  ) : activeSession && active?.kind === 'session' && active.view === 'context' ? (
+    <ContextInspector session={activeSession} />
+  ) : activeSession ? (
+    <TranscriptView session={activeSession} find={activeFind} />
+  ) : null;
+  const chat = active?.kind === 'chat' ? active : inspector && stash?.kind === 'chat' ? stash : null;
+  if (chat) return (
+    <>
+      <div className={inspector ? 'hidden' : 'flex min-w-0 flex-1'}>
+        <ChatView key={chat.id} id={chat.id} />
+      </div>
+      {inspector && (
+        <main className="flex min-w-0 flex-1 flex-col">
+          <div className="flex h-12 shrink-0 items-center border-b border-border px-4">
+            <button onClick={() => activate(chat)} className="flex items-center gap-2 rounded-md px-2 py-1.5 text-xs font-medium text-accent hover:bg-hover">
+              <Icon name="chevron" size={14} className="rotate-180" /> Back to chat
+            </button>
+          </div>
+          {inspector}
+        </main>
+      )}
+    </>
+  );
   return (
     <main className="flex min-w-0 flex-1 flex-col">
       <div className="flex h-12 shrink-0 items-center gap-2 border-b border-border px-3">
@@ -617,7 +653,7 @@ function Workspace() {
             </div>
             <button
               type="button"
-              onClick={() => (isTerminalsTab ? openNewShell() : openLauncher())}
+              onClick={() => (isTerminalsTab ? openNewShell() : newSession())}
               aria-label={isTerminalsTab ? 'New terminal' : 'New session'}
               title={isTerminalsTab ? `New terminal (${IS_MAC ? '⌘T' : 'Ctrl T'})` : `New session (${IS_MAC ? '⌘T' : 'Ctrl T'})`}
               className="flex size-8 shrink-0 items-center justify-center rounded-[8px] text-muted transition-colors hover:bg-raised hover:text-text"
@@ -684,22 +720,7 @@ function Workspace() {
 
       <div className="@container/workspace relative flex min-h-0 flex-1">
         <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
-          {activeOrchestration ? (
-            <OrchestrationPanel
-              key={`orch:${activeOrchestration.id || 'new'}:${activeOrchestration.cwd ?? ''}`}
-              runId={activeOrchestration.id || undefined}
-              initialCwd={activeOrchestration.cwd}
-              initialGoal={activeOrchestration.goal}
-            />
-          ) : activeMemory !== null ? (
-            <MemoryView id={activeMemory} />
-          ) : active?.kind === 'config' ? (
-            <ProjectConfigView cwd={active.id} />
-          ) : activeSession && active?.kind === 'session' && active.view === 'context' ? (
-            <ContextInspector session={activeSession} />
-          ) : activeSession ? (
-            <TranscriptView session={activeSession} find={activeFind} />
-          ) : pinned && (showGrid ? gridTerminals.length === 0 : activeTerminal?.id === pinned.id) ? (
+          {inspector ?? (pinned && (showGrid ? gridTerminals.length === 0 : activeTerminal?.id === pinned.id) ? (
             <div className="m-auto p-4 text-center">
               <p className="text-sm text-muted">This terminal is pinned to the right panel.</p>
               <button type="button" onClick={openInMain} className="mt-2 rounded-md px-3 py-1.5 font-medium text-accent hover:bg-hover">
@@ -766,14 +787,14 @@ function Workspace() {
                 </p>
                 <button
                   type="button"
-                  onClick={() => openLauncher()}
+                  onClick={() => newSession()}
                   className="mt-4 h-9 rounded-md bg-accent px-4 text-sm font-medium text-accent-text hover:bg-working"
                 >
                   New session
                 </button>
               </div>
             </div>
-          )}
+          ))}
         </div>
         {panel.open && (
           <TerminalSidePanel terminal={pinned} onSelect={pinTerminal} onMove={openInMain} onHide={hidePanel}>
@@ -817,7 +838,7 @@ export function App() {
 
   useEffect(() => connect(), []);
 
-  // ⌘T / Ctrl+T opens a new shell terminal in the Terminals tab, or the new session dialog elsewhere;
+  // ⌘T / Ctrl+T opens a new shell terminal in the Terminals tab, or the preferred session view elsewhere;
   // ⌘W / Ctrl+W asks to close the active terminal, a second press closes it;
   // ⌘B (macOS) or Ctrl+Shift+B (non-Mac) toggles the sidebar (leaving Ctrl+B free for tmux);
   // ⌘/ or Ctrl+/ toggles the keyboard shortcuts dialog.
@@ -851,10 +872,10 @@ export function App() {
       const state = useStore.getState();
       if (state.launcher || state.settingsOpen || state.shortcutsOpen || document.querySelector('dialog[open]')) return;
       if (key === 't') {
-        if (state.tabFilter === 'terminals' && !state.selectedTabGroupId) {
+        if (state.active?.kind !== 'chat' && state.tabFilter === 'terminals' && !state.selectedTabGroupId) {
           state.openShellLauncher();
         } else {
-          state.openLauncher();
+          state.newSession();
         }
       } else {
         const panel = e.target instanceof Element ? e.target.closest<HTMLElement>('[data-side-terminal]') : null;

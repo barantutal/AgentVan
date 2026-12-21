@@ -42,7 +42,8 @@ export function showNotification(n: AgentVanNotification): void {
   const looking =
     !document.hidden &&
     document.hasFocus() &&
-    ((n.terminalId && active?.kind === 'terminal' && active.id === n.terminalId) ||
+    ((active?.kind === 'chat' && n.chatId === active.id) ||
+      (n.terminalId && active?.kind === 'terminal' && active.id === n.terminalId) ||
       (active?.kind === 'session' && active.id === n.sessionId));
   if (looking) return;
 
@@ -63,7 +64,7 @@ export function showNotification(n: AgentVanNotification): void {
     const terminalOpen = n.terminalId && useStore.getState().terminals[n.terminalId];
     useStore
       .getState()
-      .activate(terminalOpen && n.terminalId ? { kind: 'terminal', id: n.terminalId } : { kind: 'session', id: n.sessionId });
+      .activate(n.chatId ? { kind: 'chat', id: n.chatId } : terminalOpen && n.terminalId ? { kind: 'terminal', id: n.terminalId } : { kind: 'session', id: n.sessionId });
     notification.close();
   };
 }

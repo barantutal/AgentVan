@@ -1,5 +1,7 @@
 import {
   isShellTerminal,
+  type ChatAgent,
+  type ChatSummary,
   type EpisodeInfoDTO,
   type EventsClientMessage,
   type IndexingState,
@@ -18,6 +20,7 @@ import {
 } from '@agentvan/shared';
 import { create } from 'zustand';
 import { ApiError, api, wsUrl } from './api.ts';
+import { newChatAgent } from './newSession.ts';
 import { notificationState, showNotification } from './notifications.ts';
 
 /** Search match to highlight in the transcript */
@@ -32,6 +35,7 @@ export interface Find {
  * memory entry. An empty memory id is the overview screen.
  */
 export type Pane =
+  | { kind: 'chat'; id: string }
   | { kind: 'terminal'; id: string }
   | { kind: 'session'; id: string; find?: Find; view?: 'context' }
   /** Project settings; the id is the project directory */
@@ -42,7 +46,7 @@ export type Pane =
 
 export type AgentTabFilter = 'all' | 'active' | 'pinned' | 'hidden';
 export type TabFilter = AgentTabFilter | 'terminals';
-export type RailView = 'sessions' | 'terminals' | 'orchestration' | 'memory';
+export type RailView = 'chat' | 'sessions' | 'terminals' | 'orchestration' | 'memory';
 
 export interface TabGroup {
   id: string;
@@ -52,6 +56,7 @@ export interface TabGroup {
 }
 
 export interface LauncherPreset {
+  agent?: LaunchAgent;
   kind?: 'shell';
   cwd?: string;
   resumeSessionId?: string;
@@ -66,6 +71,9 @@ export interface LauncherPreset {
 interface State {
   auth: 'checking' | 'ok' | 'unauthorized';
   connected: boolean;
+  receivedSnapshot: boolean;
+  chats: Record<string, ChatSummary>;
+  chatAgents?: ChatAgent[];
   sessions: Record<string, SessionDTO>;
   removedHistory: ReadonlySet<string>;
   terminals: Record<string, TerminalDTO>;
@@ -148,11 +156,12 @@ interface State {
   setSettings(settings: SettingsDTO): void;
   loadSleep(): Promise<void>;
   setSleepDisabled(disabled: boolean): Promise<void>;
+  newSession(): void;
   openLauncher(preset?: LauncherPreset): void;
   closeLauncher(): void;
   openAgentTerminal(request: LaunchRequest, groupId: string | null): Promise<TerminalDTO>;
-  /** Opens a new plain shell terminal (backed by tmux) and focuses it in the Terminals tab. */
-  openShellTerminal(cwd: string): Promise<TerminalDTO>;
+  /** Opens a new plain shell terminal (backed by tmux) and focuses it unless opened in a drawer. */
+  openShellTerminal(cwd: string, background?: boolean): Promise<TerminalDTO>;
   openShellLauncher(): void;
   setSettingsOpen(open: boolean): void;
   setShortcutsOpen(open: boolean): void;
@@ -164,6 +173,15 @@ interface State {
 
 /** The moment a warning dismissal is tied to: changes when the session calls the model again. */
 export const contextStamp = (session: SessionDTO) => session.lastModelCallAt ?? session.lastActivityAt ?? '';
+
+const CHAT_KEY = 'agentvan.chat';
+function restoredChat(): Pane | null {
+  try {
+    const id = sessionStorage.getItem(CHAT_KEY);
+    if (id !== null) return { kind: 'chat', id };
+  } catch { /* Storage is optional. */ }
+  return null;
+}
 
 const MODE_KEY = 'agentvan.mode';
 const SIDEBAR_OPEN_KEY = 'agentvan.sidebarOpen';
@@ -294,7 +312,9 @@ const initialTabFilter = savedTabFilter();
 export const useStore = create<State>((set, get) => ({
   auth: 'checking',
   connected: false,
+  receivedSnapshot: false,
   sessions: {},
+  chats: {},
   removedHistory: new Set(),
   terminals: {},
   indexing: { done: 0, total: 0, running: false },
@@ -444,6 +464,11 @@ export const useStore = create<State>((set, get) => ({
   },
   activate(active) {
     const state = get();
+    if (state.active?.kind === 'chat' && (active?.kind === 'memory' || active?.kind === 'session')) {
+      set({ active, stash: state.active });
+      return;
+    }
+    if (state.stash?.kind === 'chat' && (active?.kind === 'chat' || active?.kind === 'terminal')) set({ stash: null });
     if (active?.kind === 'terminal') {
       const terminal = state.terminals[active.id];
       if (terminal && isShellTerminal(terminal)) {
@@ -514,7 +539,7 @@ export const useStore = create<State>((set, get) => ({
   showSidebar(view) {
     const state = get();
     const { active, stash, sidebarOpen, setSidebarOpen, orchestrationRuns } = state;
-    const currentView: RailView =
+    const currentView: RailView = active?.kind === 'chat' ? 'chat' :
       active?.kind === 'memory'
         ? 'memory'
         : active?.kind === 'orchestration'
@@ -524,6 +549,11 @@ export const useStore = create<State>((set, get) => ({
             : 'sessions';
     if (view === currentView) {
       if (view !== 'terminals') setSidebarOpen(!sidebarOpen);
+      return;
+    }
+    if (view === 'chat') {
+      setSidebarOpen(true);
+      set({ active: stash?.kind === 'chat' ? stash : { kind: 'chat', id: '' }, stash: active?.kind === 'terminal' ? active : null });
       return;
     }
     if (view === 'terminals') {
@@ -567,7 +597,7 @@ export const useStore = create<State>((set, get) => ({
     const preferred = state.lastAgentTerminalId ? agents.find((t) => t.id === state.lastAgentTerminalId) : undefined;
     const first = preferred ? ({ kind: 'terminal', id: preferred.id } as const) : firstVisibleTerminalPane(nextState);
     // The terminal left behind may have closed or belong to another view.
-    const back = currentView !== 'terminals' && isCompatibleStash(stash, nextState) ? stash : null;
+    const back = currentView !== 'terminals' && stash?.kind !== 'chat' && isCompatibleStash(stash, nextState) ? stash : null;
     set({ tabFilter: nextFilter, active: back ?? first, stash: null });
   },
   openOrchestrator(preset = {}) {
@@ -646,6 +676,14 @@ export const useStore = create<State>((set, get) => ({
       void api.sleepState().then((sleep) => set({ sleep }), () => {});
     }
   },
+  newSession() {
+    const state = get();
+    if (newChatAgent(state.settings, state.chatAgents)) {
+      state.activate({ kind: 'chat', id: '' });
+    } else {
+      state.openLauncher();
+    }
+  },
   openLauncher(preset = {}) {
     set({ launcher: preset });
   },
@@ -686,13 +724,14 @@ export const useStore = create<State>((set, get) => ({
       ?? (state.lastAgentTerminalId ? state.terminals[state.lastAgentTerminalId]?.cwd : undefined);
     state.openLauncher({ kind: 'shell', cwd });
   },
-  async openShellTerminal(cwd) {
+  async openShellTerminal(cwd, background) {
     const { terminal } = await api.launch({ agentKind: 'shell', cwd });
-    persistTabFilter('terminals');
+    if (!background) persistTabFilter('terminals');
     set((state) => {
       const terminals = { ...state.terminals, [terminal.id]: terminal };
       const tabOrder = reconcileTabOrder(terminals, state.tabOrder);
       persistTabOrder(tabOrder);
+      if (background) return { terminals, tabOrder };
       return {
         terminals,
         tabOrder,
@@ -825,6 +864,8 @@ function applySnapshot(snapshot: StateSnapshot) {
     persistTabOrder(tabOrder);
     // If the active terminal is gone or nothing is selected, switch to the first open terminal for the current view.
     let active = visiblePane(state.active, removedHistory);
+    if (!active && !state.receivedSnapshot) active = restoredChat();
+    if (active?.kind === 'chat' && active.id && !snapshot.chats?.some(c => c.id === active?.id)) active = { kind: 'chat', id: '' };
     if (active?.kind === 'terminal' && !terminals[active.id]) active = null;
     if (!active) {
       active = firstVisibleTerminalPane({
@@ -836,11 +877,20 @@ function applySnapshot(snapshot: StateSnapshot) {
         hiddenTabs: state.hiddenTabs,
       });
     }
+    // Only start in the composer on the first empty workspace. Reconnects preserve the current view.
+    if (!active && !state.receivedSnapshot && !snapshot.terminals.length && state.tabFilter === 'all'
+      && !state.selectedTabGroupId && newChatAgent(snapshot.settings, snapshot.chatAgents)) {
+      active = { kind: 'chat', id: '' };
+    }
     const lastAgent = state.lastAgentTerminalId ? terminals[state.lastAgentTerminalId] : undefined;
     const lastShell = state.lastShellTerminalId ? terminals[state.lastShellTerminalId] : undefined;
     const lastAgentTerminalId = lastAgent && !isShellTerminal(lastAgent) ? lastAgent.id : null;
     const lastShellTerminalId = lastShell && isShellTerminal(lastShell) ? lastShell.id : null;
     return {
+      receivedSnapshot: true,
+      settings: snapshot.settings ?? state.settings,
+      chats: index(snapshot.chats ?? []),
+      chatAgents: snapshot.chatAgents,
       sessions: index(snapshot.sessions),
       removedHistory,
       terminals,
@@ -862,8 +912,12 @@ function applySnapshot(snapshot: StateSnapshot) {
 
 function applyMessage(message: ServerMessage) {
   switch (message.type) {
+    case 'chat':
+      useStore.setState(state => ({ chats: { ...state.chats, [message.chat.id]: message.chat } }));
+      return;
     case 'snapshot':
       applySnapshot(message);
+      if (!message.settings) void useStore.getState().loadSettings();
       return;
     case 'session':
       useStore.setState((state) => ({ sessions: { ...state.sessions, [message.session.id]: message.session } }));
@@ -959,6 +1013,13 @@ export function announceNotificationSupport(): void {
 export function connect(): void {
   if (started) return;
   started = true;
+  useStore.subscribe(({ active }, previous) => {
+    if (previous.active === active) return;
+    try {
+      if (active?.kind === 'chat') sessionStorage.setItem(CHAT_KEY, active.id);
+      else sessionStorage.removeItem(CHAT_KEY);
+    } catch { /* Storage is optional. */ }
+  });
   let delay = 500;
   // Permission can also be changed later from the browser's site settings.
   void navigator.permissions
@@ -977,7 +1038,6 @@ export function connect(): void {
       announceNotificationSupport();
       // The pending-review count shows in the sidebar, so load it even before the memory tab is opened.
       void useStore.getState().loadAgentVan();
-      void useStore.getState().loadSettings();
       void useStore.getState().loadSleep();
       void useStore.getState().loadOrchestrationRuns();
     };

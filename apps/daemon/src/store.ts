@@ -183,6 +183,10 @@ export class Store extends EventEmitter<{ change: [ServerMessage] }> {
     return parseJson<TranscriptSummary['usage']>(raw ?? null);
   }
 
+  ownsChat(id: string): boolean {
+    return Boolean(this.db.prepare("SELECT 1 FROM chats WHERE id = ? OR json_extract(summary, '$.sessionId') = ?").get(id, id));
+  }
+
   listRemovedHistory(): string[] {
     return this.db.prepare<[], string>('SELECT session_id FROM removed_history').pluck().all();
   }

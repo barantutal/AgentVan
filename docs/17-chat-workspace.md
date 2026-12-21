@@ -1,0 +1,37 @@
+# 17 — Chat workspace
+
+**Phase 3 · 2026-12-21** · [AgentVan 1.0 roadmap](13-agentvan-1.md)
+
+Open a conversation in Chats and select **Changes** in the header. The right panel has three tabs. Drag its edge to resize it. The terminal icon toggles a separate bottom drawer.
+
+## Changes
+
+Select a path to inspect its staged and unstaged changes. The root shown above the list is the Git checkout containing the chat folder, including when the folder is a subdirectory of a linked worktree. The panel refreshes on chat state changes. Choose **Refresh** after editing files elsewhere.
+
+- **Pre-existing** marks a path already changed when a new chat started.
+- **Edited in this chat** marks a path the provider reported successfully editing after an approval. Both labels can apply. These labels describe the file's history. Other people or tools may have changed any line in the current diff.
+- **Working tree** covers everything else, including changes of unknown origin in older chats.
+
+The authenticated endpoint derives the checkout from the stored chat, rechecks Git status and accepts only a listed literal path. Review is read-only. The daemon saves paths and flags for attribution. It reads current diffs on demand. Git is optional for chatting. A missing baseline leaves earlier changes unattributed.
+
+The list allows up to 5,000 files and 1 MiB of status output. Renames appear as deletion and addition. Submodules are excluded. Preview limits are 128 KiB per diff or untracked file and 2,000 rendered lines per section. Untracked links and special files are skipped.
+
+## Context and shell
+
+**Context** shows available token counts and links to the native transcript. Claude Code also supports the [detailed context inspector](08-context-inspector.md). Review matching inbox proposals or open [memory review](12-memory-review.md) history. Opening the panel never approves a memory or injects it into chat.
+
+The panel links to [orchestration runs](11-orchestration.md) associated with the checkout or a recorded worker workspace. Choose **Back to chat** to return with the message draft intact. A new run starts at setup and retains the usual approval gates.
+
+Choose **Shell** and **New shell** to start a tmux shell in the chat folder. Hide the drawer to leave the shell running. Confirm **Close shell** to end it. Manual commands run with your shell permissions.
+
+## Handoff
+
+Wait for the current turn to finish. **Handoff** prepares an editable message locally from the first and recent conversation turns plus a short Git status when available. It uses the existing secret masker. Review it for sensitive details and edit the task before sending.
+
+Choose an installed chat agent and model. Sending starts a separate thread in the same directory. Only the reviewed message is submitted as the first prompt. The daemon checks the source turn, directory and target agent. A changed source turn requires a fresh draft. Delivery retries reuse the same message ID. **Original chat** and **Context → Linked chats** connect the threads across reloads.
+
+## Verification
+
+Run `npm run check`. The [worktree tests](../apps/daemon/src/chat/changes.test.ts) exercise isolation, mixed staging, path restrictions and attribution. The [chat tests](../apps/daemon/src/chat/service.test.ts) cover stale handoffs, retries and source continuity.
+
+Live checks used macOS Chrome and development Electron, a disposable linked Git worktree and an orchestration plan generated with a fixture provider. Claude Code and Codex each edited a file with approval, then handed off to the other agent. Checks included switching to the run and back, opening memory review and the context inspector, checking the shell directory, reloading a linked chat and preserving attribution after daemon restart. Packaged and Linux builds were outside these checks.

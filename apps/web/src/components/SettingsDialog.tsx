@@ -181,6 +181,14 @@ export function SettingsDialog() {
           <legend className="mb-1.5 text-[13px] font-medium">New session defaults</legend>
           <div className="grid grid-cols-2 gap-3">
             <SettingSelect
+              id="settings-launch-surface"
+              label="Open new sessions in"
+              value={settings?.launchSurface}
+              disabled={!settings?.launchSurface || saving}
+              options={[{ value: 'chat', label: 'Chat' }, { value: 'terminal', label: 'Terminal' }]}
+              onChange={(value) => void update({ launchSurface: value as SettingsDTO['launchSurface'] })}
+            />
+            <SettingSelect
               id="settings-launch-agent"
               label="Agent"
               value={settings?.launchAgent}
@@ -234,8 +242,8 @@ export function SettingsDialog() {
             />
           </div>
           <p className="mt-1.5 text-[11.5px] leading-snug text-faint">
-            The "New session" window opens with these choices; you can still change them for each session. Permission
-            mode applies to every agent, model, effort and load profile to Claude Code.
+            Chat uses the selected agent and Claude Code model. Gemini and agents without Chat support open in Terminal.
+            Permission mode, effort, load profile and Codex display apply to Terminal only.
             {settings && (
               <> {PROFILES.find((p) => p.value === settings.launchProfile)?.hint}</>
             )}

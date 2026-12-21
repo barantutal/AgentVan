@@ -2,6 +2,7 @@ import type { ReactNode } from 'react';
 
 /** The panel's line icons; color comes from the text (currentColor). */
 export type IconName =
+  | 'chat'
   | 'sessions'
   | 'orchestration'
   | 'memory'
@@ -37,6 +38,7 @@ export type IconName =
   | 'help';
 
 const ICON_PATHS: Record<IconName, ReactNode> = {
+  chat: <path d="M6 4h12a3 3 0 0 1 3 3v8a3 3 0 0 1-3 3h-8l-6 3v-4a3 3 0 0 1-1-2V7a3 3 0 0 1 3-3ZM8 9h8M8 13h5" />,
   sessions: (
     <>
       <path d="M12 3l1.7 5.3L19 10l-5.3 1.7L12 17l-1.7-5.3L5 10l5.3-1.7L12 3z" />

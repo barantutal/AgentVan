@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process';
-import { type AgentVanNotification, type AgentEvent, needsAttention, type NotificationKind } from '@agentvan/shared';
+import { type ChatRequest, type ChatSummary, type AgentVanNotification, type AgentEvent, needsAttention, type NotificationKind } from '@agentvan/shared';
 import type { Settings } from './settings.ts';
 import type { StatusState } from './status.ts';
 import { type SessionRow, type Store, toSessionDTO } from './store.ts';
@@ -131,6 +131,20 @@ export class Notifier {
 
   panelClosed(key: object): void {
     this.panels.delete(key);
+  }
+
+  chatRequest(chat: ChatSummary, request: ChatRequest): void {
+    if (!this.settings.get().notifyAttention) return;
+    const kind = request.tool === 'AskUserQuestion' ? 'question' : 'permission';
+    const project = chat.cwd.split('/').filter(Boolean).pop() ?? 'AgentVan';
+    const agent = chat.agent === 'codex' ? 'Codex' : chat.agent === 'antigravity' ? 'Antigravity' : 'Claude Code';
+    // Keep patch contents and answers out of OS notification previews.
+    const notification: AgentVanNotification = {
+      chatId: chat.id, sessionId: chat.sessionId ?? chat.id, terminalId: null, kind, repeat: false,
+      title: agent + ' · ' + LABEL[kind], body: oneLine(project + ' · ' + chat.title, 100),
+    };
+    this.store.emit('change', { type: 'notify', notification });
+    if (![...this.panels.values()].some(Boolean)) this.native(notification);
   }
 
   /** Called by the session service after each live event has been applied. */

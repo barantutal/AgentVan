@@ -112,3 +112,24 @@ test('notifier: settings turn kinds off', () => {
   assert.equal(f.sent.length, 1);
   assert.throws(() => f.settings.update({ notifyAttention: 'yes' }));
 });
+
+test('chat approval and question notifications route to the local chat and respect preferences', () => {
+  const { native, sent, notifier, settings } = fixture();
+  const chat = { id: 'local', sessionId: SID, agent: 'codex', title: 'Review', cwd: '/example/shop', model: '',
+    turnId: 'turn', status: 'approval', updatedAt: AT } as const;
+  notifier.chatRequest(chat, { id: 'edit', tool: 'Patch', changes: [{ kind: 'add', path: 'file', diff: 'private-data' }] });
+  assert.equal(native.length, 1);
+  assert.equal(sent[0]!.chatId, 'local');
+  assert.equal(sent[0]!.kind, 'permission');
+  assert.doesNotMatch(sent[0]!.body, /private-data/);
+  const panel = {};
+  notifier.panelConnected(panel);
+  notifier.panelCapability(panel, true);
+  const question = { id: 'q', tool: 'AskUserQuestion' as const, question: { text: 'Pick', options: ['Blue'] } };
+  notifier.chatRequest(chat, question);
+  assert.equal(sent[1]!.kind, 'question');
+  assert.equal(native.length, 1);
+  settings.update({ notifyAttention: false });
+  notifier.chatRequest(chat, question);
+  assert.equal(sent.length, 2);
+});

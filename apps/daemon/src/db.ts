@@ -175,6 +175,25 @@ const MIGRATIONS: string[] = [
     DELETE FROM episodes_fts WHERE rowid = old.rowid;
   END;
   `,
+  `
+  CREATE TABLE chats (
+    id TEXT PRIMARY KEY,
+    summary TEXT NOT NULL
+  );
+  CREATE TABLE chat_turns (
+    id TEXT PRIMARY KEY,
+    chat_id TEXT NOT NULL REFERENCES chats(id),
+    data TEXT NOT NULL
+  );
+  CREATE INDEX chat_turns_by_chat ON chat_turns(chat_id);
+  `,
+  `CREATE TABLE chat_files (
+    chat_id TEXT NOT NULL REFERENCES chats(id) ON DELETE CASCADE,
+    path TEXT NOT NULL,
+    preexisting INTEGER NOT NULL DEFAULT 0,
+    edited INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY(chat_id, path)
+  );`,
 ];
 
 // Only index fields visible on the summary card. A damaged cache entry must not prevent startup.

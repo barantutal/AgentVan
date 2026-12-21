@@ -10,12 +10,13 @@ import { batteryMonitor } from './battery.ts';
 import { toSessionDTO } from '../store.ts';
 import { reviewRoutes, type ReviewDeps } from './review.ts';
 import { taskRoutes, type TaskDeps } from './tasks.ts';
+import { chatRoutes } from './chats.ts';
 import { Continue, promptText } from './continue.ts';
 import { Approvals } from './approvals.ts';
 import { Devices, LIFETIME, projectNames, subscription, validOrigin } from './devices.ts';
 
 const COOKIE = '__Host-agentvan_phone';
-type Deps = Pick<ServerDeps, 'store' | 'sessions' | 'search' | 'config'> &
+type Deps = Pick<ServerDeps, 'store' | 'sessions' | 'search' | 'config' | 'chats'> &
   TaskDeps &
   ReviewDeps & {
     devices?: Devices;
@@ -96,6 +97,7 @@ export async function phoneServer(
       });
       const identify = (req: FastifyRequest) =>
         devices.origin === origin ? devices.identify(req.cookies[COOKIE]) : undefined;
+      const phoneChats = chatRoutes(api, deps.chats, devices, identify);
       taskRoutes(api, deps, identify);
       reviewRoutes(api, deps, identify);
       api.get('/state', async (req): Promise<PhoneState> => {
@@ -111,6 +113,7 @@ export async function phoneServer(
         for (const s of sessions)
           s.watchId = device.watches?.find((w) => w.session === s.id && w.terminal === s.terminalId)?.key;
         return {
+          chats: phoneChats(device),
           reviews: projectNames(reviews),
           sessions,
           canContinue: !!device.canContinue,
@@ -256,12 +259,13 @@ export function setupMobile(app: FastifyInstance, deps: Deps) {
       routing: devices.routing,
       googleReviews: devices.googleReviews,
       pending: approvals.list().length,
-      devices: devices.active.map(({ id, name, paired, push, canContinue, projects, reviews }) => ({
+      devices: devices.active.map(({ id, name, paired, push, canContinue, projects, reviews, chatProjects }) => ({
         id,
         name,
         paired,
         subscribed: !!push,
         canContinue: !!canContinue,
+        chatProjects: (chatProjects ?? []).map(({ id, path }) => ({ id, path })),
         reviews: (reviews ?? []).map(({ id, path }) => ({ id, path })),
         projects: (projects ?? []).map(({ id, path }) => ({ id, path })),
       })),
@@ -292,25 +296,24 @@ export function setupMobile(app: FastifyInstance, deps: Deps) {
           devices.setContinue(id, action === 'allow-continue');
         } else if (
           server &&
-          (action === 'allow-project' || action === 'allow-review') &&
+          (action === 'allow-project' || action === 'allow-review' || action === 'allow-chat') &&
           id &&
           typeof project === 'string'
         ) {
-          const review = action === 'allow-review';
-          if (
-            !path.isAbsolute(project) ||
-            (!deps.store.listSessions().some((row) => toSessionDTO(row).projectCwd === project) &&
-              !(review && deps.orchestration?.summaries().some((run) => run.cwd === project))) ||
-            !devices.allowProject(id, project, review ? 'reviews' : 'projects')
-          )
+          const scope = action === 'allow-chat' ? 'chatProjects' : action === 'allow-review' ? 'reviews' : 'projects';
+          const known = scope === 'chatProjects'
+            ? deps.chats?.list().some(c => c.cwd === project)
+            : deps.store.listSessions().some(row => toSessionDTO(row).projectCwd === project) ||
+              (scope === 'reviews' && deps.orchestration?.summaries().some(run => run.cwd === project));
+          if (!path.isAbsolute(project) || !known || !devices.allowProject(id, project, scope))
             return reply.code(400).send({ error: 'Choose an available project from your history.' });
         } else if (
           server &&
-          (action === 'remove-project' || action === 'remove-review') &&
+          (action === 'remove-project' || action === 'remove-review' || action === 'remove-chat') &&
           id &&
           typeof project === 'string'
         ) {
-          devices.removeProject(id, project, action === 'remove-review' ? 'reviews' : 'projects');
+          devices.removeProject(id, project, action === 'remove-chat' ? 'chatProjects' : action === 'remove-review' ? 'reviews' : 'projects');
         } else if (server && action === 'revoke' && id) {
           devices.revoke(id);
           if (!devices.active.length) approvals.release();

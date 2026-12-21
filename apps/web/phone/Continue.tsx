@@ -84,7 +84,7 @@ export function Continue({
   disabled,
   send,
 }: {
-  session: PhoneSession;
+  session: Pick<PhoneSession, 'action'>;
   disabled: boolean;
   send: (text?: string) => Promise<boolean>;
 }) {

@@ -14,6 +14,7 @@ type Device = {
   paired: number;
   hash: string;
   canContinue?: boolean;
+  chatProjects?: Project[];
   projects?: Project[];
   reviews?: Project[];
   push?: PushSubscription;
@@ -191,7 +192,7 @@ export class Devices {
     this.save({ ...this.data!, devices: this.active.map((d) => (d.id === id ? { ...d, canContinue } : d)) });
   }
 
-  allowProject(id: string, cwd: string, scope: 'projects' | 'reviews' = 'projects') {
+  allowProject(id: string, cwd: string, scope: 'projects' | 'reviews' | 'chatProjects' = 'projects') {
     const device = this.active.find((d) => d.id === id);
     if (!device) return false;
     let real: string;
@@ -208,7 +209,7 @@ export class Devices {
     return true;
   }
 
-  removeProject(id: string, project: string, scope: 'projects' | 'reviews' = 'projects') {
+  removeProject(id: string, project: string, scope: 'projects' | 'reviews' | 'chatProjects' = 'projects') {
     this.save({
       ...this.data!,
       devices: this.active.map((d) => (d.id === id ? { ...d, [scope]: d[scope]?.filter((p) => p.id !== project) } : d)),
