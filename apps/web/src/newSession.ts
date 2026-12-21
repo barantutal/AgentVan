@@ -17,10 +17,10 @@ export function chatDefaults(settings?: Defaults | null, available?: readonly Ch
   return { agent, model: agent === 'claude-code' ? settings?.launchModel ?? '' : '' };
 }
 
-// A missing profile on an existing Claude chat represents Files. Never upgrade it implicitly.
-export function chatToolProfile(agent: ChatAgent, isNew: boolean, permission: ChatPermission, selected?: ChatToolProfile): ChatToolProfile {
+// A missing profile on an existing chat represents Claude Files or Codex Local.
+export function chatToolProfile(isNew: boolean, permission: ChatPermission, selected?: ChatToolProfile): ChatToolProfile {
   if (permission === 'deny-edits') return 'files';
-  return selected ?? (isNew && agent === 'claude-code' ? 'full' : 'files');
+  return selected ?? (isNew ? 'full' : 'files');
 }
 
 /** Chat-owned native sessions return to their writer. A CLI session gets a reviewable draft. */

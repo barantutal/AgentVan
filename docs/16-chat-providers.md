@@ -34,7 +34,7 @@ Review the tool name, input and project folder before choosing **Allow once** or
 
 ## Codex tool profiles
 
-Use the picker beside permissions to change tools for the next message in a new or existing chat. The same selection applies to queued follow-ups. **Read only** locks the picker to Local. Older clients without a selection use Local.
+New desktop and web chats preselect **Full**. Confirm its use on first send or select another profile. Use the picker beside permissions to change tools for the next message in a new or existing chat. The same selection applies to queued follow-ups. **Read only** locks the picker to Local. Older clients without a selection use Local.
 
 Codex 0.178 preserves disabled subagents when resuming or forking a thread. Switching from Local or Core to Lean or Full starts a new native Codex thread inside the same AgentVan chat. AgentVan sends bounded excerpts of the first and last five turns and the current request. Earlier messages stay visible in Chat. Reattach files needed in the new thread. If startup fails before Codex confirms the new thread, the previous thread and profile remain available. When continuing a terminal session with subagents disabled, use the summary option to start with subagents.
 
