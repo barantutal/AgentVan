@@ -2,7 +2,13 @@
 // Design: docs/01-adapter-and-event-model.md
 
 export type AgentKind = 'claude-code' | 'codex' | 'gemini' | 'antigravity' | 'shell' | (string & {});
-export interface AgentModelChoice { value: string; label: string; efforts: string[] }
+export interface AgentModelChoice {
+  value: string;
+  label: string;
+  efforts: string[];
+  /** The model offers a faster service tier */
+  fast?: boolean;
+}
 export interface AgentStatusDTO { kind: LaunchAgent; installed: boolean; version?: string }
 
 export const GEMINI_MODEL_CHOICES: ReadonlyArray<AgentModelChoice> = [

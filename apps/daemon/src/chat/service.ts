@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { EventEmitter } from 'node:events';
 import {
-  MODEL_CHOICES, type ChatAgent, type ChatChanges, type ChatCommand, type ChatFrame, type ChatRequest,
+  EFFORT_CHOICES, MODEL_CHOICES, type ChatAgent, type ChatChanges, type ChatCommand, type ChatFrame, type ChatRequest,
   type ChatStatus, type ChatSummary, type ChatTurn, type TranscriptItem,
 } from '@agentvan/shared';
 import type { SessionSource } from './source.ts';
@@ -319,7 +319,8 @@ export class ChatService {
       if (existing.agent !== agent || (cmd.action === 'create' &&
           (existing.source?.id !== cmd.source?.id || existing.source?.mode !== cmd.source?.mode ||
            existing.source?.revision !== cmd.source?.revision || existing.from?.id !== cmd.from?.id || existing.from?.turnId !== cmd.from?.turnId ||
-           existing.model !== cmd.model || typeof cmd.cwd !== 'string' || existing.cwd !== projectDirectory(cmd.cwd)))) {
+           existing.model !== cmd.model || (existing.effort ?? '') !== (cmd.effort ?? '') || !!existing.fast !== !!cmd.fast ||
+           typeof cmd.cwd !== 'string' || existing.cwd !== projectDirectory(cmd.cwd)))) {
         throw new ChatError(stale);
       }
       return existing;
@@ -334,6 +335,14 @@ export class ChatService {
       if (typeof cmd.model !== 'string' || (cmd.model !== '' && (agent === 'claude-code'
         ? !MODEL_CHOICES.some(m => m.value === cmd.model)
         : !/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,99}$/.test(cmd.model)))) throw new ChatError('Invalid model.');
+      // Antigravity selects effort through the model ID. Only Codex exposes a faster tier to its app server.
+      const effort = cmd.effort ?? '';
+      if (typeof effort !== 'string' || (effort !== '' && (agent === 'antigravity' || (agent === 'claude-code'
+        ? !EFFORT_CHOICES.some(e => e.value === effort)
+        : !/^[a-z]{1,16}$/.test(effort))))) throw new ChatError('Invalid effort.');
+      if ((cmd.fast !== undefined && typeof cmd.fast !== 'boolean') || (cmd.fast && agent !== 'codex')) {
+        throw new ChatError('Invalid speed.');
+      }
       let source: ChatSummary['source'];
       if (cmd.source !== undefined) {
         const { id, mode, revision } = cmd.source ?? {};
@@ -364,6 +373,7 @@ export class ChatService {
       chat = {
         source, from, permission, checkoutRoot: baseline?.root,
         id, agent, sessionId: agent === 'claude-code' ? id : undefined, cwd, model: cmd.model,
+        effort: effort || undefined, fast: cmd.fast || undefined,
         title: (cmd.text.trim() || files.info.map(f => f.name).join(', ')).replace(/\s+/g, ' ').slice(0, 90), turnId: cmd.turnId, status: 'working', updatedAt: now(),
       };
     } else {

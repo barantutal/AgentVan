@@ -42,6 +42,7 @@ export function claudeChat(bin: string): ChatProvider {
       '--safe-mode', '--restricted', '--strict-mcp-config', '--disable-slash-commands',
       '--tools', chat.permission === 'deny-edits' ? 'Read,Glob,Grep,AskUserQuestion' : 'Read,Glob,Grep,Edit,Write,AskUserQuestion',
       ...(chat.model ? ['--model', chat.model] : []),
+      ...(chat.effort ? ['--effort', chat.effort] : []),
       ...(fork ? ['--resume', fork, '--fork-session'] : []),
       resume ? '--resume' : '--session-id', chat.id,
     ], { env, cwd: chat.cwd, stdio: ['pipe', 'pipe', 'ignore'] });

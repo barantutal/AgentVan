@@ -3,13 +3,14 @@ import { memo, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { api, ApiError, wsUrl } from '../api.ts';
 import { activityLabel, groupActivity } from '../chatActivity.ts';
 import { chatDefaults } from '../newSession.ts';
-import { agents, useChatModels } from '../chatModels.ts';
+import { agents, chatEffort, chatModelId, effortChoices, effortLabel, useAgentModels } from '../chatModels.ts';
 import { EarlierMessages, OriginalSession, SourceEditor, type SessionDraft } from './SessionChat.tsx';
 import { projectLabels, relativeTime, sessionTitle } from '../format.ts';
 import { useStore } from '../store.ts';
 import { AttachButton, CheckoutPicker, DraftFiles, PermissionPicker, useAttachments } from './ChatComposer.tsx';
 import { ChatPanel, ChatShell, type ChatTab } from './ChatWorkspace.tsx';
 import { Icon } from './Icon.tsx';
+import { ModelPicker, type ModelChoice } from './ModelPicker.tsx';
 import { Item } from './TranscriptView.tsx';
 
 
@@ -237,7 +238,7 @@ export function ChatView({ id, origin }: { id: string; origin?: SessionDraft }) 
     const source = chatAgents?.find(a => a === origin?.session.agentKind);
     return source ? { agent: source, model: source === 'claude-code' ? settings?.launchModel ?? '' : '' } : defaults;
   });
-  const [model, setModel] = useState(initial.model);
+  const [choice, setChoice] = useState<ModelChoice>({ model: initial.model, effort: '', fast: false });
   const [selected, setSelected] = useState<ChatAgent>(initial.agent);
   const installed = useStore(s => s.chatAgents);
   const [projects, setProjects] = useState<ProjectDTO[]>([]);
@@ -263,7 +264,10 @@ export function ChatView({ id, origin }: { id: string; origin?: SessionDraft }) 
   const fork = !!canFork && !preferSummary;
   const message = origin && !fork ? [summary.trim(), text.trim()].filter(Boolean).join('\n\n') : text;
   const available = (kind: ChatAgent) => installed?.includes(kind) ?? kind === 'claude-code';
-  const models = useChatModels(agent, !id);
+  const models = useAgentModels(agent, !id);
+  // Models load after the first render, so settle the effort and speed against the list when sending.
+  const effort = chatEffort(agent, effortChoices(agent, models, choice.model), choice.effort);
+  const fast = choice.fast && !!models.find(m => m.value === choice.model)?.fast;
   const missingSession = chat?.status === 'error' && !chat.sessionId;
   const running = chat && ['working', 'approval', 'stopping'].includes(chat.status);
   const disabled = busy || (id ? !online : !connected);
@@ -316,7 +320,8 @@ export function ChatView({ id, origin }: { id: string; origin?: SessionDraft }) 
     const source = origin && { id: origin.session.id, revision: origin.preview.revision,
       mode: fork ? 'fork' as const : 'summary' as const };
     void command(chat ? { action: 'send', id, previous: chat.turnId, ...prompt } :
-      { action: 'create', agent, cwd: cwd.trim(), model, source, ...prompt });
+      { action: 'create', agent, cwd: cwd.trim(), model: chatModelId(agent, choice.model, effort),
+        effort: agent === 'antigravity' ? undefined : effort || undefined, fast: fast || undefined, source, ...prompt });
   }
 
   return (
@@ -423,29 +428,18 @@ export function ChatView({ id, origin }: { id: string; origin?: SessionDraft }) 
               }} />
             <div className="flex items-center gap-1.5">
               <AttachButton draft={draft} disabled={locked} />
-              {!id ? <>
-                <select disabled={locked} aria-label="Agent" className="min-w-0 max-w-[35%] rounded-lg border border-border bg-panel px-2 py-1.5 text-xs"
-                  value={agent} onChange={e => {
-                    if (e.target.value === 'gemini') {
-                      useStore.getState().openLauncher({ agent: 'gemini', cwd: cwd || undefined, prompt: text,
-                        note: 'Gemini Chat is awaiting live verification. Continue in an interactive terminal.' });
-                      return;
-                    }
-                    setSelected(e.target.value as ChatAgent);
-                    setModel('');
-                    setError('');
-                  }}>
-                  <option value="claude-code" disabled={!available('claude-code')}>Claude Code{!available('claude-code') && ' (not installed)'}</option>
-                  <option value="codex" disabled={!available('codex')}>Codex{!available('codex') && (installed ? ' (not installed)' : ' (restart required)')}</option>
-                  <option value="antigravity" disabled={!available('antigravity')}>Antigravity{!available('antigravity') && ' (unavailable)'}</option>
-                  {!origin && <option value="gemini" disabled={!!draft.files.length}>Gemini · Open terminal…</option>}
-                </select>
-                <select disabled={locked} aria-label="Model" className="min-w-0 max-w-[36%] rounded-lg border border-border bg-panel px-2 py-1.5 text-xs" value={model} onChange={e => setModel(e.target.value)}>
-                  <option value="">Default model</option>
-                  {models.map(m => <option key={m.value} value={m.value}>{m.label}</option>)}
-                </select>
-              </> : <span className="truncate px-1 text-xs text-muted" title={chat?.cwd}>
-                {label} · {models.find(m => m.value === chat?.model)?.label ?? (chat?.model || 'Default')}
+              {!id ? <ModelPicker agent={agent} models={models} value={{ ...choice, effort, fast }} change={setChoice} disabled={locked}
+                available={available} missing={kind => kind === 'antigravity' ? '(unavailable)' : kind === 'codex' && !installed ? '(restart required)' : '(not installed)'}
+                selectAgent={kind => {
+                  setSelected(kind);
+                  setChoice({ model: '', effort: '', fast: false });
+                  setError('');
+                }}
+                openGemini={origin ? undefined : !draft.files.length && (() => useStore.getState().openLauncher({ agent: 'gemini', cwd: cwd || undefined, prompt: text,
+                  note: 'Gemini Chat is awaiting live verification. Continue in an interactive terminal.' }))} />
+              : <span className="truncate px-1 text-xs text-muted" title={chat?.cwd}>
+                {[label, models.find(m => m.value === chat?.model)?.label ?? (chat?.model || 'Default'),
+                  chat?.effort && effortLabel(chat.effort), chat?.fast && 'Fast'].filter(Boolean).join(' · ')}
               </span>}
               <div className="ml-auto flex shrink-0 items-center gap-3">
                 {running ? <button className={button} disabled={disabled || chat.status === 'stopping'} onClick={() => void command({ action: 'stop', id, turnId: chat.turnId })}>Stop</button> :

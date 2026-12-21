@@ -1,0 +1,208 @@
+import type { AgentModelChoice, ChatAgent } from '@agentvan/shared';
+import { type KeyboardEvent, useRef, useState } from 'react';
+import { agents, chatEffort, effortChoices, effortLabel } from '../chatModels.ts';
+import { Dropdown } from './Dropdown.tsx';
+import { Icon } from './Icon.tsx';
+
+export interface ModelChoice { model: string; effort: string; fast: boolean }
+
+const tiles: Record<ChatAgent | 'gemini', { mark: string; tone: string }> = {
+  'claude-code': { mark: 'C', tone: 'bg-attention-soft text-attention' },
+  codex: { mark: 'X', tone: 'bg-done-soft text-done' },
+  antigravity: { mark: 'A', tone: 'bg-working-soft text-working' },
+  gemini: { mark: 'G', tone: 'bg-raised text-muted' },
+};
+
+function Tile({ kind, small }: { kind: ChatAgent | 'gemini'; small?: boolean }) {
+  return <span aria-hidden className={`flex shrink-0 items-center justify-center rounded-md font-semibold ${tiles[kind].tone} ${small ? 'size-4 text-[10px]' : 'size-6 text-xs'}`}>
+    {tiles[kind].mark}
+  </span>;
+}
+
+const row = 'flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-[13px] hover:bg-hover focus-visible:bg-hover focus-visible:outline-none aria-checked:bg-hover';
+const segment = 'flex items-center gap-1 rounded-md px-2 py-1 text-xs text-muted hover:text-text focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent aria-checked:bg-hover aria-checked:font-medium aria-checked:text-text disabled:opacity-40 disabled:hover:text-muted';
+
+/** Agent, model, reasoning effort and speed for a new chat, in one menu. */
+export function ModelPicker({ agent, models, value, change, selectAgent, available, missing, openGemini, disabled }: {
+  agent: ChatAgent;
+  /** Models of the selected agent, one entry per family */
+  models: readonly AgentModelChoice[];
+  value: ModelChoice;
+  change: (next: ModelChoice) => void;
+  selectAgent: (agent: ChatAgent) => void;
+  available: (agent: ChatAgent) => boolean;
+  /** Why an unavailable agent cannot be chosen */
+  missing: (agent: ChatAgent) => string;
+  /** Gemini has no chat yet; this continues in a terminal. Absent or false hides or disables the entry. */
+  openGemini?: (() => void) | false;
+  disabled: boolean;
+}) {
+  const [query, setQuery] = useState('');
+  const search = useRef<HTMLInputElement>(null);
+  const { model, effort, fast } = value;
+  const current = models.find(m => m.value === model);
+  const efforts = effortChoices(agent, models, model);
+  const canFast = !!current?.fast;
+  const words = query.trim().toLowerCase();
+  const shown = models.filter(m => !words || m.label.toLowerCase().includes(words) || m.value.toLowerCase().includes(words));
+  const modelLabel = current?.label ?? (model || 'Default model');
+  const mod = /Mac|iPhone|iPad/.test(navigator.platform) ? '⌘' : 'Ctrl ';
+
+  function pick(next: string, close: () => void) {
+    const options = effortChoices(agent, models, next);
+    change({ model: next, effort: chatEffort(agent, options, effort), fast: fast && !!models.find(m => m.value === next)?.fast });
+    setQuery('');
+    if (!options.length) close();
+  }
+
+  function onKeyDown(event: KeyboardEvent<HTMLDivElement>, close: () => void) {
+    const inSearch = event.target === search.current;
+    const digit = (event.metaKey || event.ctrlKey) && !event.altKey && /^[1-9]$/.test(event.key) ? shown[+event.key - 1] : undefined;
+    if (digit) {
+      event.preventDefault();
+      return pick(digit.value, close);
+    }
+    if (inSearch && event.key === 'Enter' && !event.nativeEvent.isComposing) {
+      event.preventDefault();
+      if (words && shown[0]) pick(shown[0].value, close);
+      return;
+    }
+    const vertical = event.key === 'ArrowDown' || event.key === 'ArrowUp';
+    const sideways = !inSearch && (event.key === 'ArrowLeft' || event.key === 'ArrowRight');
+    if (!vertical && !sideways) return;
+    // Arrow keys stay inside one column; left and right cross between columns.
+    event.preventDefault();
+    event.stopPropagation();
+    const columns = [...event.currentTarget.querySelectorAll<HTMLElement>('[data-column]')];
+    const items = (column?: Element | null) => [...column?.querySelectorAll<HTMLElement>('[data-menu-item]:not(:disabled)') ?? []];
+    const column = (event.target as HTMLElement).closest('[data-column]');
+    if (sideways) {
+      const step = event.key === 'ArrowRight' ? 1 : -1;
+      for (let at = columns.indexOf(column as HTMLElement) + step; columns[at]; at += step) {
+        const list = items(columns[at]);
+        if (list.length) return (list.find(i => i.getAttribute('aria-checked') === 'true') ?? list[0])!.focus();
+      }
+      return;
+    }
+    const list = items(column);
+    const at = list.indexOf(event.target as HTMLElement);
+    if (inSearch) list[event.key === 'ArrowDown' ? 0 : list.length - 1]?.focus();
+    else if (event.key === 'ArrowUp' && at === 0 && column?.contains(search.current)) search.current?.focus();
+    else list[(at + (event.key === 'ArrowDown' ? 1 : -1) + list.length) % list.length]?.focus();
+  }
+
+  const summary = [modelLabel, effort && efforts.length ? effortLabel(effort) : ''].filter(Boolean).join(' · ');
+  if (disabled) {
+    // The popover trigger cannot be disabled in place; show the choice without the menu.
+    return <span className="flex min-w-0 items-center gap-1.5 rounded-lg border border-border bg-panel px-2 py-1.5 text-xs opacity-50">
+      <Tile kind={agent} small /><span className="truncate">{agents[agent]} · {summary}</span>
+    </span>;
+  }
+  return (
+    <Dropdown
+      label="Agent and model"
+      triggerClassName="flex min-w-0 items-center gap-1.5 rounded-lg border border-border bg-panel px-2 py-1.5 text-xs hover:bg-raised aria-expanded:border-accent/70 aria-expanded:bg-raised"
+      menuClassName="w-[560px] max-w-[calc(100vw-16px)] overflow-hidden! p-0!"
+      onOpenChange={opened => {
+        setQuery('');
+        if (opened) search.current?.focus();
+      }}
+      trigger={<>
+        <Tile kind={agent} small />
+        <span className="truncate"><span className="hidden @min-[520px]/chat:inline">{agents[agent]} · </span>{summary}</span>
+        {fast && canFast && <Icon name="bolt" size={12} className="text-attention" />}
+        <Icon name="chevron" size={11} className="rotate-90 text-faint" />
+      </>}
+    >
+      {close => (
+        <div onKeyDown={event => onKeyDown(event, close)}>
+          <div className="flex h-[288px]">
+            <div data-column role="group" aria-label="Agent" className="flex w-12 shrink-0 flex-col items-center gap-1 border-r border-border py-2">
+              {(Object.keys(agents) as ChatAgent[]).map(kind => (
+                <button key={kind} type="button" role="menuitemradio" data-menu-item aria-checked={kind === agent}
+                  aria-label={agents[kind]} title={available(kind) ? agents[kind] : `${agents[kind]} ${missing(kind)}`}
+                  disabled={!available(kind)} onClick={() => { if (kind !== agent) selectAgent(kind); setQuery(''); search.current?.focus(); }}
+                  className="group relative flex size-9 items-center justify-center rounded-lg hover:bg-hover focus-visible:bg-hover focus-visible:outline-none disabled:opacity-35">
+                  <Tile kind={kind} />
+                  <span className="absolute -right-1.5 h-5 w-0.5 rounded-full bg-accent opacity-0 group-aria-checked:opacity-100" />
+                </button>
+              ))}
+              {openGemini !== undefined && (
+                <button type="button" role="menuitem" data-menu-item aria-label="Gemini, opens a terminal" title="Gemini · Open terminal…"
+                  disabled={!openGemini} onClick={() => { close(); if (openGemini) openGemini(); }}
+                  className="mt-auto flex size-9 items-center justify-center rounded-lg hover:bg-hover focus-visible:bg-hover focus-visible:outline-none disabled:opacity-35">
+                  <Tile kind="gemini" />
+                </button>
+              )}
+            </div>
+            <div data-column className="flex min-w-0 flex-1 flex-col">
+              <label className="mx-2 mt-1 flex items-center gap-2 border-b border-border px-1 py-2 text-faint focus-within:border-accent">
+                <Icon name="search" size={14} />
+                <input ref={search} value={query} onChange={e => setQuery(e.target.value)} aria-label="Search models"
+                  placeholder={`Search ${agents[agent]} models…`} spellCheck={false} autoComplete="off"
+                  className="focus-visible:outline-none! min-w-0 flex-1 bg-transparent text-[13px] text-text outline-none placeholder:text-faint" />
+              </label>
+              <div role="group" aria-label="Model" className="min-h-0 flex-1 overflow-y-auto p-1.5">
+                {!words && (
+                  <button type="button" role="menuitemradio" data-menu-item aria-checked={!model} className={row} onClick={() => pick('', close)}>
+                    <span className="min-w-0 flex-1 truncate">Default model
+                      <span className="ml-2 text-[11.5px] text-faint">set in the CLI</span></span>
+                    {!model && <Icon name="check" size={14} className="text-accent" />}
+                  </button>
+                )}
+                {shown.map((m, index) => (
+                  <button key={m.value} type="button" role="menuitemradio" data-menu-item aria-checked={m.value === model}
+                    className={row} onClick={() => pick(m.value, close)}>
+                    <Tile kind={agent} small />
+                    <span className="min-w-0 flex-1 truncate" title={m.value}>{m.label}</span>
+                    {m.fast && <span title="Fast tier available"><Icon name="bolt" size={12} className="text-faint" /></span>}
+                    {m.value === model && <Icon name="check" size={14} className="text-accent" />}
+                    {index < 9 && <kbd className="shrink-0 rounded bg-raised px-1.5 py-0.5 font-sans text-[10.5px] tabular-nums text-faint">{mod}{index + 1}</kbd>}
+                  </button>
+                ))}
+                {!shown.length && <p className="px-2 py-3 text-xs leading-relaxed text-faint">
+                  {words ? 'No matching models.' : `${agents[agent]} has not reported its models yet. The CLI default is used.`}
+                </p>}
+              </div>
+            </div>
+            <div data-column role="group" aria-label="Reasoning effort" className="flex w-40 shrink-0 flex-col border-l border-border">
+              <div className="flex items-baseline justify-between gap-2 px-3 pb-1 pt-3 text-xs">
+                <span className="text-muted">Reasoning</span>
+                <span className="truncate text-faint" title={modelLabel}>{current?.label ?? 'Default'}</span>
+              </div>
+              <div className="min-h-0 flex-1 overflow-y-auto p-1.5">
+                {efforts.length > 0 && agent !== 'antigravity' && (
+                  <button type="button" role="menuitemradio" data-menu-item aria-checked={!effort} className={row}
+                    onClick={() => { change({ ...value, effort: '' }); close(); }}>
+                    <span className="flex-1">Default</span>
+                    {!effort && <Icon name="check" size={14} className="text-accent" />}
+                  </button>
+                )}
+                {efforts.map(level => (
+                  <button key={level} type="button" role="menuitemradio" data-menu-item aria-checked={level === effort} className={row}
+                    onClick={() => { change({ ...value, effort: level }); close(); }}>
+                    <span className="flex-1">{effortLabel(level)}</span>
+                    {level === effort && <Icon name="check" size={14} className="text-accent" />}
+                  </button>
+                ))}
+                {!efforts.length && <p className="px-2 py-2 text-xs leading-relaxed text-faint">
+                  {model ? 'This model has a fixed reasoning level.' : 'Choose a model to set its reasoning level.'}
+                </p>}
+              </div>
+            </div>
+          </div>
+          <div className="flex items-center gap-3 border-t border-border px-2 py-1.5">
+            <div role="radiogroup" aria-label="Speed" className="flex gap-0.5 rounded-lg border border-border p-0.5"
+              title={canFast ? 'Fast runs on the priority tier and uses more of your plan' : 'A faster tier is not available for this choice'}>
+              <button type="button" role="radio" aria-checked={!fast || !canFast} className={segment}
+                onClick={() => change({ ...value, fast: false })}>Standard</button>
+              <button type="button" role="radio" aria-checked={fast && canFast} disabled={!canFast} className={segment}
+                onClick={() => change({ ...value, fast: true })}><Icon name="bolt" size={12} /> Fast</button>
+            </div>
+            <span className="ml-auto truncate px-1 text-[11.5px] text-faint">Applies to the whole chat</span>
+          </div>
+        </div>
+      )}
+    </Dropdown>
+  );
+}

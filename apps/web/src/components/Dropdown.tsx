@@ -15,6 +15,7 @@ export function Dropdown({
   menuClassName = '',
   matchWidth = false,
   autoFocus = false,
+  onOpenChange,
   children,
 }: {
   /** Accessible name of the trigger and menu */
@@ -25,6 +26,8 @@ export function Dropdown({
   /** The menu is at least as wide as the trigger */
   matchWidth?: boolean;
   autoFocus?: boolean;
+  /** Called after the menu opens (and has taken focus) or closes */
+  onOpenChange?: (open: boolean) => void;
   children: (close: () => void) => ReactNode;
 }) {
   const id = useId();
@@ -32,6 +35,8 @@ export function Dropdown({
   const menuRef = useRef<HTMLDivElement>(null);
   const [open, setOpen] = useState(false);
   const close = () => menuRef.current?.hidePopover();
+  const notify = useRef(onOpenChange);
+  notify.current = onOpenChange;
 
   useEffect(() => {
     const menu = menuRef.current;
@@ -39,7 +44,7 @@ export function Dropdown({
     const onToggle = (event: Event) => {
       const opened = (event as ToggleEvent).newState === 'open';
       setOpen(opened);
-      if (!opened || !triggerRef.current) return;
+      if (!opened || !triggerRef.current) return notify.current?.(opened);
       // Placed below the trigger; flipped above when there is no room, and kept inside the window.
       const t = triggerRef.current.getBoundingClientRect();
       if (matchWidth) menu.style.minWidth = `${t.width}px`;
@@ -51,6 +56,7 @@ export function Dropdown({
       menu.style.left = `${left}px`;
       const items = [...menu.querySelectorAll<HTMLElement>(ITEM_SELECTOR)];
       (items.find((i) => i.getAttribute('aria-checked') === 'true') ?? items[0])?.focus();
+      notify.current?.(true);
     };
     menu.addEventListener('toggle', onToggle);
     return () => menu.removeEventListener('toggle', onToggle);

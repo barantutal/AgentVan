@@ -48,6 +48,10 @@ export interface ChatSummary {
   checkoutRoot?: string;
   permission?: ChatPermission;
   model: string;
+  /** Reasoning effort chosen at creation; the agent's default if absent. Antigravity encodes it in `model`. */
+  effort?: string;
+  /** Codex priority service tier */
+  fast?: boolean;
   title: string;
   updatedAt: string;
   turnId: string;
@@ -89,7 +93,7 @@ interface ChatPrompt {
 }
 
 export type ChatCommand =
-  | (ChatPrompt & { action: 'create'; source?: ChatSource; agent?: ChatAgent; from?: ChatSummary['from']; cwd: string; model: string })
+  | (ChatPrompt & { action: 'create'; source?: ChatSource; agent?: ChatAgent; from?: ChatSummary['from']; cwd: string; model: string; effort?: string; fast?: boolean })
   | (ChatPrompt & { action: 'send'; id: string; previous: string })
   | { action: 'stop'; id: string; turnId: string }
   | { action: 'decide'; id: string; turnId: string; requestId: string; allow: boolean; answer?: string };

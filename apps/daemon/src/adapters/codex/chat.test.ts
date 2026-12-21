@@ -149,3 +149,14 @@ test('Codex forks only the first turn, then resumes the copy and rejects a reuse
   assert(!bad.sent.some(m => m.method === 'turn/start'));
   assert.equal(bad.events.at(-1)?.type, 'end');
 });
+
+test('Codex sends the chosen effort with the turn and the priority tier with the thread', () => {
+  const plain = fixture();
+  plain.begin();
+  assert.equal(plain.sent.find(m => m.method === 'thread/start').params.serviceTier, undefined);
+  assert.equal(plain.sent.find(m => m.method === 'turn/start').params.effort, undefined);
+  const tuned = fixture({ effort: 'high', fast: true, sessionId: 'native' });
+  tuned.begin();
+  assert.equal(tuned.sent.find(m => m.method === 'thread/resume').params.serviceTier, 'priority');
+  assert.equal(tuned.sent.find(m => m.method === 'turn/start').params.effort, 'high');
+});

@@ -343,3 +343,23 @@ test('summary continuation sends only the reviewed text and never attaches raw s
     assert.equal(service.page(chat.id).turns[0]?.history, undefined);
   } finally { service.close(); }
 });
+
+test('chat stores a supported effort and speed and rejects the rest before launch', t => {
+  const { calls, service, create } = fixture(t);
+  const next = () => ({ ...create, turnId: randomUUID() });
+  for (const change of [{ effort: 'turbo' }, { effort: 5 }, { fast: true }, { fast: 'yes' },
+    { agent: 'codex', effort: '--x' }, { agent: 'antigravity', effort: 'high' }]) {
+    assert.throws(() => service.command({ ...next(), ...change } as ChatCommand), ChatError);
+  }
+  assert.equal(calls.length, 0);
+  const claude = service.command({ ...next(), model: 'opus', effort: 'xhigh' });
+  assert.deepEqual([claude.effort, claude.fast], ['xhigh', undefined]);
+  const cmd = { ...next(), agent: 'codex', model: 'gpt-example', effort: 'minimal', fast: true } as const;
+  const codex = service.command(cmd);
+  assert.deepEqual([codex.effort, codex.fast], ['minimal', true]);
+  // A retry must describe the same chat.
+  assert.equal(service.command(cmd).id, codex.id);
+  assert.throws(() => service.command({ ...cmd, effort: 'high' }), ChatError);
+  assert.throws(() => service.command({ ...cmd, fast: false }), ChatError);
+  assert.equal(calls.length, 2);
+});

@@ -77,6 +77,7 @@ export function codexProtocol(chat: ChatSummary, text: string, send: Send, emit:
       const servers = Object.keys(result.config.mcp_servers ?? {});
       call('thread', fork ? 'thread/fork' : chat.sessionId ? 'thread/resume' : 'thread/start', {
         cwd: chat.cwd, model: chat.model || undefined, modelProvider: 'openai',
+        serviceTier: chat.fast ? 'priority' : undefined,
         ...(fork || chat.sessionId ? { threadId: fork ?? chat.sessionId, excludeTurns: true } : {}),
         approvalPolicy: 'on-request', approvalsReviewer: 'user', sandbox: 'read-only',
         config: { mcp_servers: Object.fromEntries(servers.map(name => [name, { enabled: false }])) },
@@ -92,7 +93,8 @@ export function codexProtocol(chat: ChatSummary, text: string, send: Send, emit:
       threadId = actual;
       emit({ type: 'session', id: actual });
       const pictures = images.map(({ mime, data }) => ({ type: 'image', url: 'data:' + mime + ';base64,' + data }));
-      call('turn', 'turn/start', { threadId, input: [...input(text), ...pictures], clientUserMessageId: chat.turnId });
+      call('turn', 'turn/start', { threadId, input: [...input(text), ...pictures], clientUserMessageId: chat.turnId,
+        effort: chat.effort || undefined });
     } else if (id === 'turn') {
       if (!result.turn?.id || (turnId && result.turn.id !== turnId)) return finish('Unexpected Codex turn.');
       turnId = result.turn.id;
