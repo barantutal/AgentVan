@@ -11,14 +11,31 @@ Select an installed agent and a model when starting a chat. The daemon binds tha
 | Login | Local Claude Code login | ChatGPT login with OpenAI as the model provider |
 | Model choices | Claude aliases | Local Codex model cache, CLI default if unavailable |
 | Project inspection | Read, Glob, Grep | Commands in the read-only sandbox |
-| File decisions | Edit and Write previews | One-time approval for a displayed patch, including all affected files |
-| Questions | Single-choice tool input | Single-choice server request or a question embedded in an agent message |
+| File decisions | Edit and Write previews | Review a patch with all affected files |
+| Elevated commands and access | Unavailable | Supervised mode on desktop and web. One command, eligible saved command rules or a turn-scoped access grant |
+| Questions | Single or multiple selections and custom answers | Direct forms respect the other-answer flag. Asynchronous questions use turn steering |
+| During a turn | Queue text follow-ups | Queue text follow-ups or steer the current turn |
+| Permission modes | Ask before edits, Read only, Accept edits | Also Supervised (default), Auto and one-turn Full access |
+
+## Project permissions
+
+Use the sliders beside the permission picker to change the default for new chats with this agent in this directory. Full access is excluded. A manual selection takes priority. Handoffs retain their separate conservative policy. Project identity includes the canonical folder, device, inode, creation time and provider. Another checkout has separate settings.
+
+A reviewed request can create a rule for a Claude Edit or a single Codex update to one existing regular project file. Links, moves, additions, deletions, Write and multi-file patches need separate review in manual modes. A file rule covers future edits to the path, including new content on a different branch. Codex can remember selected Git inspections or package scripts such as `npm run check`. Commands must match the original command string, working folder, environment ID and reason. Network approval targets and additional permission profiles are excluded. A changed script can still execute new code under the same command.
+
+The daemon checks rules in SQLite for each eligible request and answers the individual provider callback. This works across new provider processes and daemon restarts. It adds a project rule marker to history. Revoking an approval affects subsequent requests. Read only continues to block mutations, and Ask before edits blocks command escalation. Auto and Full access follow the provider's own policies.
 
 ## Ownership and recovery
 
 The [controller](../apps/daemon/src/chat/service.ts) stores the Codex thread ID before submitting the first prompt. Existing Claude chats default to their original agent and session ID. The terminal launcher checks both identifiers to prevent a second AgentVan writer. The native index remains the source for History. Codex can record a choice as another user message when the answer is sent through `turn/steer`.
 
-On reconnect, the client replaces its view with a snapshot. A second tab can observe a pending decision. The first valid response consumes it. Approval requires the local chat, turn and request IDs to match. The [Codex adapter](../apps/daemon/src/adapters/codex/chat.ts) also checks the native thread, turn and patch item. Changed patches, directory grants and command escalations cannot be approved through this UI. The adapter verifies manual review, a read-only sandbox and disabled sandbox network access before sending prompts.
+On reconnect, the client replaces its view with a snapshot. A second tab can observe a pending decision. The first valid response consumes it. Approval requires the local chat, turn and request IDs to match. The [Codex adapter](../apps/daemon/src/adapters/codex/chat.ts) also checks the native thread, turn and patch item. Changed patches and patch directory grants cannot be approved. In Supervised mode the daemon validates the command or the entire requested permission profile and keeps the original request in memory. Approvals require an explicit scope. An unknown access type or incomplete command is blocked automatically. The adapter checks the returned sandbox, approval policy and reviewer against the requested mode before sending the prompt. Auto uses Codex auto review. Full access requires explicit confirmation and resets to Supervised on completion, error, stop or recovery. Accept edits uses the same project path checks as phone file review. It sends other paths to manual review.
+
+Each question form is validated as a whole. The daemon maps selected indexes to the original labels, rejects duplicate or mismatched answers and limits custom text to 1,000 characters. Secret or unsupported forms are skipped. While the web chat stays open, an intervening approval preserves the background question draft. Submitted questions and answers are saved in the turn. Custom replies accept up to four attachments across the form. Text goes into the provider answer as JSON data. Image references point to private temporary files available for the current turn. The agent must open the image to see it. The chat history shows attachment names and sizes after the files expire.
+
+Up to ten follow-ups can wait in a turn. A successful turn starts the oldest one and passes on the rest. A stop, failure or daemon restart leaves them unsent. Codex steering uses the active provider turn ID and waits for its acknowledgement before appending the message. Neither message path answers an approval.
+
+Each request has a ten-minute deadline. Blocking requests appear before asynchronous questions. Only the current request is actionable. Resolving or cancelling a request leaves the others queued. Expiration of the last blocking request with no other decisions pending interrupts the turn.
 
 Questions and approvals appear at the top of **Chats**. Attention notifications follow the existing settings. Clicking a panel notification opens the local chat. Native fallback delivery depends on the desktop environment. A timeout, stop or daemon restart invalidates the outstanding decision. Check the working tree before resuming with a new prompt. If the provider never created a thread or cannot restore it, start a new chat. An interrupted turn may lose partial text since its last checkpoint.
 

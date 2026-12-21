@@ -1168,8 +1168,8 @@ test('Continue answers a single listed choice, stops a live turn and rejects sta
   devices.allowProject(device, cwd, 'chatProjects');
   devices.setContinue(device, true);
   let answer: string | undefined;
-  send({ type: 'request', request: { tool: 'AskUserQuestion', id: 'q', question: { text: 'Color?', options: ['Blue'] } },
-    answer: (_, text) => { answer = text; } });
+  send({ type: 'request', request: { tool: 'AskUserQuestion', id: 'q', questions: [{ id: 'q', question: 'Color?', options: ['Blue'].map(label => ({ label })), multiSelect: false, allowCustom: false }] },
+    answer: (_, text) => { answer = text?.[0]?.[0]; } });
   const decision = { action: 'decide', requestId: 'q', allow: true };
   assert.equal((await post({ ...decision, choice: 1 })).statusCode, 409);
   assert.equal((await post({ ...decision, choice: 0 })).statusCode, 200);
@@ -1305,7 +1305,7 @@ test('chat alerts reach only subscribed phones allowed to decide, and contain no
   devices.setContinue(other, true);
   devices.allowProject(device, cwd, 'chatProjects');
   const question = (id: string) => {
-    send({ type: 'request', request: { tool: 'AskUserQuestion', id, question: { text: 'Private', options: ['Yes'] } },
+    send({ type: 'request', request: { tool: 'AskUserQuestion', id, questions: [{ id: 'q', question: 'Private', options: [{ label: 'Yes' }], multiSelect: false, allowCustom: false }] },
       answer() {} });
     send({ type: 'cancel', id });
   };
@@ -1351,4 +1351,93 @@ test('phone stream filters tool data and ends when its grant is withdrawn', asyn
   assert.match(stream.body, /first update/);
   assert.match(stream.body, /"activity":\["Read","Tool"\]/);
   assert.doesNotMatch(stream.body, /hidden/);
+});
+
+test('Continue never exposes or authorizes desktop-only command and access requests', async t => {
+  const { devices, device, cwd, send, list, get, post } = await chatFixture(t, 'codex');
+  devices.allowProject(device, cwd, 'chatProjects');
+  devices.setContinue(device, true);
+  for (const request of [
+    { tool: 'Command' as const, cwd, command: 'private command', id: 'cmd' },
+    { tool: 'Permissions' as const, cwd, network: true, files: [], id: 'access' },
+  ]) {
+    send({ type: 'request', request, answer: () => assert.fail() });
+    assert.equal((await list())[0]?.action, undefined);
+    assert.equal((await get()).json().pending, undefined);
+    assert.equal((await post({ action: 'decide', requestId: request.id, allow: true })).statusCode, 409);
+    send({ type: 'cancel', id: request.id });
+  }
+  send({ type: 'end' });
+});
+
+test('a shared chat accepts one validated form from the phone and returns question history', async t => {
+  const { devices, device, cwd, get, send, post } = await chatFixture(t);
+  devices.allowProject(device, cwd, 'chatProjects');
+  devices.setContinue(device, true);
+  const replies: string[][][] = [];
+  send({ type: 'request', request: { tool: 'AskUserQuestion', id: 'form', questions: [
+    { id: 'tools', question: 'Browsers?', options: [{ label: 'Chrome' }, { label: 'Safari' }], multiSelect: true, allowCustom: false },
+    { id: 'notes', question: 'Notes?', options: [], multiSelect: false, allowCustom: true },
+  ] }, answer: (_, answers) => replies.push(answers!) });
+  const decision = { action: 'decide', requestId: 'form', allow: true };
+  const notes = { id: 'notes', value: 'Check shortcuts' };
+  assert.equal((await post({ ...decision, answers: [{ id: 'tools', value: 'unlisted' }, notes] })).statusCode, 409);
+  const body = { ...decision, answers: [{ id: 'tools', value: [0, 1] }, notes] };
+  assert.equal((await post(body)).statusCode, 200);
+  assert.equal((await post(body)).statusCode, 409);
+  assert.deepEqual(replies, [[['Chrome', 'Safari'], ['Check shortcuts']]]);
+  const messages = (await get()).json().messages;
+  assert.equal(messages[0].turnStart, true);
+  assert.equal(messages.filter((m: { turnStart?: boolean }) => m.turnStart).length, 1);
+  assert.deepEqual(messages.slice(-4).map((m: { text: string }) => m.text),
+    ['Browsers?', 'Chrome, Safari', 'Notes?', 'Check shortcuts']);
+  send({ type: 'end' });
+});
+
+test('a phone can attach files to a shared custom answer without exposing raw bytes in history', async t => {
+  const { devices, device, cwd, get, send, post, grant } = await chatFixture(t);
+  devices.allowProject(device, cwd, 'chatProjects');
+  devices.setContinue(device, true);
+  let reply = '';
+  send({ type: 'request', request: { tool: 'AskUserQuestion', id: 'form', questions: [
+    { id: 'notes', question: 'Notes?', options: [], multiSelect: false, allowCustom: true },
+  ] }, answer: (_, answers) => { reply = answers![0]![0]!; } });
+  const data = Buffer.from('private '.repeat(1600)).toString('base64');
+  const body = { action: 'decide', requestId: 'form', allow: true,
+    answers: [{ id: 'notes', value: '', attachments: [{ name: 'notes.txt', data }] }] };
+  assert.equal((await post(body)).statusCode, 200);
+  assert.match(reply, /private private/);
+  const messages = (await get()).json().messages;
+  assert.match(messages.at(-1).text, /notes.txt/);
+  assert.doesNotMatch(JSON.stringify(messages), /private private/);
+  devices.removeProject(device, grant()!, 'chatProjects');
+  devices.allowProject(device, cwd, 'chatProjects');
+  assert.doesNotMatch((await get()).body, /notes.txt|Notes\?/);
+  send({ type: 'end' });
+});
+
+test('phone launches skip desktop project rules and defaults', async t => {
+  const { devices, device, cwd, send, grant, get, app, auth, chats, chat } = await chatFixture(t);
+  const file = join(cwd, 'shared.txt');
+  writeFileSync(file, 'before');
+  const request = { id: 'edit', tool: 'Edit' as const, path: file, after: 'after' };
+  send({ type: 'request', request, answer: allowed => assert.ok(allowed) });
+  chats.command({ action: 'decide', id: chat.id, turnId: chat.turnId, requestId: request.id, allow: true, grant: 'project' });
+  send({ type: 'end' });
+  const agent = 'claude-code';
+  const { projectId } = chats.preferences({ action: 'read', agent, cwd });
+  chats.preferences({ action: 'default', agent, cwd, projectId, mode: 'accept-edits' });
+  devices.allowProject(device, cwd, 'chatProjects');
+  devices.setContinue(device, true);
+  devices.setChatCreation(device, grant()!, true);
+  const { ticket } = (await get('/api/chats/options')).json();
+  const start = await app.inject({ method: 'POST', url: '/api/chats', headers: auth,
+    payload: { ticket, project: grant(), agent, model: '', prompt: 'Update shared file' } });
+  assert.equal(start.statusCode, 200);
+  const created = chats.get(start.json().id);
+  assert.equal(created.permission, 'ask');
+  send({ type: 'request', request, answer: () => assert.fail('desktop rule applied to phone') });
+  assert.equal(chats.pending(created.id)?.id, request.id);
+  assert.equal(chats.pending(created.id)?.projectRule, undefined);
+  send({ type: 'end' });
 });

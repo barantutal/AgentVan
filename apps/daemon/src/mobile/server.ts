@@ -74,7 +74,7 @@ export async function phoneServer(
       .header('x-content-type-options', 'nosniff')
       .header(
         'content-security-policy',
-        "default-src 'self'; frame-ancestors 'none'; base-uri 'none'; object-src 'none'",
+        "default-src 'self'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; object-src 'none'",
       );
     if (
       devices.origin !== origin ||

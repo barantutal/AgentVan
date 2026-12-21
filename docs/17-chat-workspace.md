@@ -28,6 +28,8 @@ Choose **Shell** and **New shell** to start a tmux shell in the chat folder. Hid
 
 Wait for the current turn to finish. **Handoff** prepares an editable message locally from the first and recent conversation turns plus a short Git status when available. It uses the existing secret masker. Review it for sensitive details and edit the task before sending.
 
+Choose **Review in terminal launcher** to open the same folder and editable draft in the terminal launcher. Check the command settings before starting. Opening the launcher does not run a command.
+
 Choose an installed chat agent and model. Sending starts a separate thread in the same directory. Only the reviewed message is submitted as the first prompt. The daemon checks the source turn, directory and target agent. A changed source turn requires a fresh draft. Delivery retries reuse the same message ID. **Original chat** and **Context → Linked chats** connect the threads across reloads.
 
 ## Verification

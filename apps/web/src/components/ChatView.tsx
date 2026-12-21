@@ -1,7 +1,7 @@
-import { type SessionChatPreview, type ChatAgent, type ChatCommand, type ChatPermission, type ChatFrame, type ChatRequest, type ChatSummary, type ChatTurn } from '@agentvan/shared';
+import { type SessionChatPreview, type ChatAgent, type ChatAnswer, type ChatCommand, type ChatPermission, type ChatFrame, type ChatRequest, type ChatSummary, type ChatTurn } from '@agentvan/shared';
 import { memo, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { api, ApiError, wsUrl } from '../api.ts';
-import { activityLabel, groupActivity } from '../chatActivity.ts';
+import { activityLabel, groupActivity, toolTitle } from '../chatActivity.ts';
 import { chatDefaults } from '../newSession.ts';
 import { agents, chatAgentLabel, chatEffort, effortChoices, effortLabel, useAgentModels } from '../chatModels.ts';
 import { EarlierMessages, OriginalSession, SourceEditor, type SessionDraft } from './SessionChat.tsx';
@@ -11,8 +11,10 @@ import { AttachButton, CheckoutPicker, DraftFiles, PermissionPicker, useAttachme
 import { ChatPanel, ChatShell, type ChatTab } from './ChatWorkspace.tsx';
 import { Icon } from './Icon.tsx';
 import { AgentLogo } from './AgentLogo.tsx';
+import { ProjectPermissions, useProjectPermissions } from './ProjectPermissions.tsx';
 import { ProjectDirectory } from './ProjectDirectory.tsx';
 import { ModelPicker, type ModelChoice } from './ModelPicker.tsx';
+import { ChatQuestions, type QuestionDraft } from './ChatQuestions.tsx';
 import { Item } from './TranscriptView.tsx';
 
 
@@ -66,7 +68,7 @@ export function ChatList() {
   );
 }
 
-interface Conversation { chat: ChatSummary; turns: ChatTurn[]; pending?: ChatRequest }
+interface Conversation { chat: ChatSummary; turns: ChatTurn[]; pending?: ChatRequest; pendingCount?: number }
 function useConversation(id: string) {
   const [data, setData] = useState<Conversation>();
   const [online, setOnline] = useState(false);
@@ -87,7 +89,7 @@ function useConversation(id: string) {
           const turns = previous.turns.slice();
           const index = turns.findIndex(t => t.id === frame.turn.id);
           turns[index < 0 ? turns.length : index] = frame.turn;
-          return { chat: frame.chat, turns, pending: frame.pending };
+          return { chat: frame.chat, turns, pending: frame.pending, pendingCount: frame.pendingCount };
         });
         setOnline(true);
       };
@@ -132,55 +134,80 @@ const Turn = memo(function Turn({ turn }: { turn: ChatTurn }) {
       ) : item.kind === 'tool' ? (
         <details key={item.id} className="mx-3 rounded-lg border border-border bg-bg text-xs text-muted">
           <summary className="cursor-pointer truncate px-3 py-2 font-medium">
-            {item.name} <span className="ml-2 font-mono font-normal text-faint">{item.summary.split('/').pop()}</span>
+            {item.status && <span className={'mr-2 ' + (['Completed', 'Applied'].includes(item.status) ? 'text-done' : 'text-attention')}>{item.status}</span>}
+            {item.name} <span className="ml-2 font-mono font-normal text-faint">{toolTitle(item)}</span>
           </summary>
-          <pre className="overflow-x-auto whitespace-pre-wrap break-all border-t border-border p-3">{item.summary || item.name}</pre>
+          <pre className="overflow-x-auto whitespace-pre-wrap break-all border-t border-border p-3">{item.files?.join('\n') || item.summary || item.name}</pre>
         </details>
+      ) : item.kind === 'marker' && item.responses ? (
+        <section key={item.id} aria-label="Question history" className="mx-3 divide-y divide-border rounded-xl border border-border bg-bg px-4 text-[13px]">
+          {item.responses.map((r, index) => <div className="space-y-1 py-3 wrap-anywhere" key={index}>
+            <p className="text-muted">{r.question}</p>
+            <p className="font-medium whitespace-pre-wrap"><span className="mr-2 text-xs text-accent">{r.answer || r.attachments ? 'You' : item.label}</span>{r.answer}</p>
+            {r.attachments?.map((file, i) => <p className="flex items-center gap-2 text-xs text-muted" key={i}>
+              <Icon name="paperclip" size={14} />{file.name} · {Math.ceil(file.bytes / 1024)} KiB
+            </p>)}
+          </div>)}
+        </section>
       ) : <Item key={item.id} item={item} terms={[]} target={false} />)}
       {turn.error && <p role="alert" className="mx-3 rounded-lg bg-error-soft px-3 py-2 text-sm text-error">{turn.error}</p>}
     </article>
   );
 });
 
-function Permission({ request, disabled, decide, label }: {
+function Permission({ request, disabled, decide, label, drafts }: {
   label: string;
-  request: ChatRequest; disabled: boolean; decide: (allow: boolean, answer?: string) => void;
+  drafts: Map<string, QuestionDraft>; request: ChatRequest; disabled: boolean; decide: (allow: boolean, answers?: ChatAnswer[], remember?: boolean) => void;
 }) {
   if (request.tool === 'AskUserQuestion') {
-    const { text, options } = request.question;
-    return (
-      <section aria-label="Agent question" className="mb-3 max-h-[44vh] overflow-y-auto rounded-xl border border-border bg-panel text-[13px]">
-        <div className="flex items-start gap-3 border-b border-border bg-attention-soft px-4 py-3">
-          <h3 className="min-w-0 flex-1 font-semibold wrap-anywhere">{text}</h3>
-          <button className="shrink-0 rounded px-1 text-xs font-medium text-muted hover:text-text hover:underline disabled:opacity-50"
-            disabled={disabled} onClick={() => decide(false)}>Skip</button>
-        </div>
-        <div className="divide-y divide-border">
-          {options.map(option => (
-            <button key={option} disabled={disabled} onClick={() => decide(true, option)}
-              className="flex w-full items-center gap-3 px-4 py-2.5 text-left font-medium hover:bg-hover hover:text-accent focus-visible:bg-hover focus-visible:-outline-offset-2 disabled:opacity-50">
-              <span className="min-w-0 flex-1 wrap-anywhere">{option}</span>
-              <Icon name="chevron" size={14} className="shrink-0 text-faint" />
-            </button>
-          ))}
-        </div>
-      </section>
-    );
+    return <ChatQuestions id={request.id} questions={request.questions} drafts={drafts} disabled={disabled} decide={decide} />;
   }
+  const scope = request.tool === 'Permissions' ? 'Allow for this turn' : 'Allow once';
   return (
-    <section className="mb-3 max-h-[44vh] overflow-auto rounded-xl border border-attention/40 bg-panel text-[13px]" aria-label="File approval">
-      {request.tool === 'Patch' ? (
+    <section className="mb-3 max-h-[44vh] overflow-auto rounded-xl border border-attention/40 bg-panel text-[13px]"
+      aria-label={request.tool === 'Command' ? 'Command approval' : request.tool === 'Permissions' ? 'Access approval' : 'File approval'}>
+      {request.tool === 'Command' || request.tool === 'Permissions' ? (
         <>
-          <h3 className="bg-attention-soft px-4 py-3 font-semibold">Allow Codex to apply this patch?</h3>
+          <h3 className="bg-attention-soft px-4 py-3 font-semibold">
+            {request.tool === 'Command' ? 'Allow Codex to run this command?' : 'Allow Codex extra access for this turn?'}
+          </h3>
+          <div className="space-y-2 px-4 py-3 wrap-anywhere">
+            {request.reason && <p dir="auto">{request.reason}</p>}
+            {request.tool === 'Command' ? (
+              <>
+                <pre dir="ltr" className="rounded-md border border-border bg-bg px-3 py-2 font-mono text-xs whitespace-pre-wrap">{request.command}</pre>
+                {request.network && <p>Network · <code>{request.network.protocol} · {request.network.host}</code></p>}
+                <p className="text-xs text-attention">This command may run outside the sandbox and change files or use the network.</p>
+              </>
+            ) : (
+              <>
+                <ul className="divide-y divide-border rounded-md border border-border bg-bg px-3 text-xs">
+                  {request.network && <li className="py-2 font-medium">Network access</li>}
+                  {request.files.map((file, i) => <li key={i} className="flex gap-3 py-2">
+                    <span className="w-10 shrink-0 font-medium capitalize">{file.access}</span>
+                    <code dir="ltr" className="whitespace-pre-wrap">{file.path}</code>
+                  </li>)}
+                  {request.globScanMaxDepth != null && <li className="py-2">Maximum glob scan depth · {request.globScanMaxDepth}</li>}
+                </ul>
+                <p className="text-xs text-attention">Codex can use this access without asking again until this turn ends.</p>
+              </>
+            )}
+            <p className="text-xs text-muted">Working folder · <code dir="ltr" className="whitespace-pre-wrap">{request.cwd}</code></p>
+            {request.environment && <p className="text-xs text-muted">Environment · <code>{request.environment}</code></p>}
+          </div>
+        </>
+      ) : request.tool === 'Patch' ? (
+        <>
+          <h3 className="bg-attention-soft px-4 py-3 font-semibold">Allow Codex to apply this patch? · {request.changes.length} {request.changes.length === 1 ? 'file' : 'files'}</h3>
           {request.changes.map((change, index) => (
-            <div key={index} className="border-t border-border font-mono text-xs">
-              <p className="break-all bg-raised px-4 py-2">{change.kind} · {change.path}{change.moveTo && ' → ' + change.moveTo}</p>
+            <details key={index} open={request.changes.length === 1} className="border-t border-border font-mono text-xs">
+              <summary className="cursor-pointer break-all bg-raised px-4 py-2 hover:bg-hover">{change.kind} · {change.path}{change.moveTo && ' → ' + change.moveTo}</summary>
               <pre className="whitespace-pre-wrap break-all py-1">{change.diff.split('\n').map((line, i) => {
                 const add = change.kind === 'add' || (change.kind === 'update' && line.startsWith('+'));
                 const remove = change.kind === 'delete' || (change.kind === 'update' && line.startsWith('-'));
                 return <span key={i} className={'block px-4 ' + (add ? 'bg-done-soft text-done' : remove ? 'bg-error-soft text-error' : 'text-muted')}>{line}</span>;
               })}</pre>
-            </div>
+            </details>
           ))}
         </>
       ) : (
@@ -197,8 +224,14 @@ function Permission({ request, disabled, decide, label }: {
         </>
       )}
       <div className="sticky bottom-0 flex flex-wrap justify-end gap-2 border-t border-border bg-panel p-3">
+        {request.projectRule && <button type="button" className={button + ' mr-auto'} disabled={disabled} onClick={() => {
+          const warning = request.tool === 'Command' ? 'This exact command may run outside the sandbox, even if project scripts change.' :
+            'Future edits to this file may change any of its contents.';
+          if (window.confirm('Save this rule for ' + label + ' in this project?\n\n' + request.projectRule + '\n\n' + warning +
+            ' You can revoke it under Project permissions.')) decide(true, undefined, true);
+        }}>Always allow in project</button>}
         <button className={button} disabled={disabled} onClick={() => decide(false)}>Deny</button>
-        <button className={primary} disabled={disabled} onClick={() => decide(true)}>Allow once</button>
+        <button className={primary} disabled={disabled} onClick={() => decide(true)}>{scope}</button>
       </div>
     </section>
   );
@@ -250,7 +283,7 @@ export function ChatView({ id, origin }: { id: string; origin?: SessionDraft }) 
   const [retry, setRetry] = useState<ChatCommand>();
   const draft = useAttachments(setError);
   const [dragging, setDragging] = useState(false);
-  const [mode, setMode] = useState<{ turnId?: string; value: ChatPermission }>();
+  const [mode, setMode] = useState<{ turnId?: string; key: string; value: ChatPermission }>();
   const scroller = useRef<HTMLDivElement>(null);
   const pinned = useRef(true);
   const input = useRef<HTMLTextAreaElement>(null);
@@ -258,10 +291,17 @@ export function ChatView({ id, origin }: { id: string; origin?: SessionDraft }) 
   const [shell, setShell] = useState(false);
   const chat = data?.chat;
   const pending = data?.pending;
-  const permission = mode && mode.turnId === chat?.turnId ? mode.value : chat?.permission ?? 'ask';
+  const questionDrafts = useRef(new Map<string, QuestionDraft>());
+  useEffect(() => { questionDrafts.current.clear(); }, [chat?.turnId]);
+  const queued = data?.turns.at(-1)?.queued;
+  const sidebarOpen = useStore(s => s.sidebarOpen);
+  const closeSidebar = () => useStore.getState().setSidebarOpen(false);
   const locked = busy || picking || !!retry || draft.reading || summarizing;
   const legacyAntigravity = chat?.agent === 'antigravity';
   const agent: ChatAgent = chat?.agent === 'antigravity' ? 'claude-code' : chat?.agent ?? selected;
+  const project = useProjectPermissions(chat?.cwd ?? cwd.trim(), agent);
+  const override = mode && mode.turnId === chat?.turnId && mode.key === project.key ? mode.value : undefined;
+  const permission = override ?? chat?.permission ?? (!id ? project.data?.mode : undefined) ?? (!id && agent === 'codex' ? 'supervised' : 'ask');
   const label = chat ? chatAgentLabel(chat.agent) : agents[agent];
   const canFork = origin?.preview.canFork && agent === origin.session.agentKind;
   const fork = !!canFork && !preferSummary;
@@ -274,7 +314,9 @@ export function ChatView({ id, origin }: { id: string; origin?: SessionDraft }) 
   const missingSession = chat?.status === 'error' && !chat.sessionId;
   const running = chat && ['working', 'approval', 'stopping'].includes(chat.status);
   const disabled = busy || (id ? !online : !connected);
-  const canSend = !legacyAntigravity && available(agent) && !missingSession && !disabled && !running && !locked && (!!message.trim() || !!draft.files.length) && message.length <= 64000 && !!(id || cwd.trim());
+  const canDirect = !!running && chat.status !== 'stopping' && !disabled && !locked && !!text.trim() && !draft.files.length;
+  const steerable = agent === 'codex' && (!pending || (pending.tool === 'AskUserQuestion' && pending.blocking === false));
+  const canSend = !!(id || override || project.data) && !legacyAntigravity && available(agent) && !missingSession && !disabled && !running && !locked && (!!message.trim() || !!draft.files.length) && message.length <= 64000 && !!(id || cwd.trim());
   useLayoutEffect(() => {
     const el = scroller.current;
     if (el && pinned.current) el.scrollTop = el.scrollHeight;
@@ -298,7 +340,13 @@ export function ChatView({ id, origin }: { id: string; origin?: SessionDraft }) 
     try {
       const response = await api.chat(cmd);
       setRetry(undefined);
-      if (cmd.action === 'create' || cmd.action === 'send') {
+      if (cmd.action === 'decide') {
+        questionDrafts.current.delete(cmd.requestId);
+        if (cmd.grant === 'project') void project.update();
+      } else if (cmd.action === 'queue' || cmd.action === 'steer') {
+        setText('');
+        input.current?.focus();
+      } else if (cmd.action === 'create' || cmd.action === 'send') {
         pinned.current = true;
         setText('');
         draft.clear();
@@ -318,13 +366,18 @@ export function ChatView({ id, origin }: { id: string; origin?: SessionDraft }) 
     } finally { setBusy(false); }
   }
 
+  function direct(action: 'queue' | 'steer') {
+    if (chat && canDirect) void command({ action, id, turnId: chat.turnId, messageId: crypto.randomUUID(), text });
+  }
   function submit() {
+    if (canDirect) return direct('queue');
     if (!canSend) return;
-    const prompt = { turnId: crypto.randomUUID(), text: message, attachments: draft.payload, permission };
+    if (permission === 'full' && !window.confirm('Allow Codex full access for this turn? It can run commands, change files outside the project and use the network without prompts.')) return;
+    const prompt = { confirmFull: permission === 'full', turnId: crypto.randomUUID(), text: message, attachments: draft.payload, permission };
     const source = origin && { id: origin.session.id, revision: origin.preview.revision,
       mode: fork ? 'fork' as const : 'summary' as const };
     void command(chat ? { action: 'send', id, previous: chat.turnId, ...prompt } :
-      { action: 'create', agent, cwd: cwd.trim(), model: choice.model,
+      { action: 'create', agent, cwd: cwd.trim(), projectId: project.data?.projectId, model: choice.model,
         effort: effort || undefined, fast: fast || undefined, source, ...prompt });
   }
 
@@ -376,7 +429,9 @@ export function ChatView({ id, origin }: { id: string; origin?: SessionDraft }) 
           <div className="mx-auto flex w-full max-w-3xl flex-1 flex-col justify-end px-5 pb-5 pt-8">
             <div className="mb-3 flex items-center gap-2 text-sm font-semibold text-accent"><AgentLogo agent={agent} size={22} /> {label}</div>
             <h2 className="text-2xl font-semibold tracking-tight">What are we working on?</h2>
-            <p className="mt-2 text-[13px] text-muted">{permission === 'deny-edits' ? `Choose a project. ${label} can read files but cannot edit them.` :
+            <p className="mt-2 text-[13px] text-muted">{['auto', 'full', 'accept-edits'].includes(permission) ? 'Choose a trusted project and review the permission mode below.' :
+              permission === 'supervised' ? 'Codex can inspect this project. Review patches, commands that need extra permissions and access requests here.' :
+              permission === 'deny-edits' ? `Choose a project. ${label} can read files but cannot edit them.` :
               `Choose a project. ${label} can read its files and will ask before editing.`}</p>
             <div className="mt-5">
               <ProjectDirectory label="Project folder" cwd={cwd} change={path => { setError(''); setCwd(path); }}
@@ -396,8 +451,29 @@ export function ChatView({ id, origin }: { id: string; origin?: SessionDraft }) 
           {!available(agent) && <p role="alert" className="mb-2 text-xs text-error">Install {label} and restart AgentVan to use this agent.</p>}
           {legacyAntigravity && <p role="status" className="mb-2 text-xs text-attention">Antigravity chats are no longer available here. Continue in an Antigravity terminal session.</p>}
           {missingSession && <button className={button + ' mb-2'} onClick={() => open('')}>Start a new chat</button>}
-          {pending && chat && <Permission label={label} key={pending.id} request={pending} disabled={disabled}
-            decide={(allow, answer) => void command({ action: 'decide', id, turnId: chat.turnId, requestId: pending.id, allow, answer })} />}
+          {pending && chat && <>
+            <p role="status" className="mb-2 px-1 text-xs text-muted">
+              {pending.tool === 'AskUserQuestion' ? pending.blocking === false ? 'Question · Work can continue' : 'Waiting for your answer' : 'Waiting for approval'}
+              {(data.pendingCount ?? 0) > 1 && ' · ' + data.pendingCount + ' pending'}
+            </p>
+            {sidebarOpen && <div className="mb-3 hidden justify-end max-[700px]:flex">
+              <button className={button} onClick={closeSidebar}>Close sidebar to review</button>
+            </div>}
+            <div className={sidebarOpen ? 'max-[700px]:hidden' : undefined}>
+              <Permission drafts={questionDrafts.current} label={label} key={pending.id} request={pending} disabled={disabled}
+                decide={(allow, answers, remember) => void command({ action: 'decide', id, turnId: chat.turnId, requestId: pending.id, allow, answers,
+                  grant: !allow ? undefined : remember ? 'project' : pending.tool === 'Permissions' ? 'turn' : pending.tool === 'Command' ? 'once' : undefined })} />
+            </div>
+          </>}
+          {chat && !!queued?.length && <section aria-label="Message queue" className="mb-2 max-h-28 overflow-auto rounded-lg border border-border bg-bg text-xs">
+            {queued.map(m => <div className="flex items-center gap-2 px-3 py-2" key={m.id}>
+              <span className="text-accent">{running ? 'Queued' : 'Unsent'}</span>
+              <span className="min-w-0 flex-1 truncate" title={m.text}>{m.text}</span>
+              {running ? <button className="text-muted hover:text-text" disabled={disabled || chat.status === 'stopping'}
+                onClick={() => void command({ action: 'dequeue', id, turnId: chat.turnId, messageId: m.id })}>Remove</button>
+                : <button className="text-accent" disabled={disabled || locked} onClick={() => setText(old => [old, m.text].filter(Boolean).join('\n'))}>Add to draft</button>}
+            </div>)}
+          </section>}
           {error && <div role="alert" className="mb-2 text-xs text-error">{error}
             {retry && <button disabled={disabled} className={button} onClick={() => void command(retry)}>Retry</button>}
           </div>}
@@ -413,7 +489,7 @@ export function ChatView({ id, origin }: { id: string; origin?: SessionDraft }) 
             }}>
             {dragging && <div className="pointer-events-none absolute inset-0 z-10 grid place-items-center rounded-2xl bg-panel/95 text-sm text-accent">Drop files to attach</div>}
             <DraftFiles draft={draft} disabled={locked} />
-            <textarea ref={input} rows={3} maxLength={64000} aria-label={'Message ' + (agent === 'claude-code' ? 'Claude' : label)} placeholder={running ? 'Draft a follow-up…' : 'Ask ' + label + ' to explain or change something…'}
+            <textarea ref={input} rows={3} maxLength={64000} aria-label={'Message ' + (agent === 'claude-code' ? 'Claude' : label)} placeholder={running ? 'Queue a follow-up with Enter…' : 'Ask ' + label + ' to explain or change something…'}
               className="focus-visible:outline-none! max-h-52 min-h-16 w-full resize-y bg-transparent px-1 text-sm leading-6 outline-none placeholder:text-faint"
               onPaste={e => {
                 if (!e.clipboardData.files.length) return;
@@ -433,6 +509,7 @@ export function ChatView({ id, origin }: { id: string; origin?: SessionDraft }) 
                 available={available} missing={kind => kind === 'codex' && !installed ? '(restart required)' : '(not installed)'}
                 selectAgent={kind => {
                   setSelected(kind);
+                  if (mode && ['supervised', 'auto', 'full'].includes(mode.value) && kind !== 'codex') setMode(undefined);
                   setChoice({ model: '', effort: '', fast: false });
                   setError('');
                 }}
@@ -442,7 +519,11 @@ export function ChatView({ id, origin }: { id: string; origin?: SessionDraft }) 
                 {[label, models.find(m => m.value === chat?.model)?.label ?? (chat?.model || 'Default'),
                   chat?.effort && effortLabel(chat.effort), chat?.fast && 'Fast'].filter(Boolean).join(' · ')}
               </span>}
-              <div className="ml-auto flex shrink-0 items-center gap-3">
+              <div className="ml-auto flex shrink-0 items-center gap-2">
+                {running && !!text.trim() && <>
+                  {steerable && <button className={button} title="Send to the current Codex turn" disabled={!canDirect} onClick={() => direct('steer')}>Steer</button>}
+                  <button className={primary} title="Send when the current turn finishes" disabled={!canDirect} onClick={() => direct('queue')}>Queue</button>
+                </>}
                 {running ? <button className={button} disabled={disabled || chat.status === 'stopping'} onClick={() => void command({ action: 'stop', id, turnId: chat.turnId })}>Stop</button> :
                   <button disabled={!canSend} onClick={submit} className={primary}>{chat?.status === 'error' ? 'Resume & send' : 'Send'} <span aria-hidden>↑</span></button>}
               </div>
@@ -450,9 +531,19 @@ export function ChatView({ id, origin }: { id: string; origin?: SessionDraft }) 
           </div>
           <div className="mt-1.5 flex items-center justify-between gap-1">
             <CheckoutPicker cwd={chat?.cwd ?? cwd.trim()} change={id || origin ? undefined : setCwd} browse={() => void pick()} disabled={locked} />
-            <PermissionPicker value={permission} change={value => setMode({ turnId: chat?.turnId, value })}
-              disabled={locked || !!running || (!!id && !online)} />
+            <div className="flex shrink-0 items-center">
+              <PermissionPicker codex={agent === 'codex'} value={permission} change={value => setMode({ turnId: chat?.turnId, value, key: project.key })}
+                disabled={locked || !!running || (!!id && !online)} />
+              <ProjectPermissions key={project.key} project={project} disabled={locked || (!!id && !online)} />
+            </div>
           </div>
+          {!id && project.error && !override && <p role="alert" className="px-2 text-xs text-error">{project.error}
+            <button className="ml-2 underline" onClick={() => void project.update()}>Retry</button></p>}
+          {!id && project.data?.mode && !override && <p className="px-2 text-xs text-muted">Using the project default for {label}</p>}
+          {permission === 'full' && <p className="mt-1 px-2 text-xs text-attention">Full access · Commands, files and network without sandbox restrictions for this turn only.</p>}
+          {permission === 'auto' && <p className="mt-1 px-2 text-xs text-muted">Codex reviews requests automatically. It may approve commands and access without asking you.</p>}
+          {permission === 'accept-edits' && <p className="mt-1 px-2 text-xs text-muted">Project file edits are applied automatically. Other requests still need review.</p>}
+          {running && !!draft.files.length && <p className="mt-1 px-2 text-xs text-muted">Send attachments after this turn finishes.</p>}
           {!!draft.files.length && <p className="mt-1 px-2 text-[11px] text-muted">File contents will be sent to {label} with your message.</p>}
           {!id && agent !== 'claude-code' && !models.length && <p className="mt-1 px-2 text-[11px] text-faint">
             Using the CLI default until models are available.

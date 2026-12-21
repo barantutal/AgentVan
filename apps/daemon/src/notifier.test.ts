@@ -125,7 +125,7 @@ test('chat approval and question notifications route to the local chat and respe
   const panel = {};
   notifier.panelConnected(panel);
   notifier.panelCapability(panel, true);
-  const question = { id: 'q', tool: 'AskUserQuestion' as const, question: { text: 'Pick', options: ['Blue'] } };
+  const question = { id: 'q', tool: 'AskUserQuestion' as const, questions: [{ id: 'q', question: 'Pick', options: ['Blue'].map(label => ({ label })), multiSelect: false, allowCustom: false }] };
   notifier.chatRequest(chat, question);
   assert.equal(sent[1]!.kind, 'question');
   assert.equal(native.length, 1);

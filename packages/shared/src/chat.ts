@@ -1,11 +1,29 @@
-import type { PhoneMessage, TranscriptItem } from './index.ts';
+import type { PhoneMessage, PhoneQuestion, TranscriptItem } from './index.ts';
 
 export type ChatAgent = 'claude-code' | 'codex';
 export type ChatSummaryAgent = ChatAgent | 'antigravity';
 export const CHAT_FILE_LIMIT = 4;
 export const CHAT_BYTE_LIMIT = 4 * 1024 * 1024;
 export const CHAT_TEXT_LIMIT = 128 * 1024;
-export type ChatPermission = 'ask' | 'deny-edits';
+export type ChatPermission = 'ask' | 'deny-edits' | 'supervised' | 'accept-edits' | 'auto' | 'full';
+export type ProjectMode = Exclude<ChatPermission, 'full'>;
+export interface ChatPreferences {
+  projectId: string;
+  mode?: ProjectMode;
+  rules: { id: string; label: string }[];
+}
+export type ChatPreferenceRequest = { cwd: string; agent: ChatAgent } & (
+  | { action: 'read' }
+  | { action: 'default'; projectId: string; mode: ProjectMode | null }
+  | { action: 'revoke'; projectId: string; id: string }
+);
+export interface ChatQuestion extends PhoneQuestion {
+  id: string;
+  header?: string;
+  allowCustom: boolean;
+  recommended?: number;
+}
+export type ChatAnswer = { id: string; value: number[] | string; attachments?: ChatAttachment[] };
 export interface ChatAttachment {
   name: string;
   /** File bytes in standard base64, never a local path or remote URL. */
@@ -59,10 +77,22 @@ export interface ChatSummary {
   status: ChatStatus;
 }
 
-export type ChatRequest =
+export type DesktopApproval = {
+  id: string;
+  cwd: string;
+  reason?: string;
+  environment?: string;
+} & (
+  | { tool: 'Command'; command: string; network?: { protocol: string; host: string } }
+  | { tool: 'Permissions'; network: boolean; globScanMaxDepth?: number; files: { access: 'read' | 'write' | 'deny'; path: string }[] }
+);
+
+export type PhoneChatRequest =
   | { id: string; tool: 'Edit' | 'Write'; path: string; before?: string; after: string; replaceAll?: boolean }
   | { id: string; tool: 'Patch'; changes: ChatFileChange[] }
-  | { id: string; tool: 'AskUserQuestion'; question: { text: string; options: string[] } };
+  | { id: string; tool: 'AskUserQuestion'; questions: ChatQuestion[]; blocking?: boolean };
+
+export type ChatRequest = (PhoneChatRequest | DesktopApproval) & { projectRule?: string };
 
 export interface ChatFileChange {
   path: string;
@@ -77,27 +107,31 @@ export interface ChatTurn {
   /** Last messages at the fork point, for display only. */
   history?: PhoneMessage[];
   attachments?: ChatFileInfo[];
+  queued?: { id: string; text: string }[];
   permission?: ChatPermission;
   error?: string;
 }
 
 /** The initial frame replaces local state. Subsequent frames replace just the identified turn. */
 export type ChatFrame =
-  | { type: 'snapshot'; chat: ChatSummary; turns: ChatTurn[]; pending?: ChatRequest }
-  | { type: 'turn'; chat: ChatSummary; turn: ChatTurn; pending?: ChatRequest };
+  | { type: 'snapshot'; chat: ChatSummary; turns: ChatTurn[]; pending?: ChatRequest; pendingCount?: number }
+  | { type: 'turn'; chat: ChatSummary; turn: ChatTurn; pending?: ChatRequest; pendingCount?: number };
 
 interface ChatPrompt {
   text: string;
   turnId: string;
   attachments?: ChatAttachment[];
   permission?: ChatPermission;
+  confirmFull?: boolean;
 }
 
 export type ChatCommand =
-  | (ChatPrompt & { action: 'create'; source?: ChatSource; agent?: ChatAgent; from?: ChatSummary['from']; cwd: string; model: string; effort?: string; fast?: boolean })
+  | (ChatPrompt & { action: 'create'; projectId?: string; source?: ChatSource; agent?: ChatAgent; from?: ChatSummary['from']; cwd: string; model: string; effort?: string; fast?: boolean })
   | (ChatPrompt & { action: 'send'; id: string; previous: string })
   | { action: 'stop'; id: string; turnId: string }
-  | { action: 'decide'; id: string; turnId: string; requestId: string; allow: boolean; answer?: string };
+  | { action: 'queue' | 'steer'; id: string; turnId: string; messageId: string; text: string }
+  | { action: 'dequeue'; id: string; turnId: string; messageId: string }
+  | { action: 'decide'; id: string; turnId: string; requestId: string; allow: boolean; answer?: string; answers?: ChatAnswer[]; grant?: 'once' | 'turn' | 'project' };
 
 export interface ChatChanges {
   root: string;

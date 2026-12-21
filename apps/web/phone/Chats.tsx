@@ -1,8 +1,9 @@
 import { Fragment, useEffect, useLayoutEffect, useRef, useState } from 'react';
-import type { ChatRequest, PhoneChat, PhoneChatPage } from '@agentvan/shared';
+import type { ChatAnswer, PhoneChatRequest, PhoneChat, PhoneChatPage } from '@agentvan/shared';
 import { agents, api } from './api.ts';
 import { Markdown } from '../src/components/Markdown.tsx';
-import { Continue } from './Continue.tsx';
+import { payload } from '../src/components/AnswerFiles.tsx';
+import { AnswerQuestions, Continue } from './Continue.tsx';
 
 const label = {
   working: 'Working',
@@ -51,19 +52,17 @@ function Decision({
   disabled,
   decide,
 }: {
-  request: ChatRequest;
+  request: PhoneChatRequest;
   disabled: boolean;
-  decide: (allow: boolean, choice?: number) => void;
+  decide: (allow: boolean, answers?: ChatAnswer[]) => void;
 }) {
   if (request.tool === 'AskUserQuestion')
     return (
       <section>
-        <h2>{request.question.text}</h2>
-        {request.question.options.map((option, index) => (
-          <button key={index} className="row" disabled={disabled} onClick={() => decide(true, index)}>
-            {option}
-          </button>
-        ))}
+        <AnswerQuestions attachments questions={request.questions} disabled={disabled}
+          send={(values, files) => decide(true, values.map((value, i) => ({
+            id: request.questions[i]!.id, value, attachments: payload(files[i]),
+          })))} />
         <button disabled={disabled} onClick={() => decide(false)}>
           Skip
         </button>
@@ -169,7 +168,8 @@ export function ChatDetail({
       const { messages, done } = JSON.parse(event.data) as { messages: PhoneChatPage['messages']; done: boolean };
       setPage((prev) => {
         if (!prev || prev.turnId !== chat.turnId) return prev;
-        const start = prev.messages.findLastIndex((m) => m.kind === 'user');
+        // Steers and form replies can add more user messages within a turn.
+        const start = prev.messages.findLastIndex((m) => m.turnStart);
         return { ...prev, messages: [...prev.messages.slice(0, Math.max(0, start)), ...messages] };
       });
       if (done) {
@@ -285,13 +285,13 @@ export function ChatDetail({
       )}
       {pending && (
         <div ref={decision} className="decision">
-          <Decision
+          <Decision key={pending.id}
             request={pending}
             disabled={disabled}
-            decide={(allow, choice) =>
+            decide={(allow, answers) =>
               void act(
-                () => post({ requestId: pending.id, allow, choice }),
-                allow ? 'Decision sent.' : 'Request declined.',
+                () => post({ requestId: pending.id, allow, answers }),
+                allow ? 'Decision sent.' : pending.tool === 'AskUserQuestion' ? 'Skipped.' : 'Request declined.',
               )
             }
           />

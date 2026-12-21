@@ -3,11 +3,14 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { EventEmitter } from 'node:events';
 import {
-  EFFORT_CHOICES, MODEL_CHOICES, type ChatAgent, type ChatChanges, type ChatCommand, type ChatFrame, type ChatRequest,
+  EFFORT_CHOICES, MODEL_CHOICES, type ChatAgent, type ChatChanges, type ChatFileInfo, type ChatPreferenceRequest, type ChatCommand, type ChatFrame, type ChatRequest,
   type ChatStatus, type ChatSummary, type ChatTurn, type TranscriptItem,
 } from '@agentvan/shared';
 import type { SessionSource } from './source.ts';
 import type { DB } from '../db.ts';
+import { filesInProject } from './paths.ts';
+import { defaultMode, preferences, projectIdentity, projectRule, remember, remembered } from './preferences.ts';
+import { AnswerFiles, resolveAnswers } from './questions.ts';
 import { checkout, fileDiff } from './changes.ts';
 import { handoffPrompt, workspaceStatus } from '../handoff.ts';
 import { prepareAttachments, AttachmentError, type ChatImage } from './attachments.ts';
@@ -15,6 +18,7 @@ import { expandHome } from '../util.ts';
 
 export class ChatError extends Error {}
 export interface ChatRuntime {
+  steer?(messageId: string, text: string): Promise<void>;
   interrupt(): void;
   close(): void;
 }
@@ -22,17 +26,27 @@ export type ChatEvent =
   | { type: 'session'; id: string }
   | { type: 'text'; text: string; separate?: boolean }
   | { type: 'edited'; paths: string[] }
-  | { type: 'tool'; name: string; detail: string }
-  | { type: 'request'; request: ChatRequest; answer: (allow: boolean, choice?: string) => void }
+  | { type: 'tool'; name: string; detail: string; key?: string; files?: string[] }
+  | { type: 'result'; key: string; status: string; files?: string[] }
+  | { type: 'request'; request: ChatRequest; answer: (allow: boolean, answers?: string[][], automatic?: boolean, ownsImage?: (file: string) => boolean) => void }
   | { type: 'cancel'; id: string }
   | { type: 'end'; error?: string };
 export type ChatProvider = (chat: ChatSummary, resume: boolean, text: string, emit: (event: ChatEvent) => void, images: ChatImage[]) => ChatRuntime;
+
+type Pending = Extract<ChatEvent, { type: 'request' }> & { timer: NodeJS.Timeout };
+const background = (r: ChatRequest) => r.tool === 'AskUserQuestion' && r.blocking === false;
 
 interface Live {
   chat: ChatSummary;
   turn: ChatTurn;
   runtime?: ChatRuntime;
-  pending?: Extract<ChatEvent, { type: 'request' }>;
+  project?: string;
+  uploads: AnswerFiles;
+  queue: Pending[];
+  blocked: Map<string, { item: Extract<TranscriptItem, { kind: 'marker' }>; count: number }>;
+  tools: Map<string, Extract<TranscriptItem, { kind: 'tool' }>>;
+  steering?: string;
+  notified?: string;
   timeout?: NodeJS.Timeout;
   flush?: NodeJS.Timeout;
 }
@@ -68,15 +82,25 @@ export class ChatService {
     private providers: Partial<Record<ChatAgent, ChatProvider>>,
     private changed: (chat: ChatSummary, request?: ChatRequest) => void,
     private resolveSource?: (id: string) => SessionSource | undefined,
+    private uploadRoot?: string,
   ) {}
+
+  preferences(cmd: ChatPreferenceRequest) {
+    if (!cmd || (cmd.agent !== 'codex' && cmd.agent !== 'claude-code')) throw new ChatError('Choose a chat agent.');
+    const project = projectIdentity(projectDirectory(cmd.cwd), cmd.agent);
+    const result = preferences(this.db, project, cmd);
+    if (!result) throw new ChatError('Check the project folder and permission mode.');
+    return result;
+  }
 
   // Call once the daemon owns the listening port. A second launch that fails to bind
   // must never mark the running daemon's active chats as interrupted.
   recover() {
+    if (this.uploadRoot) AnswerFiles.recover(this.uploadRoot);
     for (const chat of this.list()) {
       if (['working', 'approval', 'stopping'].includes(chat.status)) {
         const turn = this.readTurn(chat.turnId);
-        this.save({ ...chat, status: 'error' }, { ...turn, error: lost });
+        this.save({ ...chat, permission: chat.permission === 'full' ? 'supervised' : chat.permission, status: 'error' }, { ...turn, error: lost });
       }
     }
   }
@@ -116,7 +140,7 @@ export class ChatService {
     const turns = this.db.prepare<[string], string>('SELECT data FROM chat_turns WHERE chat_id = ? ORDER BY rowid')
       .pluck().all(id).map(raw => JSON.parse(raw) as ChatTurn);
     if (live) turns[turns.length - 1] = live.turn;
-    send({ type: 'snapshot', chat, turns, pending: live?.pending?.request });
+    send({ type: 'snapshot', chat, turns, pending: live?.queue[0]?.request, pendingCount: live?.queue.length ?? 0 });
     this.events.on(id, send);
     return () => { this.events.off(id, send); };
   }
@@ -136,7 +160,7 @@ export class ChatService {
   }
 
   pending(id: string) {
-    return this.live.get(id)?.pending?.request;
+    return this.live.get(id)?.queue[0]?.request;
   }
 
   page(id: string, before = Number.MAX_SAFE_INTEGER) {
@@ -155,26 +179,62 @@ export class ChatService {
   private publish(live: Live, status?: ChatStatus) {
     clearTimeout(live.flush);
     live.flush = undefined;
-    const { chat, turn, pending } = live;
+    const { chat, turn, queue } = live;
+    const pending = queue[0]?.request;
     if (status) {
       chat.status = status;
       chat.updatedAt = now();
       this.save(chat, turn);
-      this.changed(chat, pending?.request);
+      const next = pending?.id === live.notified ? undefined : pending;
+      this.changed(chat, next);
+      if (next) this.events.emit('request', chat, next);
+      live.notified = pending?.id;
     }
-    this.events.emit(chat.id, { type: 'turn', chat, turn, pending: pending?.request } satisfies ChatFrame);
+    this.events.emit(chat.id, { type: 'turn', chat, turn, pending, pendingCount: queue.length } satisfies ChatFrame);
+  }
+
+  private clearQueue(live: Live) {
+    for (const entry of live.queue) clearTimeout(entry.timer);
+    live.queue.length = 0;
+  }
+
+  private resolve(live: Live, entry: Pending, label: string, answers?: string[][], metadata?: ChatFileInfo[][], phoneGrant?: string) {
+    clearTimeout(entry.timer);
+    live.queue.splice(live.queue.indexOf(entry), 1);
+    const responses = entry.request.tool === 'AskUserQuestion'
+      ? entry.request.questions.map((q, i) => ({ question: q.question, answer: answers?.[i]?.join(', '),
+        ...(metadata?.[i]?.length && { attachments: metadata[i] }) })) : undefined;
+    live.turn.items.push({ kind: 'marker', id: randomUUID(), at: now(), responses, phoneGrant: responses ? phoneGrant : undefined,
+      label: responses ? label : entry.request.tool + ' · ' + label });
+    if (!live.queue.length) this.deadline(live, 5 * 60_000);
+    this.publish(live, live.queue.length ? 'approval' : 'working');
   }
 
   private finish(live: Live, error?: string) {
     if (this.live.get(live.chat.id) !== live) return;
     this.live.delete(live.chat.id);
     clearTimeout(live.timeout);
-    live.pending = undefined;
+    this.clearQueue(live);
+    live.uploads.close();
     live.runtime?.close();
     if (error) live.turn.error = error;
     const stopped = live.chat.status === 'stopping';
     if (stopped) live.turn.items.push({ kind: 'marker', id: randomUUID(), label: 'Stopped', at: now() });
+    if (live.chat.permission === 'full') live.chat.permission = 'supervised';
+    const queued = live.turn.queued;
+    const next = !error && !stopped && live.chat.sessionId && queued?.[0];
+    if (next) delete live.turn.queued;
     this.publish(live, error ? 'error' : stopped ? 'stopped' : 'ready');
+    if (next) {
+      try {
+        this.command({ action: 'send', id: live.chat.id, previous: live.turn.id, turnId: next.id, text: next.text },
+          undefined, queued!.slice(1));
+      } catch {
+        live.turn.queued = queued;
+        live.turn.error = 'Could not start the queued message. Review and send it again.';
+        this.publish(live, 'error');
+      }
+    }
   }
 
   private deadline(live: Live, ms: number) {
@@ -202,33 +262,78 @@ export class ChatService {
     const last = items.at(-1);
     const base = { id: randomUUID(), at: now() };
     if (event.type === 'request') {
-      if (live.chat.permission === 'deny-edits' && event.request.tool !== 'AskUserQuestion') {
-        items.push({ ...base, kind: 'marker', label: event.request.tool + ' · Blocked by permissions' });
-        this.publish(live, 'working');
-        event.answer(false);
+      const { tool, id } = event.request;
+      if (live.queue.some(p => p.request.id === id)) return this.finish(live, 'Duplicate request ID.');
+      const elevated = tool === 'Command' || tool === 'Permissions';
+      if (live.chat.permission === 'accept-edits' && event.request.tool !== 'Command' &&
+          event.request.tool !== 'Permissions' && event.request.tool !== 'AskUserQuestion' &&
+          filesInProject(live.chat.cwd, event.request)) {
+        items.push({ ...base, kind: 'marker', label: tool + ' · Auto-approved project edit' });
+        this.publish(live, live.queue.length ? 'approval' : 'working');
+        event.answer(true);
         return;
       }
-      if (live.pending) return this.finish(live, 'Multiple simultaneous requests are unsupported. No approval was sent.');
-      live.pending = event;
-      this.deadline(live, 10 * 60_000);
-      this.publish(live, 'approval');
-      this.events.emit('request', live.chat, event.request);
-      return;
+      if ((live.chat.permission === 'deny-edits' && tool !== 'AskUserQuestion') ||
+          (elevated && (live.chat.agent !== 'codex' || !['supervised', 'accept-edits', 'auto', 'full'].includes(live.chat.permission ?? '')))) {
+        const hint = live.chat.permission === 'deny-edits' ? 'Read only' : 'choose Supervised for the next message';
+        const label = tool + ' · Blocked by AgentVan · ' + hint;
+        const key = JSON.stringify({ ...event.request, id: undefined, reason: undefined });
+        const previous = live.blocked.get(key);
+        if (previous) {
+          previous.item.label = label + ' · ' + (++previous.count) + ' attempts';
+        } else {
+          const item = { ...base, kind: 'marker' as const, label };
+          live.blocked.set(key, { item, count: 1 });
+          items.push(item);
+        }
+        this.publish(live, live.queue.length ? 'approval' : 'working');
+        event.answer(false, undefined, true);
+        return;
+      }
+      const rule = projectRule(live.chat, live.project, event.request);
+      if (rule && remembered(this.db, rule)) {
+        items.push({ ...base, kind: 'marker', label: 'Project rule · ' + rule.label });
+        this.publish(live, live.queue.length ? 'approval' : 'working');
+        event.answer(true);
+        return;
+      }
+      clearTimeout(live.timeout);
+      const entry: Pending = { ...event, request: rule ? { ...event.request, projectRule: rule.label } : event.request, timer: setTimeout(() => {
+        if (!live.queue.includes(entry)) return;
+        if (live.queue.length === 1 && !background(entry.request)) {
+          return this.finish(live, 'The request expired. Review the chat before continuing.');
+        }
+        this.resolve(live, entry, 'Expired');
+        entry.answer(false, undefined, true);
+      }, 10 * 60_000) };
+      // Keep FIFO order within each class. Only non-blocking questions can be displaced.
+      const firstAsync = live.queue.findIndex(p => background(p.request));
+      if (firstAsync < 0 || background(event.request)) live.queue.push(entry);
+      else live.queue.splice(firstAsync, 0, entry);
+      return this.publish(live, 'approval');
     }
     if (event.type === 'cancel') {
-      if (event.id !== live.pending?.request.id) return;
-      live.pending = undefined;
-      this.deadline(live, 5 * 60_000);
-      return this.publish(live, 'working');
+      const entry = live.queue.find(p => p.request.id === event.id);
+      if (entry) this.resolve(live, entry, 'Cancelled');
+      return;
     }
     if (event.type === 'tool') {
-      items.push({ ...base, kind: 'tool', name: event.name, summary: event.detail });
+      const item = { ...base, kind: 'tool' as const, name: event.name, summary: live.uploads.display(event.detail), files: event.files };
+      if (event.key) live.tools.set(event.key, item);
+      items.push(item);
+    } else if (event.type === 'result') {
+      const item = live.tools.get(event.key);
+      if (item) {
+        item.status = event.status;
+        if (event.files) item.files = event.files;
+        live.tools.delete(event.key);
+      }
     } else if (!event.separate && last?.kind === 'assistant') {
       last.text += event.text;
     } else {
       items.push({ ...base, kind: 'assistant', text: event.text });
     }
-    if (!live.pending) this.deadline(live, 5 * 60_000);
+    if (!live.queue.length) this.deadline(live, 5 * 60_000);
     live.flush ??= setTimeout(() => this.publish(live), 50);
   }
 
@@ -273,42 +378,109 @@ export class ChatService {
     return { turnId: chat.turnId, prompt: handoffPrompt(messages, null, status) };
   }
 
-  async submit(cmd: ChatCommand, authorized?: () => boolean) {
+  async submit(cmd: ChatCommand, phone?: { authorized: () => boolean; grant: string }) {
+    if (cmd?.action === 'steer') {
+      const live = this.live.get(cmd.id);
+      if (!live || live.turn.id !== cmd.turnId || live.chat.status === 'stopping' || live.queue.some(p => !background(p.request)) ||
+          !live.runtime?.steer || live.steering || !uuid.test(cmd.messageId) || typeof cmd.text !== 'string' ||
+          !cmd.text.trim() || cmd.text.length > 64000) throw new ChatError(stale);
+      const existing = live.turn.items.find(i => i.id === cmd.messageId);
+      if (existing?.kind === 'user' && existing.text === cmd.text) return live.chat;
+      if (existing || live.turn.queued?.some(m => m.id === cmd.messageId)) throw new ChatError(stale);
+      live.steering = cmd.messageId;
+      try {
+        await live.runtime.steer(cmd.messageId, cmd.text);
+      } catch {
+        throw new ChatError('Codex did not confirm delivery. Check the conversation before resending.');
+      } finally { live.steering = undefined; }
+      if (this.live.get(cmd.id) !== live) throw new ChatError(stale);
+      live.turn.items.push({ kind: 'user', id: cmd.messageId, at: now(), text: cmd.text });
+      this.publish(live, live.chat.status);
+      return live.chat;
+    }
     if (cmd?.action !== 'create') return this.command(cmd);
     // Take the baseline before launching the agent. Git is optional.
     const cwd = projectDirectory(cmd.cwd);
     const tree = await checkout(cwd).catch(() => undefined);
-    if (authorized && !authorized()) throw new ChatError(stale);
-    return this.command({ ...cmd, cwd }, tree);
+    if (phone && !phone.authorized()) throw new ChatError(stale);
+    return this.command({ ...cmd, cwd }, tree, undefined, phone?.grant);
   }
 
-  command(cmd: ChatCommand, baseline?: ChatChanges): ChatSummary {
+  phoneCommand(cmd: Extract<ChatCommand, { action: 'send' | 'decide' }>, grant: string) {
+    return this.command(cmd, undefined, undefined, grant);
+  }
+
+  command(cmd: ChatCommand, baseline?: ChatChanges, queued?: ChatTurn['queued'], phoneGrant?: string): ChatSummary {
     if (!cmd || typeof cmd.turnId !== 'string' || !uuid.test(cmd.turnId)) throw new ChatError('Invalid turn.');
     if (cmd.action !== 'create' && typeof cmd.id !== 'string') throw new ChatError('Invalid chat.');
+    if (cmd.action === 'queue' || cmd.action === 'dequeue') {
+      const live = this.live.get(cmd.id);
+      if (!live || live.turn.id !== cmd.turnId || live.chat.status === 'stopping' || !uuid.test(cmd.messageId)) throw new ChatError(stale);
+      const messages = live.turn.queued ?? [];
+      const i = messages.findIndex(m => m.id === cmd.messageId);
+      if (cmd.action === 'dequeue') {
+        if (i < 0) throw new ChatError(stale);
+        messages.splice(i, 1);
+      } else {
+        if (i >= 0 && messages[i]?.text === cmd.text) return live.chat;
+        if (typeof cmd.text !== 'string' || !cmd.text.trim() || cmd.text.length > 64000 || messages.length >= 10 ||
+            live.steering === cmd.messageId || i >= 0 || live.turn.items.some(m => m.id === cmd.messageId) ||
+            this.db.prepare('SELECT id FROM chat_turns WHERE id = ?').get(cmd.messageId)) {
+          throw new ChatError('Queue up to 10 unique text messages of at most 64,000 characters each.');
+        }
+        messages.push({ id: cmd.messageId, text: cmd.text });
+      }
+      live.turn.queued = messages;
+      this.publish(live, live.chat.status);
+      return live.chat;
+    }
     if (cmd.action === 'stop' || cmd.action === 'decide') {
       const live = this.live.get(cmd.id);
       if (!live || live.turn.id !== cmd.turnId || live.chat.status === 'stopping') throw new ChatError(stale);
       if (cmd.action === 'stop') {
-        live.pending = undefined;
+        this.clearQueue(live);
         this.publish(live, 'stopping');
         this.deadline(live, 8000);
         live.runtime?.interrupt();
       } else {
-        const pending = live.pending;
+        const pending = live.queue[0];
         if (!pending || pending.request.id !== cmd.requestId || typeof cmd.allow !== 'boolean') throw new ChatError(stale);
-        const question = pending.request.tool === 'AskUserQuestion' ? pending.request.question : undefined;
-        if (cmd.allow && question && !question.options.includes(cmd.answer ?? '')) throw new ChatError('Choose an option.');
-        live.pending = undefined;
-        const label = !cmd.allow ? 'Denied' : question ? cmd.answer! : 'Allowed once';
-        live.turn.items.push({ kind: 'marker', id: randomUUID(), at: now(), label: pending.request.tool + ' · ' + label });
-        this.deadline(live, 5 * 60_000);
-        this.publish(live, 'working');
-        pending.answer(cmd.allow, cmd.answer);
+        const questions = pending.request.tool === 'AskUserQuestion' ? pending.request.questions : undefined;
+        let answers: string[][] | undefined;
+        if (cmd.allow && questions) {
+          const first = questions[0]!;
+          const legacy = cmd.answer === undefined ? undefined :
+            [{ id: first.id, value: [first.options.findIndex(o => o.label === cmd.answer)] }];
+          answers = resolveAnswers(questions, cmd.answers ?? legacy);
+          if (!answers || (legacy && cmd.answers)) throw new ChatError('Check each answer and try again.');
+        } else if (cmd.answers !== undefined || cmd.answer !== undefined) throw new ChatError(stale);
+        // Older clients must never be able to approve new rights with a generic "allow".
+        const tool = pending.request.tool;
+        const scope = tool === 'Permissions' ? 'turn' : tool === 'Command' ? 'once' : undefined;
+        const saveRule = cmd.grant === 'project';
+        if (saveRule) {
+          const rule = projectRule(live.chat, live.project, pending.request);
+          if (phoneGrant || !cmd.allow || !rule || rule.label !== pending.request.projectRule) throw new ChatError(stale);
+          remember(this.db, rule);
+        } else if (cmd.grant !== (cmd.allow ? scope : undefined)) throw new ChatError(stale);
+        let prepared;
+        try {
+          if (answers && cmd.answers) prepared = live.uploads.prepare(cmd.answers, answers);
+        } catch (e) {
+          if (e instanceof AttachmentError) throw new ChatError(e.message);
+          throw e;
+        }
+        // Remote input must never trigger a subsequent automatic project approval.
+        if (phoneGrant) live.project = undefined;
+        const label = questions ? (cmd.allow ? 'Answered' : 'Skipped') :
+          saveRule ? 'Saved project rule · ' + pending.request.projectRule : !cmd.allow ? 'Denied by user' : scope === 'turn' ? 'Allowed for this turn' : 'Allowed once';
+        this.resolve(live, pending, label, answers, prepared?.metadata, phoneGrant);
+        pending.answer(cmd.allow, prepared?.provider ?? answers, undefined, live.uploads.owns);
       }
       return live.chat;
     }
     if (cmd.action !== 'create' && cmd.action !== 'send') throw new ChatError('Invalid action.');
-    if (cmd.permission !== undefined && cmd.permission !== 'ask' && cmd.permission !== 'deny-edits') {
+    if (cmd.permission !== undefined && !['ask', 'deny-edits', 'supervised', 'accept-edits', 'auto', 'full'].includes(cmd.permission)) {
       throw new ChatError('Invalid chat permission.');
     }
     let files;
@@ -326,6 +498,8 @@ export class ChatService {
     }
     const agent = cmd.action === 'create' ? cmd.agent ?? 'claude-code' : previous!.agent;
     if (agent !== 'claude-code' && agent !== 'codex') throw new ChatError('Unsupported chat agent.');
+    if (cmd.permission && ['supervised', 'auto', 'full'].includes(cmd.permission) && agent !== 'codex') throw new ChatError('This mode requires Codex.');
+    if (cmd.permission === 'full' && cmd.confirmFull !== true) throw new ChatError('Confirm full access for this turn.');
     // A retry may follow a lost HTTP response. Never launch the turn twice.
     const owner = this.db.prepare<[string], string>('SELECT chat_id FROM chat_turns WHERE id = ?').pluck().get(cmd.turnId);
     if (owner) {
@@ -379,14 +553,16 @@ export class ChatService {
         source = { id, mode, revision };
       }
       let from: ChatSummary['from'];
-      let permission = cmd.permission ?? 'ask';
+      const project = projectIdentity(cwd, agent);
+      if (cmd.projectId !== undefined && cmd.projectId !== project) throw new ChatError('The project folder changed. Select it again.');
+      let permission = cmd.permission ?? defaultMode(this.db, project, agent) ?? (agent === 'codex' ? 'supervised' : 'ask');
       if (cmd.from !== undefined) {
         if (typeof cmd.from?.id !== 'string') throw new ChatError(stale);
         const source = this.get(cmd.from.id);
         if (this.live.has(source.id) || source.turnId !== cmd.from.turnId || source.cwd !== cwd || source.agent === agent) {
           throw new ChatError('The source chat changed. Review the handoff again.');
         }
-        permission = source.permission ?? 'ask';
+        permission = source.permission === 'deny-edits' ? 'deny-edits' : 'ask';
         from = { id: source.id, turnId: source.turnId };
       }
       const id = randomUUID();
@@ -401,11 +577,12 @@ export class ChatService {
       if (chat.turnId !== cmd.previous || this.live.has(cmd.id)) throw new ChatError(stale);
       if (!chat.sessionId) throw new ChatError('The agent did not create a session. Start a new chat.');
       if (projectDirectory(chat.cwd) !== chat.cwd) throw new ChatError('The project folder has moved.');
-      chat.permission = cmd.permission ?? chat.permission ?? 'ask';
+      chat.permission = cmd.permission ?? (chat.permission === 'full' ? 'supervised' : chat.permission ?? 'ask');
       chat.turnId = cmd.turnId;
     }
     const user: TranscriptItem = { kind: 'user', id: cmd.turnId, text: cmd.text, at: now() };
-    const live: Live = { chat, turn: { id: cmd.turnId, items: [user], history, permission: chat.permission,
+    const live: Live = { chat, project: phoneGrant ? undefined : projectIdentity(chat.cwd, agent), uploads: new AnswerFiles(this.uploadRoot),
+      queue: [], tools: new Map(), blocked: new Map(), turn: { queued, id: cmd.turnId, items: [user], history, permission: chat.permission,
       attachments: files.info.length ? files.info : undefined } };
     this.publish(live, 'working');
     if (baseline) this.recordFiles(chat, baseline.files.map(f => path.join(baseline.root, f.path)), true);

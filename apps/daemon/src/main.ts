@@ -191,7 +191,7 @@ async function main() {
   }, (chat, request) => {
     store.emit('change', { type: 'chat', chat });
     if (request) notifier.chatRequest(chat, request);
-  }, id => sessionSource(store, search, id));
+  }, id => sessionSource(store, search, id), path.join(config.home, 'answer-images'));
   const app = await buildServer({
     chats,
     devices,

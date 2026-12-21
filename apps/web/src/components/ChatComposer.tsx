@@ -1,26 +1,10 @@
 import { useEffect, useRef, useState } from 'react';
 import {
-  CHAT_BYTE_LIMIT, CHAT_FILE_LIMIT, CHAT_TEXT_LIMIT,
-  type ChatAttachment, type ChatCheckout, type ChatPermission,
+  CHAT_FILE_LIMIT, type ChatCheckout, type ChatPermission,
 } from '@agentvan/shared';
+import { payload, readFiles, type DraftFile } from './AnswerFiles.tsx';
 import { api } from '../api.ts';
 import { Icon } from './Icon.tsx';
-
-type DraftFile = ChatAttachment & { bytes: number; image?: string };
-
-async function readFile(file: File): Promise<DraftFile> {
-  if (!file.size) throw new Error('Empty files cannot be attached.');
-  const bytes = new Uint8Array(await file.arrayBuffer());
-  const image = ['image/png', 'image/jpeg', 'image/webp'].includes(file.type) ? file.type : undefined;
-  if (!image) {
-    if (bytes.length > CHAT_TEXT_LIMIT || bytes.includes(0)) throw new Error('Use PNG, JPEG, WebP or UTF-8 text up to 128 KiB.');
-    try { new TextDecoder('utf-8', { fatal: true }).decode(bytes); }
-    catch { throw new Error('Use PNG, JPEG, WebP or UTF-8 text files.'); }
-  }
-  let raw = '';
-  for (let i = 0; i < bytes.length; i += 16384) raw += String.fromCharCode(...bytes.subarray(i, i + 16384));
-  return { name: file.name, data: btoa(raw), bytes: bytes.length, image };
-}
 
 export function useAttachments(setError: (message: string) => void) {
   const [files, setFiles] = useState<DraftFile[]>([]);
@@ -28,22 +12,16 @@ export function useAttachments(setError: (message: string) => void) {
   const picker = useRef<HTMLInputElement>(null);
   async function add(list: FileList) {
     if (!list.length || reading) return;
-    const incoming = Array.from(list);
-    if (incoming.length + files.length > CHAT_FILE_LIMIT) return setError('Attach up to four files per message.');
-    const total = files.reduce((n, f) => n + f.bytes, 0) + incoming.reduce((n, f) => n + f.size, 0);
-    if (total > CHAT_BYTE_LIMIT) return setError('Attachments exceed 4 MiB.');
     setReading(true);
     setError('');
     try {
-      const next = [...files, ...await Promise.all(incoming.map(readFile))];
-      if (next.reduce((n, f) => n + (f.image ? 0 : f.bytes), 0) > CHAT_TEXT_LIMIT) throw new Error('Text attachments exceed 128 KiB.');
-      setFiles(next);
+      setFiles([...files, ...await readFiles(files, list)]);
     } catch (e) { setError(e instanceof Error ? e.message : 'Could not read the selected file.'); }
     finally { setReading(false); }
   }
   return { files, reading, picker, add, clear: () => setFiles([]),
     remove: (index: number) => { setFiles(current => current.filter((_, i) => i !== index)); setError(''); },
-    payload: files.length ? files.map(({ name, data }) => ({ name, data })) : undefined };
+    payload: payload(files) };
 }
 
 type Files = { draft: ReturnType<typeof useAttachments>; disabled: boolean };
@@ -72,7 +50,7 @@ export function DraftFiles({ draft, disabled }: Files) {
           : <Icon name="paperclip" size={15} className="ml-1 shrink-0" />}
         <span className="max-w-36 truncate text-text" title={f.name}>{f.name}</span>
         <span className="shrink-0 text-[11px]">{Math.ceil(f.bytes / 1024)} KiB</span>
-        <button disabled={disabled || draft.reading} aria-label={'Remove ' + f.name} onClick={() => draft.remove(i)}
+        <button type="button" disabled={disabled || draft.reading} aria-label={'Remove ' + f.name} onClick={() => draft.remove(i)}
           className="rounded p-1 hover:bg-raised hover:text-text"><Icon name="close" size={13} /></button>
       </div>
     ))}
@@ -131,18 +109,27 @@ export function CheckoutPicker({ cwd, change, browse, disabled }: {
   </div>;
 }
 
-export function PermissionPicker({ value, change, disabled }: {
-  value: ChatPermission; change: (mode: ChatPermission) => void; disabled: boolean;
+export const modes = { supervised: 'Supervised', ask: 'Ask before edits', 'deny-edits': 'Read only',
+  'accept-edits': 'Accept edits', auto: 'Auto', full: 'Full access' };
+
+export function PermissionPicker({ value, change, disabled, codex }: {
+  value: ChatPermission; change: (mode: ChatPermission) => void; disabled: boolean; codex: boolean;
 }) {
-  const deny = 'Read only';
-  return <div className={control + ' shrink-0'} title="Permissions for the next message and follow-ups">
+
+  const hint = codex && value === 'ask' ? 'Only patches can be approved. Choose Supervised to review commands and extra access.'
+    : 'Permissions for the next message and follow-ups';
+  return <div className={control + ' shrink-0'} title={hint}>
     <Icon name="shield" size={14} className="shrink-0" />
-    <span>{value === 'ask' ? 'Ask before edits' : deny}</span>
+    <span>{modes[value]}</span>
     <Icon name="chevron" size={11} className="rotate-90" />
     <select aria-label="Permissions" className={select} disabled={disabled} value={value}
       onChange={e => change(e.target.value as ChatPermission)}>
-      <option value="ask">Ask before edits</option>
-      <option value="deny-edits">{deny}</option>
+      {codex && <option value="supervised">{modes.supervised}</option>}
+      <option value="ask">{modes.ask}</option>
+      <option value="deny-edits">{modes['deny-edits']}</option>
+      <option value="accept-edits">{modes['accept-edits']}</option>
+      {codex && <option value="auto">{modes.auto}</option>}
+      {codex && <option value="full">{modes.full} · one turn</option>}
     </select>
   </div>;
 }

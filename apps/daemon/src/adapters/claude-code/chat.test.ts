@@ -15,10 +15,14 @@ test('Claude edit previews include the complete change and replace-all scope', (
   assert.equal(chatRequest('id', 'Bash', { command: 'echo' }), undefined);
 });
 
-test('only a single supported Claude question can receive a choice', () => {
+test('Claude forms preserve selection rules and reject ambiguous question keys', () => {
   const question = { question: 'Color?', options: [{ label: 'Blue' }, { label: 'Green' }] };
   const request = chatRequest('q', 'AskUserQuestion', { questions: [question] });
-  assert.deepEqual(request, { id: 'q', tool: 'AskUserQuestion', question: { text: 'Color?', options: ['Blue', 'Green'] } });
+  assert.equal(request?.tool, 'AskUserQuestion');
+  assert.equal(request.questions[0]?.allowCustom, true);
   assert.equal(chatRequest('q', 'AskUserQuestion', { questions: [question, question] }), undefined);
-  assert.equal(chatRequest('q', 'AskUserQuestion', { questions: [{ ...question, multiSelect: true }] }), undefined);
+  const multi = chatRequest('q', 'AskUserQuestion', { questions: [{ ...question, multiSelect: true }, { question: 'Why?' }] });
+  assert.equal(multi?.tool, 'AskUserQuestion');
+  assert.equal(multi.questions[0]?.multiSelect, true);
+  assert.equal(multi.questions.length, 2);
 });

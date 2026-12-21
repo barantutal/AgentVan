@@ -1,3 +1,6 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { test, type TestContext } from 'node:test';
@@ -105,7 +108,7 @@ test('stop invalidates unanswered questions and ignores late provider output', t
   const { id, turnId } = service.command(create);
   const call = calls[0]!;
   call.emit({ type: 'request', request: { id: 'q', tool: 'AskUserQuestion',
-    question: { text: 'Color?', options: ['Blue'] } }, answer: () => assert.fail() });
+    questions: [{ id: 'q', question: 'Color?', options: ['Blue'].map(label => ({ label })), multiSelect: false, allowCustom: false }] }, answer: () => assert.fail() });
   const decision = { action: 'decide', id, turnId, requestId: 'q', allow: true } as const;
   assert.throws(() => service.command({ ...decision, answer: 'unknown' }), ChatError);
   service.command({ action: 'stop', id, turnId });
@@ -134,11 +137,11 @@ test('Claude cancels a request before a different one arrives and the old decisi
   const { calls, service, create } = fixture(t);
   const { id, turnId } = service.command(create);
   const answers: string[] = [];
-  const request = { id: 'a', tool: 'AskUserQuestion' as const, question: { text: 'Color?', options: ['Blue'] } };
+  const request = { id: 'a', tool: 'AskUserQuestion' as const, questions: [{ id: 'q', question: 'Color?', options: ['Blue'].map(label => ({ label })), multiSelect: false, allowCustom: false }] };
   const { emit } = calls[0]!;
   emit({ type: 'request', request, answer: () => assert.fail() });
   emit({ type: 'cancel', id: 'a' });
-  emit({ type: 'request', request: { ...request, id: 'b' }, answer: (_, choice) => answers.push(choice!) });
+  emit({ type: 'request', request: { ...request, id: 'b' }, answer: (_, choice) => answers.push(choice![0]![0]!) });
   const decision = { action: 'decide', id, turnId, requestId: 'a', allow: true, answer: 'Blue' } as const;
   assert.throws(() => service.command(decision), ChatError);
   service.command({ ...decision, requestId: 'b' });
@@ -305,7 +308,7 @@ test('read only survives follow-ups, declines edits and still forwards agent que
   const next = service.command({ action: 'send', id, previous: turnId, text: 'More', turnId: randomUUID() });
   assert.equal(next.permission, 'deny-edits');
   calls[1]!.emit({ type: 'request', request: { id: 'q', tool: 'AskUserQuestion',
-    question: { text: 'Which?', options: ['A', 'B'] } }, answer });
+    questions: [{ id: 'q', question: 'Which?', options: ['A', 'B'].map(label => ({ label })), multiSelect: false, allowCustom: false }] }, answer });
   assert.equal(service.pending(id)?.id, 'q');
   service.command({ action: 'decide', id, turnId: next.turnId, requestId: 'q', allow: true, answer: 'A' });
   calls[1]!.emit({ type: 'end' });
@@ -378,4 +381,308 @@ test('chat stores a supported effort and speed and rejects the rest before launc
   assert.throws(() => service.command({ ...cmd, effort: 'high' }), ChatError);
   assert.throws(() => service.command({ ...cmd, fast: false }), ChatError);
   assert.equal(calls.length, 2);
+});
+
+const elevated = { id: 'cmd', tool: 'Command' as const, cwd: '/example', command: 'git switch -c feature' };
+const rights = { id: 'access', tool: 'Permissions' as const, cwd: '/example', network: true, files: [] };
+const asyncQuestion = { id: 'question', tool: 'AskUserQuestion' as const, blocking: false,
+  questions: [{ id: 'q', question: 'Which?', options: ['Blue'].map(label => ({ label })), multiSelect: false, allowCustom: false }] };
+
+test('supervised prioritizes blocking approvals, preserves queue on reload and enforces scope and freshness', t => {
+  const { service, create, calls, subscribe } = fixture(t);
+  const { id, turnId, permission } = service.command({ ...create, agent: 'codex' });
+  assert.equal(permission, 'supervised');
+  const decisions: string[] = [];
+  const { emit } = calls[0]!;
+  for (const request of [asyncQuestion, elevated, rights]) {
+    emit({ type: 'request', request, answer: yes => decisions.push(request.id + ':' + yes) });
+  }
+  const frame = subscribe(id).frames[0]!;
+  assert.equal(frame.pending?.id, 'cmd');
+  assert.equal(frame.pendingCount, 3);
+  const cmd = { action: 'decide', id, turnId, requestId: 'cmd', allow: true } as const;
+  assert.throws(() => service.command({ ...cmd, requestId: 'question', answer: 'Blue' }), ChatError);
+  assert.throws(() => service.command(cmd), ChatError);
+  assert.throws(() => service.command({ ...cmd, grant: 'turn' }), ChatError);
+  service.command({ ...cmd, grant: 'once' });
+  assert.throws(() => service.command({ ...cmd, grant: 'once' }), ChatError);
+  assert.equal(service.get(id).status, 'approval');
+  assert.equal(service.pending(id)?.id, 'access');
+  assert.throws(() => service.command({ ...cmd, requestId: 'access', grant: 'once' }), ChatError);
+  service.command({ ...cmd, requestId: 'access', grant: 'turn' });
+  assert.equal(service.pending(id)?.id, 'question');
+  service.command({ ...cmd, requestId: 'question', allow: false });
+  assert.deepEqual(decisions, ['cmd:true', 'access:true', 'question:false']);
+  assert.equal(service.get(id).status, 'working');
+  assert.match(JSON.stringify(service.page(id)), /Skipped/);
+});
+
+test('legacy and read-only modes block escalations without attributing a denial to the user', t => {
+  const { service, create, calls } = fixture(t);
+  for (const permission of ['ask', 'deny-edits'] as const) {
+    const { id } = service.command({ ...create, agent: 'codex', permission, turnId: randomUUID() });
+    const { emit } = calls.at(-1)!;
+    emit({ type: 'request', request: asyncQuestion, answer: () => assert.fail() });
+    for (const request of [rights, elevated, { ...elevated, id: 'retry' }]) {
+      const decisions: boolean[] = [];
+      emit({ type: 'request', request, answer: (yes, _, automatic) => decisions.push(yes, !!automatic) });
+      assert.deepEqual(decisions, [false, true]);
+    }
+    assert.equal(service.pending(id)?.id, 'question');
+    assert.equal(service.get(id).status, 'approval');
+    assert.match(JSON.stringify(service.page(id)), /Blocked by AgentVan/);
+    assert.match(JSON.stringify(service.page(id)), /2 attempts/);
+    assert.doesNotMatch(JSON.stringify(service.page(id)), /Denied by user/);
+  }
+});
+
+test('expiration and cancellation remove only the matching entry and never replay a stale answer', t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const { service, create, calls } = fixture(t);
+  const { id, turnId } = service.command({ ...create, agent: 'codex' });
+  const { emit } = calls[0]!;
+  const answers: boolean[] = [];
+  emit({ type: 'request', request: asyncQuestion, answer: yes => answers.push(yes) });
+  t.mock.timers.tick(60_000);
+  emit({ type: 'request', request: elevated, answer: () => assert.fail() });
+  emit({ type: 'request', request: rights, answer: () => assert.fail() });
+  t.mock.timers.tick(9 * 60_000);
+  assert.deepEqual(answers, [false]);
+  assert.equal(service.pending(id)?.id, 'cmd');
+  emit({ type: 'cancel', id: 'cmd' });
+  assert.equal(service.pending(id)?.id, 'access');
+  service.command({ action: 'stop', id, turnId });
+  emit({ type: 'end' });
+  t.mock.timers.tick(20 * 60_000);
+  assert.throws(() => service.command({ action: 'decide', id, turnId, requestId: 'access', allow: true, grant: 'turn' }), ChatError);
+  assert.equal(service.get(id).status, 'stopped');
+});
+
+test('validated form answers reach the original request once and remain paired in history', t => {
+  const { service, create, calls } = fixture(t);
+  const { id, turnId } = service.command(create);
+  const request = { ...asyncQuestion, questions: [
+    { ...asyncQuestion.questions[0]!, multiSelect: true, options: [{ label: 'Blue' }, { label: 'Red' }] },
+    { id: 'why', question: 'Why?', allowCustom: true, multiSelect: false, options: [] },
+  ] };
+  const received: string[][][] = [];
+  calls[0]!.emit({ type: 'request', request, answer: (_, answers) => received.push(answers!) });
+  const decision = { action: 'decide', id, turnId, requestId: request.id, allow: true } as const;
+  const first = { id: 'q', value: [1, 0] };
+  const last = { id: 'why', value: ' Better contrast ' };
+  for (const answers of [[first], [last, first], [{ ...first, value: [1, 1] }, last], [{ ...first, value: [2] }, last],
+    [{ ...first, value: 'Other' }, last], [first, { ...last, value: ' ' }], [first, { ...last, value: 'x'.repeat(1001) }]]) {
+    assert.throws(() => service.command({ ...decision, answers }), ChatError);
+  }
+  assert.equal(received.length, 0);
+  service.command({ ...decision, answers: [first, last] });
+  assert.deepEqual(received, [[['Red', 'Blue'], ['Better contrast']]]);
+  calls[0]!.emit({ type: 'end' });
+  const item = service.page(id).turns[0]!.items.at(-1)!;
+  assert.equal(item.kind, 'marker');
+  assert.deepEqual(item.responses, [{ question: 'Which?', answer: 'Red, Blue' }, { question: 'Why?', answer: 'Better contrast' }]);
+  assert.throws(() => service.command({ ...decision, answers: [first, last] }), ChatError);
+});
+
+test('a confirmed full-access turn drops back to supervised before running queued messages', t => {
+  const { service, create, calls, subscribe } = fixture(t);
+  const full = { ...create, agent: 'codex', permission: 'full' } as const;
+  assert.throws(() => service.command(full), ChatError);
+  const { id, turnId } = service.command({ ...full, confirmFull: true });
+  calls[0]!.emit({ type: 'session', id: randomUUID() });
+  const queue = { action: 'queue', id, turnId, text: 'second', messageId: randomUUID() } as const;
+  service.command(queue);
+  service.command(queue);
+  const extra = { ...queue, text: 'cancel this', messageId: randomUUID() };
+  service.command(extra);
+  service.command({ ...extra, action: 'dequeue' });
+  const third = { ...queue, text: 'third', messageId: randomUUID() };
+  service.command(third);
+  assert.equal(calls.length, 1);
+  const snapshot = subscribe(id).frames[0]!;
+  assert.equal(snapshot.type, 'snapshot');
+  assert.equal(snapshot.turns[0]!.queued?.length, 2);
+  calls[0]!.emit({ type: 'end' });
+  assert.equal(calls.length, 2);
+  assert.equal(service.get(id).permission, 'supervised');
+  assert.equal(service.get(id).turnId, queue.messageId);
+  assert.throws(() => service.command(queue), ChatError);
+  calls[1]!.emit({ type: 'end' });
+  assert.equal(calls.length, 3);
+  assert.equal(service.get(id).turnId, third.messageId);
+  calls[2]!.emit({ type: 'end' });
+  assert.deepEqual(service.page(id).turns.map(t => t.items[0]).map(i => i?.kind === 'user' && i.text), ['first', 'second', 'third']);
+});
+
+test('stopping or losing a provider retains unsent drafts without automatic delivery', t => {
+  const { service, create, calls } = fixture(t);
+  for (const stop of [true, false]) {
+    const { id, turnId } = service.command({ ...create, turnId: randomUUID() });
+    const n = calls.length;
+    service.command({ action: 'queue', id, turnId, messageId: randomUUID(), text: 'unsent' });
+    if (stop) service.command({ action: 'stop', id, turnId });
+    calls.at(-1)!.emit({ type: 'end', error: stop ? undefined : 'Disconnected' });
+    assert.equal(calls.length, n);
+    assert.equal(service.page(id).turns[0]!.queued?.[0]?.text, 'unsent');
+  }
+});
+
+test('Accept edits checks every project path and still reviews command access', t => {
+  const { service, create, calls } = fixture(t);
+  const { id } = service.command({ ...create, agent: 'codex', permission: 'accept-edits' });
+  const { emit } = calls[0]!;
+  const answers: boolean[] = [];
+  const change = { kind: 'add' as const, path: 'example.txt', diff: '+hello' };
+  emit({ type: 'request', request: { tool: 'Patch', id: 'local', changes: [change] }, answer: a => answers.push(a) });
+  assert.deepEqual(answers, [true]);
+  emit({ type: 'request', request: { tool: 'Patch', id: 'other', changes: [change, { ...change, moveTo: '../outside' }] },
+    answer: () => assert.fail() });
+  assert.equal(service.pending(id)?.id, 'other');
+  emit({ type: 'cancel', id: 'other' });
+  emit({ type: 'request', request: elevated, answer: () => assert.fail() });
+  assert.equal(service.pending(id)?.tool, 'Command');
+});
+
+function projectFolder(t: TestContext) {
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'chat-prefs-')));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const cwd = path.join(root, 'project');
+  fs.mkdirSync(cwd);
+  return cwd;
+}
+
+test('project defaults persist by folder identity and agent, respect overrides and exclude full access', t => {
+  const { db, service, provider, create } = fixture(t);
+  const cwd = projectFolder(t);
+  const read = { action: 'read', cwd, agent: 'codex' } as const;
+  const { projectId } = service.preferences(read);
+  const set = { ...read, action: 'default', projectId, mode: 'deny-edits' } as const;
+  assert.throws(() => service.preferences({ ...set, mode: 'full' as never }), ChatError);
+  assert.throws(() => service.preferences({ ...set, agent: 'claude-code' }), ChatError);
+  service.preferences(set);
+  assert.equal(service.preferences({ ...read, agent: 'claude-code' }).mode, undefined);
+  const other = new ChatService(db, { codex: provider }, () => {});
+  try {
+    const start = { ...create, cwd, agent: 'codex' } as const;
+    const chat = other.command(start);
+    assert.equal(chat.permission, 'deny-edits');
+    assert.equal(other.command({ ...start, turnId: randomUUID(), permission: 'supervised' }).permission, 'supervised');
+    service.preferences({ ...set, mode: null });
+    assert.equal(other.preferences(read).mode, undefined);
+    assert.equal(other.get(chat.id).permission, 'deny-edits');
+    service.preferences(set);
+    fs.renameSync(cwd, cwd + '-old');
+    fs.mkdirSync(cwd);
+    assert.equal(other.preferences(read).mode, undefined);
+    assert.throws(() => other.command({ ...start, projectId, turnId: randomUUID() }), ChatError);
+  } finally { other.close(); }
+});
+
+test('saved command approvals match exactly across service instances and are revocable mid-turn', t => {
+  const { db, calls, provider, service, create } = fixture(t);
+  const cwd = projectFolder(t);
+  const start = { ...create, cwd, agent: 'codex' } as const;
+  const read = { action: 'read', cwd, agent: start.agent } as const;
+  const request = { ...elevated, cwd, command: 'npm run check', environment: 'local' };
+  const results: boolean[] = [];
+  const event = { type: 'request', request, answer: (v: boolean) => results.push(v) } as const;
+  const { id, turnId } = service.command(start);
+  calls[0]!.emit(event);
+  assert.ok(service.pending(id)?.projectRule);
+  const allow = { action: 'decide', id, turnId, requestId: request.id, allow: true, grant: 'project' } as const;
+  assert.throws(() => service.command({ ...allow, allow: false }), ChatError);
+  assert.throws(() => service.phoneCommand(allow, 'phone'), ChatError);
+  service.command(allow);
+  calls[0]!.emit({ type: 'end' });
+  const other = new ChatService(db, { codex: provider }, () => {});
+  try {
+    const chat = other.command({ ...start, turnId: randomUUID() });
+    const { emit } = calls[1]!;
+    emit(event);
+    assert.deepEqual(results, [true, true]);
+    assert.match(JSON.stringify(other.page(chat.id)), /Project rule/);
+    for (const change of [{ environment: 'other' }, { reason: 'New access' }, { cwd: path.dirname(cwd) },
+      { network: { protocol: 'https', host: 'example.org' } }, { command: 'npm run check && npm test' }]) {
+      emit({ ...event, request: { ...request, ...change } });
+      assert.ok(other.pending(chat.id));
+      emit({ type: 'cancel', id: request.id });
+    }
+    const { rules, projectId } = service.preferences(read);
+    assert.equal(rules.length, 1);
+    service.preferences({ ...read, projectId, action: 'revoke', id: rules[0]!.id });
+    emit(event);
+    assert.equal(other.pending(chat.id)?.id, request.id);
+    assert.equal(other.preferences(read).rules.length, 0);
+  } finally { other.close(); }
+});
+
+test('single file rules reject write, links and remote turns, and cannot override read only', t => {
+  const { calls, service, create } = fixture(t);
+  const cwd = projectFolder(t);
+  const file = path.join(cwd, 'a.txt');
+  fs.writeFileSync(file, 'old');
+  const { id, turnId } = service.command({ ...create, cwd });
+  const request = { tool: 'Edit', id: 'file', path: file, after: 'new' } as const;
+  const results: boolean[] = [];
+  const event = { type: 'request', request, answer: (v: boolean) => results.push(v) } as const;
+  const { emit } = calls[0]!;
+  emit(event);
+  service.command({ action: 'decide', id, turnId, requestId: request.id, allow: true, grant: 'project' });
+  emit(event);
+  assert.deepEqual(results, [true, true]);
+  emit({ ...event, request: { ...request, tool: 'Write' } });
+  assert.ok(service.pending(id));
+  assert.equal(service.pending(id)?.projectRule, undefined);
+  emit({ type: 'cancel', id: request.id });
+  fs.renameSync(file, file + '.original');
+  fs.symlinkSync(file + '.original', file);
+  emit(event);
+  assert.ok(service.pending(id));
+  assert.equal(service.pending(id)?.projectRule, undefined);
+  fs.unlinkSync(file);
+  fs.renameSync(file + '.original', file);
+  emit({ type: 'end' });
+  service.phoneCommand({ action: 'send', previous: turnId, turnId: randomUUID(), id, text: 'phone' }, 'phone');
+  calls[1]!.emit(event);
+  assert.ok(service.pending(id));
+  assert.equal(service.pending(id)?.projectRule, undefined);
+  service.command({ ...create, cwd, turnId: randomUUID(), permission: 'deny-edits' });
+  calls[2]!.emit(event);
+  assert.deepEqual(results, [true, true, false]);
+});
+
+test('question attachments stay with their answer, share limits, and expire after the turn', t => {
+  const { service, calls, create, subscribe, db } = fixture(t);
+  const { id, turnId } = service.command(create);
+  const { frames } = subscribe(id);
+  const q = { ...asyncQuestion.questions[0]!, allowCustom: true };
+  const request = { ...asyncQuestion, questions: [q, { ...q, id: 'pic' }] };
+  let reply: string[][] | undefined;
+  let owns: ((file: string) => boolean) | undefined;
+  calls[0]!.emit({ type: 'request', request, answer(_, answers, _auto, check) { reply = answers; owns = check; } });
+  const cmd = { action: 'decide', turnId, id, requestId: request.id, allow: true } as const;
+  const file = { name: 'ideas.txt', data: Buffer.from('private reference').toString('base64') };
+  const image = { name: 'screen.png', data: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/aZkAAAAASUVORK5CYII=' };
+  const first = { id: 'q', value: 'Read this', attachments: [file] };
+  const second = { id: 'pic', value: '', attachments: [image] };
+  for (const bad of [{ value: [0] }, { attachments: [{ ...file, name: '../path' }] }, { attachments: [file, file, file, file] },
+    { attachments: [{ ...file, data: '!!' }] }, { attachments: [{ ...file, data: Buffer.alloc(131072, 65).toString('base64') }] }]) {
+    assert.throws(() => service.command({ ...cmd, answers: [first, { ...second, ...bad }] }), ChatError);
+  }
+  assert.equal(reply, undefined);
+  service.command({ ...cmd, answers: [first, second] });
+  assert.match(reply![0]![0]!, /private reference/);
+  assert.doesNotMatch(reply![1]![0]!, /private reference/);
+  const location = JSON.parse(reply![1]![0]!.split('\n').at(-1)!).path;
+  assert.equal(fs.readFileSync(location, 'base64'), image.data);
+  assert.equal(fs.statSync(location).mode & 0o777, 0o600);
+  assert.equal(owns!(location), true);
+  assert.equal(owns!(process.cwd()), false);
+  calls[0]!.emit({ type: 'tool', name: 'Read', detail: location });
+  calls[0]!.emit({ type: 'end', error: 'interrupted' });
+  assert.equal(fs.existsSync(location), false);
+  const history = JSON.stringify([frames, db.prepare('SELECT data FROM chat_turns').all()]);
+  assert.match(history, /screen.png/);
+  assert.match(history, /ideas.txt/);
+  for (const sensitive of [file.data, image.data, location, 'private reference']) assert.ok(!history.includes(sensitive));
 });

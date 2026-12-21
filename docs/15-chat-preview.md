@@ -15,7 +15,7 @@ The [shared protocol](../packages/shared/src/chat.ts) connects the [React view](
 
 ## Permissions and recovery
 
-The preview launches Claude with restricted tools and customizations disabled. It supports project reads, file searches, single-choice questions and explicit one-time decisions for Edit and Write. The daemon holds the original tool input and validates the chat, turn, request and selected option. Unknown or oversized permission requests are declined. Multiple simultaneous permission requests interrupt the turn. A pending decision expires after ten minutes.
+The preview launches Claude with restricted tools and customizations disabled. It supports project reads, file searches, question forms and one-time decisions for Edit and Write by default. The daemon holds the original tool input and validates the chat, turn, request and selected option. Unknown or oversized permission requests are declined. Simultaneous requests queue for review. Each pending decision expires ten minutes after arrival.
 
 Closing the browser leaves work with the daemon. Closing the daemon interrupts active turns and invalidates outstanding decisions. On startup, the controller marks unfinished turns as interrupted. Review the project before continuing. If Claude has no saved session, start a new chat. An interrupted response can lose its latest partial text after a crash. Previous edits stay on disk.
 
