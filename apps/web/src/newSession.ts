@@ -1,4 +1,4 @@
-import type { ChatAgent, SettingsDTO } from '@agentvan/shared';
+import type { ChatAgent, ChatSummary, SessionDTO, SettingsDTO } from '@agentvan/shared';
 
 type Defaults = Pick<SettingsDTO, 'launchSurface' | 'launchAgent' | 'launchModel'>;
 
@@ -15,4 +15,11 @@ export function chatDefaults(settings?: Defaults | null, available?: readonly Ch
   const agent = preferred && preferred !== 'gemini' && available?.includes(preferred)
     ? preferred : available?.[0] ?? 'claude-code';
   return { agent, model: agent === 'claude-code' ? settings?.launchModel ?? '' : '' };
+}
+
+/** Chat-owned native sessions return to their writer. A CLI session gets a reviewable draft. */
+export function sessionChatPane(session: SessionDTO | null, chats: Record<string, ChatSummary>) {
+  const linked = session && (chats[session.id] ?? Object.values(chats).find(c => c.sessionId === session.id));
+  if (linked) return { kind: 'chat' as const, id: linked.id };
+  return { kind: 'chat' as const, id: '', sourceId: session?.cwd ? session.id : undefined };
 }

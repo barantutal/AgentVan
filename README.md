@@ -195,6 +195,10 @@ Open **Chats → New chat** to start a conversation at any time. Choose a projec
 - **Ask before edits** keeps one-time edit reviews. **Read only** removes Claude's editing tools and blocks edit approvals for Claude and Codex. Antigravity offers **Deny edit requests** under its own CLI sandbox. Permission changes apply on the next message and persist for follow-ups.
 - **Fable** uses Claude Code's `fable` model alias. Access depends on the local Claude account.
 
+**Continue a session in Chat.** Select an agent terminal or History entry, then click **Chats** at the top of the rail or **Continue in chat** in the header. Existing chats reopen directly. For eligible Claude Code and Codex sessions, review recent messages and send a follow-up to create an independent copy with native history in the same folder. The original session remains available. **Reopen last chat** returns to a previous continuation.
+
+**Use summary instead** prepares editable context from local records. This is also the fallback for other agents, a change of provider, or unavailable history. **Use AI summary** can run the configured summarizer and consume quota. Check the selected provider and edit the draft before sending. A session that is still working can change files in the shared project.
+
 Find pending questions and edits under **Needs you**. Inspect each proposed change before choosing **Allow once** or **Deny**. **Stop** interrupts the current turn. Completed edits remain in place. Open a conversation under **Chats** or choose **Open chat** from History. If the daemon restarted during work, review the project, enter a new message and choose **Resume & send**.
 
 Open **Changes** for the [chat workspace](docs/17-chat-workspace.md). Review staged and unstaged changes, open **Context** for memory and orchestration, or choose **Handoff** to review a message for the other agent. The terminal icon opens a shell drawer in the chat folder.

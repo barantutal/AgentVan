@@ -35,12 +35,15 @@ export function claudeChat(bin: string): ChatProvider {
     for (const key of Object.keys(env)) {
       if (/^(AGENTVAN_|CLAUDECODE$|CLAUDE_CODE_SESSION_ID|ANTHROPIC_)/.test(key)) delete env[key];
     }
+    const fork = !resume && chat.source?.mode === 'fork' ? chat.source.id : undefined;
     const child = spawn(bin, [
       '-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose',
       '--include-partial-messages', '--permission-prompt-tool', 'stdio', '--permission-mode', 'default',
       '--safe-mode', '--restricted', '--strict-mcp-config', '--disable-slash-commands',
       '--tools', chat.permission === 'deny-edits' ? 'Read,Glob,Grep,AskUserQuestion' : 'Read,Glob,Grep,Edit,Write,AskUserQuestion',
-      ...(chat.model ? ['--model', chat.model] : []), resume ? '--resume' : '--session-id', chat.id,
+      ...(chat.model ? ['--model', chat.model] : []),
+      ...(fork ? ['--resume', fork, '--fork-session'] : []),
+      resume ? '--resume' : '--session-id', chat.id,
     ], { env, cwd: chat.cwd, stdio: ['pipe', 'pipe', 'ignore'] });
     const init = randomUUID();
     const stop = randomUUID();

@@ -1,4 +1,4 @@
-import { ChatView } from './components/ChatView.tsx';
+import { ChatView, SessionChat } from './components/ChatView.tsx';
 import { DEFAULT_ACTIVE_TAB_WINDOW_MINUTES, isActiveTab, isShellTerminal, needsAttention, type TerminalDTO } from '@agentvan/shared';
 import { type DragEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Icon } from './components/Icon.tsx';
@@ -567,7 +567,8 @@ function Workspace() {
   if (chat) return (
     <>
       <div className={inspector ? 'hidden' : 'flex min-w-0 flex-1'}>
-        <ChatView key={chat.id} id={chat.id} />
+        {chat.sourceId ? <SessionChat key={chat.sourceId} id={chat.sourceId} useSummary={chat.useSummary} />
+          : <ChatView key={chat.id} id={chat.id} />}
       </div>
       {inspector && (
         <main className="flex min-w-0 flex-1 flex-col">

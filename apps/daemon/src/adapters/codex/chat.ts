@@ -28,6 +28,7 @@ function choices(raw: unknown): string[] | undefined {
 
 // One App Server connection handles one local turn. Protocol IDs never come from browser actions.
 export function codexProtocol(chat: ChatSummary, text: string, send: Send, emit: (event: ChatEvent) => void, images: ChatImage[] = []) {
+  const fork = !chat.sessionId && chat.source?.mode === 'fork' ? chat.source.id : undefined;
   let threadId: string | undefined;
   let turnId: string | undefined;
   let pending: { id: string; rpc?: RpcId; item?: string } | undefined;
@@ -74,15 +75,16 @@ export function codexProtocol(chat: ChatSummary, text: string, send: Send, emit:
     } else if (id === 'config') {
       // Disable the configured MCP servers for this thread only.
       const servers = Object.keys(result.config.mcp_servers ?? {});
-      call('thread', chat.sessionId ? 'thread/resume' : 'thread/start', {
+      call('thread', fork ? 'thread/fork' : chat.sessionId ? 'thread/resume' : 'thread/start', {
         cwd: chat.cwd, model: chat.model || undefined, modelProvider: 'openai',
-        ...(chat.sessionId ? { threadId: chat.sessionId, excludeTurns: true } : {}),
+        ...(fork || chat.sessionId ? { threadId: fork ?? chat.sessionId, excludeTurns: true } : {}),
         approvalPolicy: 'on-request', approvalsReviewer: 'user', sandbox: 'read-only',
         config: { mcp_servers: Object.fromEntries(servers.map(name => [name, { enabled: false }])) },
       });
     } else if (id === 'thread') {
       const actual = result.thread?.id;
-      if (threadId || typeof actual !== 'string' || (chat.sessionId && actual !== chat.sessionId) ||
+      if (threadId || typeof actual !== 'string' || actual === fork || (chat.sessionId && actual !== chat.sessionId) ||
+        (fork && result.thread.forkedFromId != null && result.thread.forkedFromId !== fork) ||
         result.cwd !== chat.cwd || result.modelProvider !== 'openai' || result.sandbox?.type !== 'readOnly' ||
         result.sandbox.networkAccess !== false || result.approvalPolicy !== 'on-request' || result.approvalsReviewer !== 'user') {
         return finish('Codex could not confirm the project, thread or read-only policy. No prompt was sent.');

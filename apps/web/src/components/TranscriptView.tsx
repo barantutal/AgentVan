@@ -6,7 +6,7 @@ import { type Find, useStore } from '../store.ts';
 import { EpisodeCard } from './EpisodeCard.tsx';
 import { HighlightTerms } from './Highlight.tsx';
 import { Markdown } from './Markdown.tsx';
-import { SwitchAgent } from './SwitchAgent.tsx';
+import { ContinueInChat, SwitchAgent } from './SwitchAgent.tsx';
 
 export function Item({ item, terms, target }: { item: TranscriptItem; terms: string[]; target: boolean }) {
   const ring = target ? 'ring-2 ring-attention/70 rounded-lg' : '';
@@ -109,9 +109,9 @@ export function TranscriptView({ session, find }: { session: SessionDTO; find?: 
   const maybeLive = session.status !== 'ended';
 
   return (
-    <section className="flex min-h-0 flex-1 flex-col">
-      <header className="flex shrink-0 items-start gap-3 border-b border-border bg-panel px-4 py-2.5">
-        <div className="min-w-0 flex-1">
+    <section className="@container/pane flex min-h-0 flex-1 flex-col">
+      <header className="flex shrink-0 flex-wrap items-start gap-2 border-b border-border bg-panel px-4 py-2.5">
+        <div className="min-w-0 basis-full @min-[760px]/pane:flex-1">
           <h1 className="truncate text-sm font-semibold">{sessionTitle(session)}</h1>
           <p className="truncate text-xs text-muted">
             {[
@@ -136,6 +136,7 @@ export function TranscriptView({ session, find }: { session: SessionDTO; find?: 
             Context breakdown
           </button>
         )}
+        {!chat && <ContinueInChat session={session} />}
         <SwitchAgent session={session} />
         {chat ? (
           <button type="button" onClick={() => activate({ kind: 'chat', id: chat.id })}

@@ -20,7 +20,7 @@ import {
 } from '@agentvan/shared';
 import { create } from 'zustand';
 import { ApiError, api, wsUrl } from './api.ts';
-import { newChatAgent } from './newSession.ts';
+import { newChatAgent, sessionChatPane } from './newSession.ts';
 import { notificationState, showNotification } from './notifications.ts';
 
 /** Search match to highlight in the transcript */
@@ -35,7 +35,7 @@ export interface Find {
  * memory entry. An empty memory id is the overview screen.
  */
 export type Pane =
-  | { kind: 'chat'; id: string }
+  | { kind: 'chat'; id: string; sourceId?: string; useSummary?: boolean }
   | { kind: 'terminal'; id: string }
   | { kind: 'session'; id: string; find?: Find; view?: 'context' }
   /** Project settings; the id is the project directory */
@@ -178,6 +178,7 @@ const CHAT_KEY = 'agentvan.chat';
 function restoredChat(): Pane | null {
   try {
     const id = sessionStorage.getItem(CHAT_KEY);
+    if (id?.startsWith('session:')) return { kind: 'chat', id: '', sourceId: id.slice(8) };
     if (id !== null) return { kind: 'chat', id };
   } catch { /* Storage is optional. */ }
   return null;
@@ -553,7 +554,12 @@ export const useStore = create<State>((set, get) => ({
     }
     if (view === 'chat') {
       setSidebarOpen(true);
-      set({ active: stash?.kind === 'chat' ? stash : { kind: 'chat', id: '' }, stash: active?.kind === 'terminal' ? active : null });
+      const selected = active?.kind === 'terminal' ? state.terminals[active.id]?.currentSessionId
+        : active?.kind === 'session' ? active.id : null;
+      const session = selected && !state.removedHistory.has(selected) ? state.sessions[selected] : undefined;
+      const next = session ? sessionChatPane(session, state.chats)
+        : stash?.kind === 'chat' ? stash : { kind: 'chat' as const, id: '' };
+      set({ active: next, stash: active?.kind === 'terminal' ? active : null });
       return;
     }
     if (view === 'terminals') {
@@ -866,6 +872,10 @@ function applySnapshot(snapshot: StateSnapshot) {
     let active = visiblePane(state.active, removedHistory);
     if (!active && !state.receivedSnapshot) active = restoredChat();
     if (active?.kind === 'chat' && active.id && !snapshot.chats?.some(c => c.id === active?.id)) active = { kind: 'chat', id: '' };
+    const sourceId = active?.kind === 'chat' && active.sourceId;
+    if (sourceId && (removedHistory.has(sourceId) || !snapshot.sessions.some(s => s.id === sourceId))) {
+      active = { kind: 'chat', id: '' };
+    }
     if (active?.kind === 'terminal' && !terminals[active.id]) active = null;
     if (!active) {
       active = firstVisibleTerminalPane({
@@ -1016,7 +1026,7 @@ export function connect(): void {
   useStore.subscribe(({ active }, previous) => {
     if (previous.active === active) return;
     try {
-      if (active?.kind === 'chat') sessionStorage.setItem(CHAT_KEY, active.id);
+      if (active?.kind === 'chat') sessionStorage.setItem(CHAT_KEY, active.sourceId ? 'session:' + active.sourceId : active.id);
       else sessionStorage.removeItem(CHAT_KEY);
     } catch { /* Storage is optional. */ }
   });

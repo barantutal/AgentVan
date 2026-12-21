@@ -1,6 +1,7 @@
 import { chatCheckouts, ReviewError } from './chat/changes.ts';
 import { ChatError, type ChatService } from './chat/service.ts';
-import type { ChatCommand } from '@agentvan/shared';
+import { sessionSource } from './chat/source.ts';
+import type { ChatCommand, SessionChatPreview } from '@agentvan/shared';
 import type { Devices } from './mobile/devices.ts';
 import { setupMobile } from './mobile/server.ts';
 import type { MemoryReviews } from './memory-review.ts';
@@ -390,6 +391,17 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
   app.post('/api/sessions/:id/seen', async (req: FastifyRequest<{ Params: { id: string } }>) => {
     sessions.markSeen(req.params.id);
     return { ok: true };
+  });
+
+  app.get<{ Params: { id: string } }>('/api/sessions/:id/chat', async (req, reply) => {
+    reply.header('cache-control', 'no-store');
+    const { id } = req.params;
+    const source = sessionSource(store, search, id);
+    if (!source) return reply.code(404).send({ error: 'Source session or project unavailable.' });
+    const { cwd, messages, revision, canFork } = source;
+    const episode = episodes.get(id).episode;
+    const prompt = handoffPrompt(search.handoffMessages(id), episode, await workspaceStatus(cwd));
+    return { cwd, messages, revision, canFork, prompt, hasSummary: !!episode?.content && !episode.stale } satisfies SessionChatPreview;
   });
 
   app.get<{ Params: { id: string } }>('/api/sessions/:id/handoff', async (req, reply) => {

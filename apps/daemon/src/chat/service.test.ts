@@ -298,3 +298,48 @@ test('read only survives follow-ups, declines edits and still forwards agent que
   assert.equal(service.pending(id)?.id, 'edit');
   assert.deepEqual(answers, [false, true]);
 });
+
+test('session forks require the same provider, folder and revision and never own the source', t => {
+  const { db, create, calls, provider } = fixture(t);
+  const id = randomUUID();
+  const messages = [{ kind: 'user' as const, id: 8, text: 'prior request', truncated: false }];
+  let revision = 'snapshot';
+  const service = new ChatService(db, { 'claude-code': provider, codex: provider }, () => {}, key =>
+    key === id ? { cwd: create.cwd, agent: 'codex', canFork: true, revision, messages } : undefined);
+  const source = { id, mode: 'fork', revision } as const;
+  const cmd = { ...create, agent: 'codex', source } as const;
+  try {
+    assert.throws(() => service.command({ ...cmd, source: { ...source, id: randomUUID() } }), ChatError);
+    assert.throws(() => service.command({ ...cmd, agent: 'claude-code' }), ChatError);
+    assert.throws(() => service.command({ ...cmd, cwd: '/' }), ChatError);
+    assert.throws(() => service.command({ ...cmd, source: { ...source, revision: 'old' } }), ChatError);
+    assert.equal(calls.length, 0);
+    const chat = service.command(cmd);
+    assert.notEqual(chat.id, id);
+    assert.deepEqual(service.page(chat.id).turns[0]?.history, messages);
+    revision = 'next';
+    assert.equal(service.command(cmd).id, chat.id);
+    assert.throws(() => service.command({ ...cmd, source: undefined }), ChatError);
+    calls[0]!.emit({ type: 'session', id });
+    assert.equal(service.get(chat.id).status, 'error');
+    assert.equal(service.get(chat.id).sessionId, undefined);
+  } finally { service.close(); }
+});
+
+test('summary continuation sends only the reviewed text and never attaches raw source messages', t => {
+  const { db, create } = fixture(t);
+  let sent = '';
+  const service = new ChatService(db, { 'claude-code': (_chat, _resume, prompt) => {
+    sent = prompt;
+    return { interrupt() {}, close() {} };
+  } }, () => {}, () => ({ agent: 'gemini', cwd: create.cwd, revision: 'rev', canFork: false,
+    messages: [{ kind: 'user', id: 1, text: 'omitted', truncated: false }] }));
+  const source = { id: randomUUID(), revision: 'rev', mode: 'summary' as const };
+  try {
+    assert.throws(() => service.command({ ...create, source: { ...source, mode: 'fork' } }), ChatError);
+    const chat = service.command({ ...create, text: 'edited context', source });
+    assert.equal(sent, 'edited context');
+    assert.deepEqual(chat.source, source);
+    assert.equal(service.page(chat.id).turns[0]?.history, undefined);
+  } finally { service.close(); }
+});

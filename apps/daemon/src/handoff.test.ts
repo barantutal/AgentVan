@@ -82,6 +82,7 @@ test('authenticated previews use only the source session and work with all agent
   const headers = { host, cookie: 'agentvan_token=test' };
   const url = '/api/sessions/missing/handoff';
   assert.equal((await app.inject({ url, headers: { host } })).statusCode, 401);
+  assert.equal((await app.inject({ url: '/api/sessions/missing/chat', headers: { host } })).statusCode, 401);
   assert.equal((await app.inject({ url, headers: { ...headers, origin: 'https://example.org' } })).statusCode, 403);
   assert.equal((await app.inject({ url, headers })).statusCode, 404);
   for (const agentKind of LAUNCH_AGENTS) {
@@ -92,6 +93,12 @@ test('authenticated previews use only the source session and work with all agent
     assert.equal(result.headers['cache-control'], 'no-store');
     assert.equal(result.json().cwd, cwd);
     assert.ok(result.json().prompt.includes('Task for ' + agentKind));
+    const draft = await app.inject({ url: '/api/sessions/' + agentKind + '/chat', headers });
+    assert.equal(draft.statusCode, 200);
+    assert.equal(draft.headers['cache-control'], 'no-store');
+    assert.equal(draft.json().canFork, false);
+    assert.equal(draft.json().messages[0].text, 'Task for ' + agentKind);
+    assert.equal(draft.json().prompt, result.json().prompt);
     assert.equal(store.getSession(agentKind)?.status, 'starting');
   }
 });

@@ -1,4 +1,4 @@
-import type { TranscriptItem } from './index.ts';
+import type { PhoneMessage, TranscriptItem } from './index.ts';
 
 export type ChatAgent = 'claude-code' | 'codex' | 'antigravity';
 export const CHAT_FILE_LIMIT = 4;
@@ -22,7 +22,23 @@ export interface ChatCheckout {
   current: boolean;
 }
 export type ChatStatus = 'working' | 'approval' | 'stopping' | 'ready' | 'stopped' | 'error';
+export interface ChatSource {
+  id: string;
+  mode: 'fork' | 'summary';
+  revision: string;
+}
+export interface SessionChatPreview {
+  cwd: string;
+  prompt: string;
+  canFork: boolean;
+  revision: string;
+  hasSummary: boolean;
+  messages: PhoneMessage[];
+}
+
 export interface ChatSummary {
+  /** Independent continuation, never the provider session this chat owns. */
+  source?: ChatSource;
   id: string;
   agent: ChatAgent;
   from?: { id: string; turnId: string };
@@ -53,6 +69,8 @@ export interface ChatFileChange {
 export interface ChatTurn {
   id: string;
   items: TranscriptItem[];
+  /** Last messages at the fork point, for display only. */
+  history?: PhoneMessage[];
   attachments?: ChatFileInfo[];
   permission?: ChatPermission;
   error?: string;
@@ -71,7 +89,7 @@ interface ChatPrompt {
 }
 
 export type ChatCommand =
-  | (ChatPrompt & { action: 'create'; agent?: ChatAgent; from?: ChatSummary['from']; cwd: string; model: string })
+  | (ChatPrompt & { action: 'create'; source?: ChatSource; agent?: ChatAgent; from?: ChatSummary['from']; cwd: string; model: string })
   | (ChatPrompt & { action: 'send'; id: string; previous: string })
   | { action: 'stop'; id: string; turnId: string }
   | { action: 'decide'; id: string; turnId: string; requestId: string; allow: boolean; answer?: string };

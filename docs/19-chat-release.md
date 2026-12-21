@@ -15,6 +15,7 @@ The first snapshot supplies the saved preferences and detected chat agents toget
 | Open in terminal on a new chat | Review the folder, draft and agent in the launcher before starting a separate session |
 | Chats → New chat | Explicit composer, even with Terminal selected |
 | Terminals → + or the shortcut in Terminals | Plain shell |
+| Sessions → Chats or Continue in chat | Preview the selected session. Send to fork Claude Code or Codex history where available, or review an editable handoff. |
 | History → Open chat | Original chat with its own agent, model and turn history |
 | History → Go to terminal or Resume in panel | Existing terminal or native CLI resume |
 
@@ -30,7 +31,7 @@ Choose **Settings → New session defaults → Open new sessions in → Terminal
 
 ## Verification
 
-**Automated checks.** `npm run check` passed type checking, web and phone builds, 288 daemon tests, 5 desktop tests and 16 web tests. The suite uses fake providers for chat. It covers default selection, invalid preferences, terminal fallback, preserving an unresolved request and nested desktop asset resolution.
+**Automated checks.** `npm run check` passed type checking, web and phone builds, 291 daemon tests, 5 desktop tests and 17 web tests. The suite uses fake providers for chat. It covers default selection, invalid preferences, terminal fallback, preserving an unresolved request and nested desktop asset resolution.
 
 **Upgrade rehearsal.** Created private SQLite online backups from two local profiles, opened only the copies with the candidate and ran SQLite quick checks. Compared ordered row digests for sessions, messages, terminals, episodes, orchestration runs and existing chat tables before and after migration and preference changes. Schema 13 upgraded to 15. A schema 15 preview reopened with its five chat turns intact. Reopening the database preserved the terminal preference. The original profile databases were never opened for migration. Temporary copies were removed.
 
@@ -46,5 +47,7 @@ Choose **Settings → New session defaults → Open new sessions in → Terminal
 | Gemini CLI | Verified terminal routing, startup and persistence. Chat remains disabled after the [Phase 4 authentication failure](18-chat-mobile.md). |
 
 **Composer checks.** Claude Code, Codex and Antigravity each identified a color from a test image and a marker from a separate text attachment. Claude Code read a second attachment on a read-only follow-up and left the test file unchanged. The installed Claude Code CLI advertised `fable` during initialization. Model inference used the default Claude model. Chrome and Electron checks covered selecting, pasting, dropping and removing files and switching between linked worktrees.
+
+**Session continuation.** Claude Code and Codex recalled a test marker from separate native forks. The preview displays the 12 most recent indexed messages, clipped at 4,000 characters each. The first message checks the indexed session, folder, provider and revision before asking the CLI to fork. A fork keeps a local display snapshot. Follow-ups resume the new ID. An edited summary sent to another agent omitted the prior messages and preserved the original terminal.
 
 See the [provider capability matrix](18-chat-mobile.md) for tested versions, limits and phone controls. Before publishing, repeat the package checks on the remaining targets, complete signing and distribution checks, and keep Gemini in Terminal until live authentication and interaction tests pass.

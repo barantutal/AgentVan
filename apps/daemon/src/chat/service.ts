@@ -6,6 +6,7 @@ import {
   MODEL_CHOICES, type ChatAgent, type ChatChanges, type ChatCommand, type ChatFrame, type ChatRequest,
   type ChatStatus, type ChatSummary, type ChatTurn, type TranscriptItem,
 } from '@agentvan/shared';
+import type { SessionSource } from './source.ts';
 import type { DB } from '../db.ts';
 import { checkout, fileDiff } from './changes.ts';
 import { handoffPrompt, workspaceStatus } from '../handoff.ts';
@@ -66,6 +67,7 @@ export class ChatService {
     private db: DB,
     private providers: Partial<Record<ChatAgent, ChatProvider>>,
     private changed: (chat: ChatSummary, request?: ChatRequest) => void,
+    private resolveSource?: (id: string) => SessionSource | undefined,
   ) {}
 
   // Call once the daemon owns the listening port. A second launch that fails to bind
@@ -171,7 +173,7 @@ export class ChatService {
     if (event.type === 'end') return this.finish(live, event.error);
     if (live.chat.status === 'stopping') return;
     if (event.type === 'session') {
-      if (!uuid.test(event.id) || (live.chat.sessionId && live.chat.sessionId !== event.id)) {
+      if (event.id === live.chat.source?.id || !uuid.test(event.id) || (live.chat.sessionId && live.chat.sessionId !== event.id)) {
         this.finish(live, 'The agent returned a different session.');
         return;
       }
@@ -315,7 +317,8 @@ export class ChatService {
       if (first?.kind !== 'user' || first.text !== cmd.text) throw new ChatError(stale);
       const existing = this.get(owner);
       if (existing.agent !== agent || (cmd.action === 'create' &&
-          (existing.from?.id !== cmd.from?.id || existing.from?.turnId !== cmd.from?.turnId ||
+          (existing.source?.id !== cmd.source?.id || existing.source?.mode !== cmd.source?.mode ||
+           existing.source?.revision !== cmd.source?.revision || existing.from?.id !== cmd.from?.id || existing.from?.turnId !== cmd.from?.turnId ||
            existing.model !== cmd.model || typeof cmd.cwd !== 'string' || existing.cwd !== projectDirectory(cmd.cwd)))) {
         throw new ChatError(stale);
       }
@@ -325,11 +328,27 @@ export class ChatService {
     const label = agent === 'codex' ? 'Codex' : agent === 'antigravity' ? 'Antigravity' : 'Claude Code';
     if (!provider) throw new ChatError('Install ' + label + ' and restart AgentVan to use this chat.');
     let chat: ChatSummary;
+    let history: ChatTurn['history'];
     if (cmd.action === 'create') {
       const cwd = projectDirectory(cmd.cwd);
       if (typeof cmd.model !== 'string' || (cmd.model !== '' && (agent === 'claude-code'
         ? !MODEL_CHOICES.some(m => m.value === cmd.model)
         : !/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,99}$/.test(cmd.model)))) throw new ChatError('Invalid model.');
+      let source: ChatSummary['source'];
+      if (cmd.source !== undefined) {
+        const { id, mode, revision } = cmd.source ?? {};
+        if (cmd.from !== undefined || typeof id !== 'string' || typeof revision !== 'string' || revision.length > 160 ||
+            (mode !== 'fork' && mode !== 'summary')) throw new ChatError('Invalid source session.');
+        const original = this.resolveSource?.(id);
+        if (!original || projectDirectory(original.cwd) !== cwd) throw new ChatError('Source session or project unavailable.');
+        if (mode === 'fork') {
+          if (original.agent !== agent || !original.canFork || original.revision !== revision) {
+            throw new ChatError('The session changed. Reopen it in Chat or use the summary instead.');
+          }
+          history = original.messages;
+        }
+        source = { id, mode, revision };
+      }
       let from: ChatSummary['from'];
       let permission = cmd.permission ?? 'ask';
       if (cmd.from !== undefined) {
@@ -343,7 +362,7 @@ export class ChatService {
       }
       const id = randomUUID();
       chat = {
-        from, permission, checkoutRoot: baseline?.root,
+        source, from, permission, checkoutRoot: baseline?.root,
         id, agent, sessionId: agent === 'claude-code' ? id : undefined, cwd, model: cmd.model,
         title: (cmd.text.trim() || files.info.map(f => f.name).join(', ')).replace(/\s+/g, ' ').slice(0, 90), turnId: cmd.turnId, status: 'working', updatedAt: now(),
       };
@@ -356,7 +375,7 @@ export class ChatService {
       chat.turnId = cmd.turnId;
     }
     const user: TranscriptItem = { kind: 'user', id: cmd.turnId, text: cmd.text, at: now() };
-    const live: Live = { chat, turn: { id: cmd.turnId, items: [user], permission: chat.permission,
+    const live: Live = { chat, turn: { id: cmd.turnId, items: [user], history, permission: chat.permission,
       attachments: files.info.length ? files.info : undefined } };
     this.publish(live, 'working');
     if (baseline) this.recordFiles(chat, baseline.files.map(f => path.join(baseline.root, f.path)), true);

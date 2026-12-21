@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { chatDefaults, newChatAgent } from '../src/newSession.ts';
+import { chatDefaults, newChatAgent, sessionChatPane } from '../src/newSession.ts';
 
 const installed = ['claude-code', 'codex', 'antigravity'];
 const settings = { launchSurface: 'chat', launchAgent: 'claude-code', launchModel: 'sonnet' };
@@ -28,4 +28,12 @@ test('a terminal default only affects generic launches and keeps explicit chat a
   assert.equal(newChatAgent(terminal, installed), undefined);
   assert.equal(chatDefaults(terminal, installed).agent, 'claude-code');
   assert.deepEqual(chatDefaults(terminal, ['codex']), { agent: 'codex', model: '' });
+});
+
+test('switching to Chats opens the existing writer or previews a selected CLI session', () => {
+  const session = { id: 'native', cwd: '/project' };
+  assert.deepEqual(sessionChatPane(session, { local: { id: 'local', sessionId: 'native' } }), { kind: 'chat', id: 'local' });
+  assert.deepEqual(sessionChatPane(session, { native: { id: 'native' } }), { kind: 'chat', id: 'native' });
+  assert.deepEqual(sessionChatPane(session, {}), { kind: 'chat', id: '', sourceId: 'native' });
+  assert.equal(sessionChatPane(null, {}).sourceId, undefined);
 });

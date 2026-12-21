@@ -1,10 +1,11 @@
-import { type ChatAgent, type ChatCommand, type ChatPermission, type ChatFrame, type ChatRequest, type ChatSummary, type ChatTurn, type ProjectDTO } from '@agentvan/shared';
+import { type SessionChatPreview, type ChatAgent, type ChatCommand, type ChatPermission, type ChatFrame, type ChatRequest, type ChatSummary, type ChatTurn, type ProjectDTO } from '@agentvan/shared';
 import { memo, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { api, ApiError, wsUrl } from '../api.ts';
 import { activityLabel, groupActivity } from '../chatActivity.ts';
 import { chatDefaults } from '../newSession.ts';
 import { agents, useChatModels } from '../chatModels.ts';
-import { projectLabels, relativeTime } from '../format.ts';
+import { EarlierMessages, OriginalSession, SourceEditor, type SessionDraft } from './SessionChat.tsx';
+import { projectLabels, relativeTime, sessionTitle } from '../format.ts';
 import { useStore } from '../store.ts';
 import { AttachButton, CheckoutPicker, DraftFiles, PermissionPicker, useAttachments } from './ChatComposer.tsx';
 import { ChatPanel, ChatShell, type ChatTab } from './ChatWorkspace.tsx';
@@ -103,6 +104,7 @@ function useConversation(id: string) {
 const Turn = memo(function Turn({ turn }: { turn: ChatTurn }) {
   return (
     <article className="space-y-3">
+      {turn.history && <EarlierMessages messages={turn.history} />}
       {!!turn.attachments?.length && <div className="mx-3 flex flex-wrap justify-end gap-2">
         {turn.attachments.map((f, i) => <span key={i} title={f.name} className="flex min-w-0 items-center gap-1.5 rounded-lg border border-border bg-bg px-2 py-1.5 text-xs text-muted">
           <Icon name="paperclip" size={14} /><span className="truncate">{f.name}</span>
@@ -199,14 +201,41 @@ function Permission({ request, disabled, decide, label }: {
   );
 }
 
-export function ChatView({ id }: { id: string }) {
+/** No provider process is started until the user sends from the composer. */
+export function SessionChat({ id, useSummary }: { id: string; useSummary?: boolean }) {
+  const session = useStore(s => s.sessions[id]);
+  const [preview, setPreview] = useState<SessionChatPreview>();
+  const [error, setError] = useState('');
+  const [attempt, setAttempt] = useState(0);
+  useEffect(() => {
+    let live = true;
+    setError('');
+    api.sessionChat(id).then(data => {
+      if (live) setPreview(data);
+    }, e => { if (live) setError(e.message); });
+    return () => { live = false; };
+  }, [id, attempt]);
+  if (preview && session) return <ChatView id="" origin={{ session, preview, useSummary }} />;
+  return <main className="flex flex-1 flex-col items-center justify-center gap-3 text-sm text-muted">
+    {error || 'Opening session…'}
+    {error && <button className="text-accent" onClick={() => setAttempt(n => n + 1)}>Try again</button>}
+    <button className="text-accent" onClick={() => useStore.getState().showSidebar('sessions')}>Back to Sessions</button>
+  </main>;
+}
+
+export function ChatView({ id, origin }: { id: string; origin?: SessionDraft }) {
   const { data, online, missing } = useConversation(id);
   const connected = useStore(s => s.connected);
-  const [cwd, setCwd] = useState('');
+  const [cwd, setCwd] = useState(origin?.preview.cwd ?? '');
+  const [summarizing, setSummarizing] = useState(false);
+  const [summary, setSummary] = useState(origin?.preview.prompt ?? '');
+  const [preferSummary, setPreferSummary] = useState(origin?.useSummary ?? false);
   // Snapshot once so changing preferences in another window cannot redirect a draft.
   const [initial] = useState(() => {
     const { settings, chatAgents } = useStore.getState();
-    return chatDefaults(settings, chatAgents);
+    const defaults = chatDefaults(settings, chatAgents);
+    const source = chatAgents?.find(a => a === origin?.session.agentKind);
+    return source ? { agent: source, model: source === 'claude-code' ? settings?.launchModel ?? '' : '' } : defaults;
   });
   const [model, setModel] = useState(initial.model);
   const [selected, setSelected] = useState<ChatAgent>(initial.agent);
@@ -227,18 +256,21 @@ export function ChatView({ id }: { id: string }) {
   const chat = data?.chat;
   const pending = data?.pending;
   const permission = mode && mode.turnId === chat?.turnId ? mode.value : chat?.permission ?? 'ask';
-  const locked = busy || !!retry || draft.reading;
+  const locked = busy || !!retry || draft.reading || summarizing;
   const agent = chat?.agent ?? selected;
   const label = agents[agent];
+  const canFork = origin?.preview.canFork && agent === origin.session.agentKind;
+  const fork = !!canFork && !preferSummary;
+  const message = origin && !fork ? [summary.trim(), text.trim()].filter(Boolean).join('\n\n') : text;
   const available = (kind: ChatAgent) => installed?.includes(kind) ?? kind === 'claude-code';
   const models = useChatModels(agent, !id);
   const missingSession = chat?.status === 'error' && !chat.sessionId;
   const running = chat && ['working', 'approval', 'stopping'].includes(chat.status);
   const disabled = busy || (id ? !online : !connected);
-  const canSend = available(agent) && !missingSession && !disabled && !running && !draft.reading && (!!text.trim() || !!draft.files.length) && !!(id || cwd.trim()) && !retry;
+  const canSend = available(agent) && !missingSession && !disabled && !running && !locked && (!!message.trim() || !!draft.files.length) && message.length <= 64000 && !!(id || cwd.trim());
   useEffect(() => {
-    if (!id) void api.projects().then(setProjects, () => {});
-  }, [id]);
+    if (!id && !origin) void api.projects().then(setProjects, () => {});
+  }, [id, origin]);
   useLayoutEffect(() => {
     const el = scroller.current;
     if (el && pinned.current) el.scrollTop = el.scrollHeight;
@@ -264,7 +296,7 @@ export function ChatView({ id }: { id: string }) {
         draft.clear();
         setMode(undefined);
         const active = useStore.getState().active;
-        if (cmd.action === 'create' && active?.kind === 'chat' && !active.id) open(response.id);
+        if (cmd.action === 'create' && active?.kind === 'chat' && !active.id && active.sourceId === origin?.session.id) open(response.id);
         else input.current?.focus();
       }
     } catch (e) {
@@ -280,9 +312,11 @@ export function ChatView({ id }: { id: string }) {
 
   function submit() {
     if (!canSend) return;
-    const prompt = { turnId: crypto.randomUUID(), text, attachments: draft.payload, permission };
+    const prompt = { turnId: crypto.randomUUID(), text: message, attachments: draft.payload, permission };
+    const source = origin && { id: origin.session.id, revision: origin.preview.revision,
+      mode: fork ? 'fork' as const : 'summary' as const };
     void command(chat ? { action: 'send', id, previous: chat.turnId, ...prompt } :
-      { action: 'create', agent, cwd: cwd.trim(), model, ...prompt });
+      { action: 'create', agent, cwd: cwd.trim(), model, source, ...prompt });
   }
 
   return (
@@ -290,13 +324,15 @@ export function ChatView({ id }: { id: string }) {
       <main className="@container/chat flex min-w-0 flex-1 flex-col overflow-auto bg-panel">
         <header className="flex h-12 shrink-0 items-center gap-2 border-b border-border px-4">
           <Icon name="chat" size={16} className="shrink-0 text-muted" />
-          <h1 className="truncate text-sm font-semibold" title={chat?.title}>{chat?.title ?? label}</h1>
-          {!id && <button className="ml-auto flex items-center gap-2 rounded-lg px-3 py-2 text-xs font-medium hover:bg-raised"
+          <h1 className="truncate text-sm font-semibold" title={chat?.title}>{origin ? sessionTitle(origin.session) : chat?.title ?? label}</h1>
+          {origin && <div className="ml-auto"><OriginalSession id={origin.session.id} /></div>}
+          {!id && !origin && <button className="ml-auto flex items-center gap-2 rounded-lg px-3 py-2 text-xs font-medium hover:bg-raised"
             title={draft.files.length ? 'Remove attachments to open a terminal' : 'Review terminal settings before starting'}
             disabled={locked || !!draft.files.length} onClick={() => useStore.getState().openLauncher({ agent, cwd: cwd || undefined, prompt: text })}>
             <Icon name="terminal" size={15} /> Open in terminal
           </button>}
           {id && <div className="ml-auto flex shrink-0 items-center gap-1 text-xs font-medium">
+            {chat?.source && <OriginalSession id={chat.source.id} />}
             {chat?.from && <button aria-label="Original chat" title="Original chat" onClick={() => open(chat.from!.id)}
               className="rounded-md p-2 hover:bg-hover"><Icon name="switch" size={15} /></button>}
             {chat && <>
@@ -313,17 +349,18 @@ export function ChatView({ id }: { id: string }) {
             </button>
           </div>}
         </header>
-        {id ? (
+        {id || origin ? (
           <div ref={scroller} onScroll={e => {
             const el = e.currentTarget;
             pinned.current = el.scrollHeight - el.scrollTop - el.clientHeight < 56;
           }} className="min-h-0 flex-1 overflow-y-auto">
             <div className="mx-auto max-w-3xl space-y-6 px-5 py-6">
+              {origin && <EarlierMessages messages={origin.preview.messages} />}
               {data?.turns.map(turn => <Turn key={turn.id} turn={turn} />)}
-              <div role="status" className="flex items-center gap-2 px-3 text-xs text-muted">
+              {id && <div role="status" className="flex items-center gap-2 px-3 text-xs text-muted">
                 {running && <span className="size-2 animate-pulse rounded-full bg-accent" />}
                 {missing ? 'Chat unavailable. Start a new chat.' : !online ? 'Connecting…' : chat && labels[chat.status]}
-              </div>
+              </div>}
             </div>
           </div>
         ) : (
@@ -342,7 +379,14 @@ export function ChatView({ id }: { id: string }) {
             </div>
           </div>
         )}
-        <div className={'mx-auto w-full max-w-3xl px-5 pb-5 ' + (id ? 'pt-2' : 'flex-1')}>
+        <div className={'mx-auto w-full max-w-3xl px-5 pb-5 ' + (id || origin ? 'pt-2' : 'flex-1')}>
+          {origin && <SourceEditor origin={origin} fork={fork} target={label} disabled={locked} onBusy={setSummarizing}
+            toggle={canFork ? () => setPreferSummary(!preferSummary) : undefined} text={summary} change={setSummary} />}
+          {message.length > 64000 && <p role="alert" className="mb-2 text-xs text-error">Shorten the summary or message to 64,000 characters combined.</p>}
+          {chat?.source?.mode === 'fork' && chat.status === 'error' && <button className={button + ' mb-2'}
+            onClick={() => useStore.getState().activate({ kind: 'chat', id: '', sourceId: chat.source!.id, useSummary: true })}>
+            Start from the original session summary
+          </button>}
           {connected && !installed && <p className="mb-2 text-xs text-attention">Restart AgentVan to enable the new agent selector.</p>}
           {!available(agent) && <p role="alert" className="mb-2 text-xs text-error">Install {label} and restart AgentVan to use this agent.</p>}
           {missingSession && <button className={button + ' mb-2'} onClick={() => open('')}>Start a new chat</button>}
@@ -394,7 +438,7 @@ export function ChatView({ id }: { id: string }) {
                   <option value="claude-code" disabled={!available('claude-code')}>Claude Code{!available('claude-code') && ' (not installed)'}</option>
                   <option value="codex" disabled={!available('codex')}>Codex{!available('codex') && (installed ? ' (not installed)' : ' (restart required)')}</option>
                   <option value="antigravity" disabled={!available('antigravity')}>Antigravity{!available('antigravity') && ' (unavailable)'}</option>
-                  <option value="gemini" disabled={!!draft.files.length}>Gemini · Open terminal…</option>
+                  {!origin && <option value="gemini" disabled={!!draft.files.length}>Gemini · Open terminal…</option>}
                 </select>
                 <select disabled={locked} aria-label="Model" className="min-w-0 max-w-[36%] rounded-lg border border-border bg-panel px-2 py-1.5 text-xs" value={model} onChange={e => setModel(e.target.value)}>
                   <option value="">Default model</option>
@@ -410,7 +454,7 @@ export function ChatView({ id }: { id: string }) {
             </div>
           </div>
           <div className="mt-1.5 flex items-center justify-between gap-1">
-            <CheckoutPicker cwd={chat?.cwd ?? cwd.trim()} change={id ? undefined : setCwd} browse={() => void pick()} disabled={locked} />
+            <CheckoutPicker cwd={chat?.cwd ?? cwd.trim()} change={id || origin ? undefined : setCwd} browse={() => void pick()} disabled={locked} />
             <PermissionPicker value={permission} change={value => setMode({ turnId: chat?.turnId, value })}
               google={agent === 'antigravity'} disabled={locked || !!running || (!!id && !online)} />
           </div>

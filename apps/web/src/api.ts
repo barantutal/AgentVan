@@ -1,4 +1,4 @@
-import type { ChatCheckout, ChatChanges, ChatCommand, ChatSummary } from '@agentvan/shared';
+import type { SessionChatPreview, ChatCheckout, ChatChanges, ChatCommand, ChatSummary } from '@agentvan/shared';
 import type { ReviewAction, MemoryReview, ReviewSummary, ReviewRequest } from '@agentvan/shared';
 import type {
   DirectiveMode,
@@ -112,6 +112,7 @@ export const api = {
   launch: (body: LaunchRequest) => request<LaunchResponse>('/api/terminals', { method: 'POST', body }),
   killTerminal: (id: string) => request<{ ok: true }>(`/api/terminals/${id}`, { method: 'DELETE' }),
   markSeen: (sessionId: string) => request<{ ok: true }>(`/api/sessions/${sessionId}/seen`, { method: 'POST', body: {} }),
+  sessionChat: (id: string) => request<SessionChatPreview>('/api/sessions/' + encodeURIComponent(id) + '/chat'),
   handoff: (id: string) => request<{ cwd: string; prompt: string }>(`/api/sessions/${encodeURIComponent(id)}/handoff`),
   transcript: (sessionId: string, around?: string) =>
     request<TranscriptResponse>(

@@ -1,6 +1,7 @@
 import { antigravityChat } from './adapters/antigravity/chat.ts';
 import { codexChat } from './adapters/codex/chat.ts';
 import { claudeChat } from './adapters/claude-code/chat.ts';
+import { sessionSource } from './chat/source.ts';
 import { ChatService } from './chat/service.ts';
 import { Devices } from './mobile/devices.ts';
 import { MemoryReviews } from './memory-review.ts';
@@ -192,7 +193,7 @@ async function main() {
   }, (chat, request) => {
     store.emit('change', { type: 'chat', chat });
     if (request) notifier.chatRequest(chat, request);
-  });
+  }, id => sessionSource(store, search, id));
   const app = await buildServer({
     chats,
     devices,

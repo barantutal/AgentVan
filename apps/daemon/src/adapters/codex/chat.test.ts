@@ -129,3 +129,23 @@ test('only a completed approved patch records a chat edit', () => {
       status === 'completed' ? [{ type: 'edited', paths: ['/example/file'] }] : []);
   }
 });
+
+test('Codex forks only the first turn, then resumes the copy and rejects a reused source ID', () => {
+  const source = { id: 'original', mode: 'fork' as const, revision: 'v1' };
+  const first = fixture({ source });
+  first.begin();
+  const fork = first.sent.find(m => m.method === 'thread/fork');
+  assert.equal(fork.params.threadId, source.id);
+  assert.equal(fork.params.sandbox, 'read-only');
+  assert.equal(first.sent.at(-1).method, 'turn/start');
+  const next = fixture({ source, sessionId: 'native' });
+  next.begin();
+  assert.equal(next.sent.find(m => m.method === 'thread/resume').params.threadId, 'native');
+  const unrelated = fixture({ source });
+  unrelated.receive({ id: 'thread', result: { ...thread, thread: { id: 'other', forkedFromId: 'different' } } });
+  assert(!unrelated.sent.some(m => m.method === 'turn/start'));
+  const bad = fixture({ source: { ...source, id: 'native' } });
+  bad.begin();
+  assert(!bad.sent.some(m => m.method === 'turn/start'));
+  assert.equal(bad.events.at(-1)?.type, 'end');
+});
