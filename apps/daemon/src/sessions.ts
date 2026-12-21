@@ -54,6 +54,13 @@ export class SessionService {
   /** Keep the preceding turn too, so late tool results cannot restart it after a fast follow-up. */
   private readonly codexTurns = new Map<string, { current: string; previous?: string }>();
 
+  // The parent can show an idle prompt until Claude submits the subagent reports.
+  private readonly delegated = new Set<string>();
+
+  isDelegated(sessionId: string): boolean {
+    return this.delegated.has(sessionId);
+  }
+
   /** Called when a session ends (for follow-up work such as summarization) */
   onEnded: ((sessionId: string) => void) | null = null;
   /** Called after each live event has been applied, with the status before it (for notifications) */
@@ -65,6 +72,7 @@ export class SessionService {
   registerLaunch(o: { sessionId: string; terminalId: string; agentKind: AgentKind; cwd: string; resumed: boolean; restoreCreatedAt?: string }): void {
     const at = nowIso();
     this.codexTurns.delete(o.sessionId);
+    this.delegated.delete(o.sessionId);
     const existing = this.store.getSession(o.sessionId);
     const row = existing ?? newRow(o.sessionId, o.agentKind, o.restoreCreatedAt ?? at);
     row.origin = 'panel';
@@ -156,6 +164,11 @@ export class SessionService {
     }
 
     const next = reduceStatus(statusOf(row), env.event, env.at);
+    if (env.event.kind === 'turn.started' || (next.status !== 'working' && next.status !== 'needs_permission')) {
+      this.delegated.delete(id);
+    } else if (env.event.kind === 'turn.delegated' && row.origin === 'panel') {
+      this.delegated.add(id);
+    }
     row.status = next.status;
     row.unread = next.unread;
     row.attention = next.attention;
@@ -225,6 +238,7 @@ export class SessionService {
       (!row.lastEventAt || o.summary.lastInterruptAt > row.lastEventAt)
     ) {
       const next = applyInterrupt(statusOf(row));
+      this.delegated.delete(row.id);
       row.status = next.status;
       row.unread = next.unread;
       row.attention = next.attention;
@@ -284,6 +298,7 @@ export class SessionService {
 
   /** The watchdog saw the turn end without a hook (Esc interrupt). */
   turnInterrupted(sessionId: string): void {
+    this.delegated.delete(sessionId);
     const row = this.store.getSession(sessionId);
     if (!row) return;
     const prev = statusOf(row);
@@ -319,6 +334,7 @@ export class SessionService {
     if (terminal && !terminal.closedAt) this.store.saveTerminal({ ...terminal, closedAt: at });
     for (const row of this.store.sessionsOfTerminal(terminalId)) {
       this.codexTurns.delete(row.id);
+      this.delegated.delete(row.id);
       if (row.status === 'ended') continue;
       row.status = 'ended';
       row.attention = null;

@@ -18,6 +18,7 @@ import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
 import type { ChatAgent, EventEnvelope, OrchestrationRun, PhoneMessage, PhoneState } from '@agentvan/shared';
 import { claudeUsage } from '../adapters/claude-code/usage.ts';
+import { parseHook } from '../adapters/claude-code/hooks.ts';
 import { emptySummary } from '../adapters/types.ts';
 import { buildServer, type ServerDeps } from '../server.ts';
 import { createCodexAdapter, foldLine } from '../adapters/codex/index.ts';
@@ -962,8 +963,8 @@ test('phone conversation pages stay ordered across new messages and never expose
   assert.equal((await get(url + '?before=20')).statusCode, 404);
 });
 
-async function trackingFixture(t: TestContext) {
-  const f = fixture(t);
+async function trackingFixture(t: TestContext, agentKind = 'codex') {
+  const f = fixture(t, agentKind);
   const sent: { endpoint: string; payload: object }[] = [];
   const devices = new Devices(f.config.home, async (sub, payload) => {
     sent.push({ endpoint: sub.endpoint, payload: JSON.parse(String(payload)) });
@@ -989,6 +990,39 @@ async function trackingFixture(t: TestContext) {
   const event = (event: EventEnvelope['event'], turnId?: string) => f.sessions.handleEvent({ ...f.env, event, turnId });
   return { ...f, devices, sent, pair, event };
 }
+
+test('Claude waiting for background subagents stays working and only the final Stop notifies the phone', async t => {
+  const { sessions, store, sent, pair } = await trackingFixture(t, 'claude-code');
+  const phone = pair('phone');
+  phone.subscribe();
+  await phone.watch(true);
+  const hook = (hook_event_name: string, fields = {}) => {
+    const [env] = parseHook({ hook_event_name, session_id: id, ...fields },
+      { 'x-agentvan-terminal': terminalId }, new Date().toISOString());
+    sessions.handleEvent(env!);
+  };
+  const a = { id: 'a', type: 'subagent', status: 'running' };
+  const b = { ...a, id: 'b' };
+  const shell = { id: 'c', type: 'shell', status: 'running' };
+  hook('UserPromptSubmit');
+  hook('SubagentStart', { agent_id: a.id });
+  hook('SubagentStart', { agent_id: b.id });
+  hook('Stop', { background_tasks: [shell, a, b] });
+  assert.equal((await phone.state())!.status, 'working');
+  assert.equal(store.getSession(id)!.unread, false);
+  hook('SubagentStop', { agent_id: a.id });
+  hook('UserPromptSubmit');
+  hook('Stop', { background_tasks: [b] });
+  hook('SubagentStop', { agent_id: b.id });
+  assert.equal((await phone.state())!.status, 'working');
+  assert.deepEqual(sent, []);
+  hook('UserPromptSubmit');
+  hook('Stop', { background_tasks: [shell, { ...b, status: 'completed' }] });
+  const ready = (await phone.state())!;
+  assert.equal(ready.status, 'waiting');
+  assert.equal(store.getSession(id)!.unread, true);
+  assert.deepEqual(sent, [{ endpoint: phone.endpoint, payload: { watch: ready.watchId, result: 'done' } }]);
+});
 
 test('following requires a live session, persists per phone and delivers only an opaque key and the outcome', async (t) => {
   const { devices, config, sent, event, pair, sessions } = await trackingFixture(t);

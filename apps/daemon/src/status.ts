@@ -21,6 +21,10 @@ export function reduceStatus(state: StatusState, event: AgentEvent, at: string):
     case 'turn.started':
       return { status: 'working', unread: false, attention: null };
 
+    case 'turn.delegated':
+      if (state.status === 'ended' || state.status === 'error' || state.status === 'needs_permission') return state;
+      return { status: 'working', unread: false, attention: null };
+
     case 'attention.needed':
       if (event.reason === 'idle') return state;
       // A late event for an ended session doesn't reopen it.
