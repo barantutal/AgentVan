@@ -1,5 +1,7 @@
 import type { TranscriptItem } from '@agentvan/shared';
 
+export const chatStatusLabel = { working: 'Working', approval: 'Needs you', stopping: 'Stopping', stopped: 'Stopped', error: 'Interrupted', ready: 'Ready' };
+
 type Tool = Extract<TranscriptItem, { kind: 'tool' }>;
 type Activity = { kind: 'activity'; id: string; tools: Tool[]; reads: number };
 const exploration = new Set(['Glob', 'Grep', 'Read']);

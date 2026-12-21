@@ -563,7 +563,7 @@ function Workspace() {
     <>
       <div className={inspector ? 'hidden' : 'flex min-w-0 flex-1'}>
         {chat.sourceId ? <SessionChat key={chat.sourceId} id={chat.sourceId} useSummary={chat.useSummary} />
-          : <ChatView key={chat.draftKey ?? chat.id} id={chat.id} />}
+          : <ChatView key={chat.draftKey ?? chat.id} id={chat.id} initialCwd={chat.cwd} />}
       </div>
       {inspector && (
         <main className="flex min-w-0 flex-1 flex-col">

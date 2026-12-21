@@ -13,12 +13,12 @@ export function Item({ item, terms, target }: { item: TranscriptItem; terms: str
   switch (item.kind) {
     case 'user':
       return (
-        <div data-item-id={item.id} className={`rounded-lg border border-border bg-raised px-3.5 py-2.5 ${ring}`}>
+        <div data-item-id={item.id} className={`rounded-lg border border-border bg-raised px-3.5 py-2.5 @min-[560px]/chat:ml-auto @min-[560px]/chat:w-fit @min-[560px]/chat:max-w-[90%] @min-[560px]/chat:rounded-2xl @min-[560px]/chat:rounded-br-md @min-[900px]/chat:px-5 @min-[900px]/chat:py-3.5 ${ring}`}>
           <div className="mb-1 flex items-center gap-2 text-[11px] font-semibold uppercase tracking-wide text-accent">
             <span>You</span>
             <span className="font-normal normal-case tracking-normal text-faint">{clockTime(item.at)}</span>
           </div>
-          <div className="whitespace-pre-wrap break-words text-[13px]">
+          <div className="whitespace-pre-wrap break-words text-[13px] @min-[560px]/chat:text-sm @min-[560px]/chat:leading-relaxed @min-[1200px]/chat:text-[15px]">
             <HighlightTerms text={item.text} terms={terms} />
           </div>
         </div>
@@ -27,7 +27,7 @@ export function Item({ item, terms, target }: { item: TranscriptItem; terms: str
       return (
         <div
           data-item-id={item.id}
-          className={`px-3.5 text-[13px] leading-relaxed ${target ? `py-2 ${ring}` : ''}`}
+          className={`px-3.5 text-[13px] leading-relaxed @min-[560px]/chat:text-sm @min-[1200px]/chat:text-[15px] ${target ? `py-2 ${ring}` : ''}`}
         >
           <Markdown text={item.text} terms={terms} />
         </div>

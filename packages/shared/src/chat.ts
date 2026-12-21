@@ -46,6 +46,15 @@ export interface ChatCheckout {
   current: boolean;
 }
 export type ChatStatus = 'working' | 'approval' | 'stopping' | 'ready' | 'stopped' | 'error';
+
+export function canArchiveChat(status: ChatStatus) {
+  return status === 'ready' || status === 'stopped' || status === 'error';
+}
+
+export interface ChatArchiveRequest {
+  chats: Pick<ChatSummary, 'id' | 'turnId'>[];
+  archived: boolean;
+}
 export interface ChatSource {
   id: string;
   mode: 'fork' | 'summary';
@@ -61,6 +70,7 @@ export interface SessionChatPreview {
 }
 
 export interface ChatSummary {
+  archived?: boolean;
   /** Independent continuation, never the provider session this chat owns. */
   source?: ChatSource;
   id: string;

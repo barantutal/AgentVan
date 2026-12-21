@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { EventEmitter } from 'node:events';
 import {
-  codexAgentsEnabled,
+  canArchiveChat, codexAgentsEnabled, type ChatArchiveRequest,
   EFFORT_CHOICES, MODEL_CHOICES, type ChatAgent, type ChatChanges, type ChatFileInfo, type ChatPreferenceRequest, type ChatCommand, type ChatFrame, type ChatRequest,
   type ChatStatus, type ChatSummary, type ChatTurn, type TranscriptItem,
 } from '@agentvan/shared';
@@ -113,6 +113,35 @@ export class ChatService {
 
   list(): ChatSummary[] {
     return this.db.prepare<[], string>('SELECT summary FROM chats').pluck().all().map(decode);
+  }
+
+  setArchived(cmd: ChatArchiveRequest) {
+    if (!Array.isArray(cmd?.chats) || !cmd.chats.length || typeof cmd.archived !== 'boolean') {
+      throw new ChatError('Select chats to archive or restore.');
+    }
+    // Apply exactly the selection the user saw, even if a new chat has since joined the project.
+    const changed = this.db.transaction(() => {
+      const update = this.db.prepare('UPDATE chats SET summary = ? WHERE id = ?');
+      const result: ChatSummary[] = [];
+      for (const item of cmd.chats) {
+        if (typeof item?.id !== 'string') throw new ChatError('Invalid chat.');
+        const chat = this.get(item.id);
+        if (chat.turnId !== item.turnId || !canArchiveChat(chat.status)) {
+          throw new ChatError('A selected chat has new activity. Review the list and try again.');
+        }
+        if (!!chat.archived === cmd.archived) continue;
+        chat.archived = cmd.archived;
+        update.run(JSON.stringify(chat), chat.id);
+        result.push(chat);
+      }
+      return result;
+    })();
+    for (const chat of changed) {
+      this.changed(chat);
+      if (this.events.listenerCount(chat.id)) {
+        this.events.emit(chat.id, { type: 'turn', chat, turn: this.readTurn(chat.turnId) } satisfies ChatFrame);
+      }
+    }
   }
 
   private readTurn(id: string): ChatTurn {
@@ -607,6 +636,7 @@ export class ChatService {
       if (!chat.sessionId) throw new ChatError('The agent did not create a session. Start a new chat.');
       if (projectDirectory(chat.cwd) !== chat.cwd) throw new ChatError('The project folder has moved.');
       chat.permission = cmd.permission ?? (chat.permission === 'full' ? 'supervised' : chat.permission ?? 'ask');
+      delete chat.archived;
       chat.turnId = cmd.turnId;
     }
     if (claudeProfile && chat.permission === 'deny-edits') throw new ChatError('Read only requires the Files profile.');

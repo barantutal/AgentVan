@@ -28,6 +28,46 @@ function fixture(t: TestContext) {
   return { db, calls, provider, create, service, subscribe };
 }
 
+test('archiving preserves history, refreshes subscribers and restores on a new message', t => {
+  const { db, calls, service, create, subscribe } = fixture(t);
+  const { id, turnId } = service.command(create);
+  calls[0]!.emit({ type: 'text', text: 'reply' });
+  calls[0]!.emit({ type: 'end' });
+  const original = service.get(id);
+  const { frames } = subscribe(id);
+  const chats = [{ id, turnId }];
+  service.setArchived({ chats, archived: true });
+  assert.equal(frames.at(-1)?.chat.archived, true);
+  const reopened = new ChatService(db, {}, () => {});
+  assert.deepEqual(reopened.list(), [{ ...original, archived: true }]);
+  const snapshot = subscribe(id, reopened).frames[0]!;
+  assert.equal(snapshot.type, 'snapshot');
+  assert.deepEqual(snapshot.turns[0]?.items.map(i => 'text' in i && i.text), ['first', 'reply']);
+  service.setArchived({ chats, archived: false });
+  assert.equal(frames.at(-1)?.chat.archived, false);
+  service.setArchived({ chats, archived: true });
+  assert.equal(calls.length, 1);
+  service.command({ action: 'send', id, previous: turnId, turnId: randomUUID(), text: 'follow-up' });
+  assert.ok(!service.get(id).archived);
+  calls[1]!.emit({ type: 'end' });
+  assert.throws(() => service.setArchived({ chats, archived: true }), ChatError);
+});
+
+test('project archive is atomic and refuses active chats', t => {
+  const { calls, service, create } = fixture(t);
+  const first = service.command(create);
+  calls[0]!.emit({ type: 'end' });
+  const second = service.command({ ...create, turnId: randomUUID() });
+  const chats = [first, second];
+  assert.throws(() => service.setArchived({ chats, archived: true }), ChatError);
+  assert.ok(service.list().every(c => !c.archived));
+  calls[1]!.emit({ type: 'end' });
+  service.setArchived({ chats, archived: true });
+  assert.ok(service.list().every(c => c.archived));
+  service.setArchived({ chats, archived: false });
+  assert.ok(service.list().every(c => !c.archived));
+});
+
 test('chat validates project, model, action and message before launch', t => {
   const { calls, service, create } = fixture(t);
   for (const change of [{ cwd: '.' }, { text: ' ' }, { text: 'a'.repeat(64001) }, { action: 'delete' }, { model: '--bad' }, { turnId: 1 }]) {

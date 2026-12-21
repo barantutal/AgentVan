@@ -1,5 +1,5 @@
 import { newChatAgent } from '../newSession.ts';
-import { ChatList } from './ChatView.tsx';
+import { ChatList } from './ChatList.tsx';
 import { fold, isShellTerminal, needsAttention, type SearchResponse, searchTerms, type SessionDTO, type TerminalDTO } from '@agentvan/shared';
 import { type RefObject, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { api } from '../api.ts';
