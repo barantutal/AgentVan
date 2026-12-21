@@ -2,7 +2,7 @@ import { codexAgentsEnabled, type ChatToolProfile, type SessionChatPreview, type
 import { memo, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { api, ApiError, wsUrl } from '../api.ts';
 import { activityLabel, chatStatusLabel, groupActivity, toolTitle } from '../chatActivity.ts';
-import { chatDefaults } from '../newSession.ts';
+import { chatDefaults, chatToolProfile } from '../newSession.ts';
 import { agents, chatAgentLabel, chatEffort, effortChoices, effortLabel, useAgentModels } from '../chatModels.ts';
 import { EarlierMessages, OriginalSession, SourceEditor, type SessionDraft } from './SessionChat.tsx';
 import { sessionTitle } from '../format.ts';
@@ -285,7 +285,7 @@ export function ChatView({ id, origin, initialCwd }: { id: string; origin?: Sess
     ? (chat?.status === 'working' ? data?.turns.at(-1)?.codexProfile : chat?.codexProfile)
     : chat?.claudeProfile;
   const selectedTools = tools && tools.turnId === chat?.turnId && tools.key === project.key ? tools.value : savedTools;
-  const toolProfile = permission === 'deny-edits' ? 'files' : selectedTools ?? 'files';
+  const toolProfile = chatToolProfile(agent, !id, permission, selectedTools);
   const claudeProfile = agent === 'claude-code' ? toolProfile : undefined;
   const codexProfile = agent === 'codex' && toolProfile !== 'files' ? toolProfile : undefined;
   const label = chat ? chatAgentLabel(chat.agent) : agents[agent];

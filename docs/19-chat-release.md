@@ -1,6 +1,8 @@
 # 19 — AgentVan 1.0 release candidate
 
-**Phase 5 · 1.0.0-rc.2 · 2026-12-21** · [Roadmap](13-agentvan-1.md)
+**Phase 5 · 1.0.0-rc.3 · 2026-12-21** · [Roadmap](13-agentvan-1.md)
+
+RC3 brings back the dedicated Terminals sidebar, transcript loading, the Memory creation shortcut and grouped agent settings. Find macOS sleep controls in **Settings → General**. New desktop and web Claude chats preselect **Full** tools and ask before the first send. Select **Files** for phone follow-ups. See [Claude tool profiles](16-chat-providers.md#claude-tool-profiles).
 
 RC2 groups chats by project and lets you archive and restore them. Claude Code and Codex support tool profiles, scoped approvals and interactive questions. Paired phones can start and follow chats in shared projects. See the [Chat guide](../README.md#chat) for permission controls and limits.
 
@@ -32,6 +34,8 @@ Choose **Settings → Agents → New session defaults → Open new sessions in �
 5. For a UI rollback, switch the preference to Terminal. For a binary downgrade, keep the upgraded profile intact and use a separate pre-upgrade backup with the earlier build. Older builds do not manage the new chat tables.
 
 ## Verification
+
+**RC3 checks.** Node 22 passed type checking, web and phone builds and 355 tests (328 daemon, 5 desktop and 22 web). Chromium and WebKit checks used the production web bundle with simulated API responses. They covered keyboard navigation and narrow layouts in Settings, Claude tool selection and confirmation, terminal navigation, memory naming, orchestration options and loading older transcript entries.
 
 **RC2 automated checks.** `npm run check` passed type checking, web and phone builds and all 352 tests (328 daemon, 5 desktop and 19 web). `npm pack -w agentvan` produced the CLI archive.
 
