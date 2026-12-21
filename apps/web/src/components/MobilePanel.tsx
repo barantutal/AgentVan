@@ -44,7 +44,7 @@ function ProjectAccess({
       </summary>
       {chat ? (
         <p className="my-2">Share past and future chats in these folders. With Allow Continue, this phone can also send messages,
-          stop turns, answer questions and review file edits. Antigravity edits require Google tool reviews.</p>
+          stop turns, answer questions and review file edits.</p>
       ) : review ? (
         <p className="my-2">
           Share tracked Git changes and orchestration details with this phone. Diffs and tasks can include sensitive

@@ -1,7 +1,7 @@
 import { isShellTerminal, type ChatAgent, type ChatChanges, type ChatCommand, type ChatSummary } from '@agentvan/shared';
 import { useEffect, useState } from 'react';
 import { api, ApiError } from '../api.ts';
-import { agents, useChatModels } from '../chatModels.ts';
+import { agents, chatAgentLabel, useAgentModels } from '../chatModels.ts';
 import { formatContext } from '../format.ts';
 import { useStore } from '../store.ts';
 import { Icon } from './Icon.tsx';
@@ -151,8 +151,8 @@ function Handoff({ chat, disabled, visible }: { chat: ChatSummary; disabled: boo
   const [model, setModel] = useState('');
   const agent = selected ?? targets[0] ?? (chat.agent === 'claude-code' ? 'codex' : 'claude-code');
   const available = targets.includes(agent);
-  const label = agents[agent];
-  const models = useChatModels(agent, visible && available);
+  const label = chatAgentLabel(agent);
+  const models = useAgentModels(agent, visible && available);
   const [draft, setDraft] = useState<Awaited<ReturnType<typeof api.chatHandoff>>>();
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);

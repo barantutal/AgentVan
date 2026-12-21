@@ -1,6 +1,7 @@
 import type { PhoneMessage, TranscriptItem } from './index.ts';
 
-export type ChatAgent = 'claude-code' | 'codex' | 'antigravity';
+export type ChatAgent = 'claude-code' | 'codex';
+export type ChatSummaryAgent = ChatAgent | 'antigravity';
 export const CHAT_FILE_LIMIT = 4;
 export const CHAT_BYTE_LIMIT = 4 * 1024 * 1024;
 export const CHAT_TEXT_LIMIT = 128 * 1024;
@@ -40,7 +41,7 @@ export interface ChatSummary {
   /** Independent continuation, never the provider session this chat owns. */
   source?: ChatSource;
   id: string;
-  agent: ChatAgent;
+  agent: ChatSummaryAgent;
   from?: { id: string; turnId: string };
   /** Claude uses the local ID. Codex assigns its thread ID at startup. */
   sessionId?: string;
@@ -48,7 +49,7 @@ export interface ChatSummary {
   checkoutRoot?: string;
   permission?: ChatPermission;
   model: string;
-  /** Reasoning effort chosen at creation; the agent's default if absent. Antigravity encodes it in `model`. */
+  /** Reasoning effort chosen at creation; the agent's default if absent. */
   effort?: string;
   /** Codex priority service tier */
   fast?: boolean;

@@ -115,10 +115,10 @@ export function CheckoutPicker({ cwd, change, browse, disabled }: {
   </div>;
 }
 
-export function PermissionPicker({ value, change, disabled, google }: {
-  value: ChatPermission; change: (mode: ChatPermission) => void; disabled: boolean; google: boolean;
+export function PermissionPicker({ value, change, disabled }: {
+  value: ChatPermission; change: (mode: ChatPermission) => void; disabled: boolean;
 }) {
-  const deny = google ? 'Deny edit requests' : 'Read only';
+  const deny = 'Read only';
   return <div className={control + ' shrink-0'} title="Permissions for the next message and follow-ups">
     <Icon name="shield" size={14} className="shrink-0" />
     <span>{value === 'ask' ? 'Ask before edits' : deny}</span>
