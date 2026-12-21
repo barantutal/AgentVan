@@ -124,7 +124,7 @@ export interface ProjectDTO {
 }
 
 export * from './chat.ts';
-import type { ChatAgent, ChatRequest, ChatSummary } from './chat.ts';
+import type { ChatAgent, ChatFileInfo, PhoneChatRequest, ChatSummary } from './chat.ts';
 
 export interface StateSnapshot {
   settings?: SettingsDTO;
@@ -478,8 +478,8 @@ export interface LaunchResponse {
 export type TranscriptItem =
   | { kind: 'user'; id: string; at: string | null; text: string }
   | { kind: 'assistant'; id: string; at: string | null; text: string; model?: string }
-  | { kind: 'tool'; id: string; at: string | null; name: string; summary: string }
-  | { kind: 'marker'; id: string; at: string | null; label: string };
+  | { kind: 'tool'; id: string; at: string | null; name: string; summary: string; status?: string; files?: string[] }
+  | { kind: 'marker'; id: string; at: string | null; label: string; phoneGrant?: string; responses?: { question: string; answer?: string; attachments?: ChatFileInfo[] }[] };
 
 export interface TranscriptResponse {
   sessionId: string;
@@ -1292,10 +1292,10 @@ export interface PhoneChat extends Pick<ChatSummary, 'id' | 'agent' | 'model' | 
 }
 
 export interface PhoneChatPage {
-  messages: { kind: 'user' | 'assistant'; text: string; truncated: boolean; activity?: string[] }[];
+  messages: { kind: 'user' | 'assistant'; text: string; truncated: boolean; turnStart?: boolean; activity?: string[] }[];
   before?: number;
   turnId: string;
-  pending?: ChatRequest;
+  pending?: PhoneChatRequest;
 }
 
 export interface PhoneState {

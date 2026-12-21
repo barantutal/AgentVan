@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { groupActivity, activityLabel } from '../src/chatActivity.ts';
+import { groupActivity, activityLabel, toolTitle } from '../src/chatActivity.ts';
 
 const tool = (name, id) => ({ kind: 'tool', name, id: String(id), summary: 'src/file-' + id, at: null });
 
@@ -24,4 +24,9 @@ test('edits, questions, decisions, and messages always separate activity groups'
     assert.deepEqual(rows.map(r => r.kind), ['activity', boundary.kind, 'activity']);
     assert.equal(rows[1], boundary);
   }
+});
+
+test('activity titles keep the command and count every patch file', () => {
+  assert.equal(toolTitle({ ...tool('Command', 1), summary: "/bin/zsh -lc 'git switch -c feat/menu'" }), 'git switch -c feat/menu');
+  assert.equal(toolTitle({ ...tool('Patch', 2), files: ['src/one.ts', 'src/two.ts'] }), '2 files');
 });

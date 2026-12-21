@@ -38,6 +38,7 @@ test('Codex resumes the stored thread, filters duplicated streamed text and targ
   const resume = sent.find(m => m.method === 'thread/resume');
   assert.equal(resume.params.threadId, 'native');
   assert.equal(resume.params.config.mcp_servers.local.enabled, false);
+  assert.equal(resume.params.config['features.request_permissions_tool'], false);
   assert.equal(sent.at(-1).params.clientUserMessageId, chat.turnId);
   notify('item/agentMessage/delta', { itemId: 'a', delta: 'hello' });
   notify('item/completed', { item: { type: 'agentMessage', id: 'a', text: 'hello' } });
@@ -102,7 +103,7 @@ test('both question protocols route a selection to its original request', () => 
   notify('item/completed', { item: { type: 'agentMessage', id: 'q', questions: [{ title: 'Choose', options: ['Blue'] }] } });
   const asyncQuestion = events.at(-1)!;
   assert.equal(asyncQuestion.type, 'request');
-  asyncQuestion.answer(true, 'Blue');
+  asyncQuestion.answer(true, [['Blue']]);
   assert.equal(sent.at(-1).method, 'turn/steer');
   assert.equal(sent.at(-1).params.expectedTurnId, 'turn');
   receive({ method: 'item/tool/requestUserInput', id: 'input', params: {
@@ -110,7 +111,7 @@ test('both question protocols route a selection to its original request', () => 
   } });
   const direct = events.at(-1)!;
   assert.equal(direct.type, 'request');
-  direct.answer(true, 'Green');
+  direct.answer(true, [['Green']]);
   assert.deepEqual(sent.at(-1), { id: 'input', result: { answers: { q1: { answers: ['Green'] } } } });
 });
 
@@ -159,4 +160,130 @@ test('Codex sends the chosen effort with the turn and the priority tier with the
   tuned.begin();
   assert.equal(tuned.sent.find(m => m.method === 'thread/resume').params.serviceTier, 'priority');
   assert.equal(tuned.sent.find(m => m.method === 'turn/start').params.effort, 'high');
+});
+
+const command = { id: 40, method: 'item/commandExecution/requestApproval', params: {
+  ...params, itemId: 'cmd', command: 'gh repo view org/project', cwd: '/example', kind: 'command',
+  reason: 'Check repository', networkApprovalContext: { host: 'api.github.com', protocol: 'https' },
+} };
+const access = { id: 41, method: 'item/permissions/requestApproval', params: {
+  ...params, itemId: 'rights', cwd: '/example', permissions: {
+    network: { enabled: true }, fileSystem: { read: ['/example/file'], write: null, entries: [
+      { access: 'read', path: { type: 'path', path: '/example/file' } },
+      { access: 'write', path: { type: 'special', value: { kind: 'tmpdir' } } },
+    ] },
+  },
+} };
+
+test('Codex command and access requests return only the reviewed decision, bound to the original RPC', () => {
+  for (const allow of [true, false]) {
+    const { begin, receive, sent, events } = fixture({ permission: 'supervised' });
+    begin();
+    assert.equal(sent.find(m => m.method === 'thread/start').params.config['features.request_permissions_tool'], true);
+    receive(command);
+    const first = events.at(-1)!;
+    assert.equal(first.type, 'request');
+    assert.equal(first.request.tool, 'Command');
+    assert.equal(first.request.command, command.params.command);
+    assert.equal(first.request.reason, command.params.reason);
+    assert.deepEqual(first.request.network, command.params.networkApprovalContext);
+    receive(structuredClone(access));
+    const second = events.at(-1)!;
+    assert.equal(second.type, 'request');
+    assert.equal(second.request.tool, 'Permissions');
+    assert.equal(second.request.network, true);
+    assert.deepEqual(second.request.files, [{ access: 'read', path: '/example/file' },
+      { access: 'write', path: 'Temporary directory' }]);
+    assert.equal(sent.at(-1).method, 'turn/start');
+    second.answer(allow);
+    first.answer(allow);
+    first.answer(!allow);
+    assert.deepEqual(sent.slice(-2), [
+      { id: 41, result: { permissions: allow ? access.params.permissions : {}, scope: 'turn' } },
+      { id: 40, result: { decision: allow ? 'accept' : 'decline' } },
+    ]);
+  }
+});
+
+test('incomplete commands, stdin, unknown permissions and malformed paths fail closed', () => {
+  const { begin, receive, sent, events } = fixture({ permission: 'supervised' });
+  begin();
+  for (const invalid of [{ command: null }, { cwd: '' }, { kind: 'writeStdin' }, { command: 'ls\u202e -l' },
+    { networkApprovalContext: { protocol: 'https' } }, { availableDecisions: ['cancel'] }]) {
+    receive({ ...command, params: { ...command.params, ...invalid } });
+    assert.equal(sent.at(-1).result.decision, 'decline');
+  }
+  for (const permissions of [{}, { network: { enabled: true }, extra: true }, { fileSystem: { write: ['relative'] } },
+    { fileSystem: { entries: [{ access: 'write', path: { type: 'special', value: { kind: 'unknown' } } }] } }]) {
+    receive({ ...access, params: { ...access.params, permissions } });
+    assert.deepEqual(sent.at(-1).result, { permissions: {}, scope: 'turn' });
+  }
+  assert.ok(!events.some(e => e.type === 'request' || e.type === 'end'));
+});
+
+test('an async question, patch and command coexist, cancellation targets only one and stop invalidates the rest', () => {
+  const { begin, receive, sent, events, notify, rpc } = fixture({ permission: 'supervised' });
+  begin();
+  notify('item/completed', { item: { type: 'agentMessage', id: 'q', questions: [{ title: 'Color?', options: ['Blue'] }] } });
+  notify('item/started', { item: { id: 'diff', type: 'fileChange', changes } });
+  receive(approval);
+  receive(command);
+  const requests = events.filter(e => e.type === 'request');
+  assert.deepEqual(requests.map(e => e.request.tool), ['AskUserQuestion', 'Patch', 'Command']);
+  notify('serverRequest/resolved', { requestId: 40 });
+  assert.deepEqual(events.at(-1), { type: 'cancel', id: requests[2]!.request.id });
+  requests[2]!.answer(true);
+  requests[1]!.answer(true);
+  assert.deepEqual(sent.at(-1), { id: 9, result: { decision: 'accept' } });
+  rpc.interrupt();
+  requests[0]!.answer(true, [['Blue']]);
+  assert.ok(!sent.some(m => m.id === 40 || m.method === 'turn/steer'));
+});
+
+test('Codex forms retain descriptions, text answers and question IDs without exposing secret forms', () => {
+  const { begin, receive, sent, events } = fixture();
+  begin();
+  const direct = { method: 'item/tool/requestUserInput', id: 88, params: { ...params, questions: [
+    { id: 'which', question: 'Target?', header: 'Test', options: [{ label: 'Chrome', description: 'Desktop' }] },
+    { id: 'why', question: 'Why?', options: null },
+  ] } };
+  receive(direct);
+  const event = events.at(-1)!;
+  assert.equal(event.type, 'request');
+  assert.equal(event.request.tool, 'AskUserQuestion');
+  assert.equal(event.request.questions[0]?.options[0]?.description, 'Desktop');
+  assert.equal(event.request.questions[0]?.allowCustom, false);
+  assert.equal(event.request.questions[1]?.allowCustom, true);
+  event.answer(true, [['Chrome'], ['Test focus']]);
+  assert.deepEqual(sent.at(-1).result, { answers: { which: { answers: ['Chrome'] }, why: { answers: ['Test focus'] } } });
+  receive({ ...direct, id: 89, params: { ...params, questions: [...direct.params.questions, { id: 'private', isSecret: true, question: 'Key?' }] } });
+  assert.deepEqual(sent.at(-1).result, { answers: {} });
+  assert.ok(!JSON.stringify(events).includes('Key?'));
+});
+
+test('steering binds to the current turn and rejects stale acknowledgements without terminating it', async () => {
+  const { begin, receive, sent, events, rpc } = fixture();
+  await assert.rejects(rpc.steer('early', 'Wait'));
+  begin();
+  const pending = rpc.steer('m1', 'Check the menu first');
+  assert.equal(sent.at(-1).params.expectedTurnId, 'turn');
+  assert.equal(sent.at(-1).params.clientUserMessageId, 'm1');
+  receive({ id: sent.at(-1).id, result: { turnId: 'turn' } });
+  await pending;
+  const other = rpc.steer('m2', 'Wrong turn');
+  receive({ id: sent.at(-1).id, result: { turnId: 'stale' } });
+  await assert.rejects(other);
+  assert.ok(!events.some(e => e.type === 'end'));
+});
+
+test('Codex verifies the selected reviewer and sandbox before sending any prompt', () => {
+  for (const permission of ['auto', 'full'] as const) {
+    const { begin, sent, events } = fixture({ permission });
+    begin();
+    const selected = sent.find(m => m.method === 'thread/start').params;
+    assert.equal(selected.approvalsReviewer, permission === 'auto' ? 'auto_review' : 'user');
+    assert.equal(selected.sandbox, permission === 'full' ? 'danger-full-access' : 'read-only');
+    assert.equal(events.at(-1)?.type, 'end');
+    assert.ok(!sent.some(m => m.method === 'turn/start'));
+  }
 });

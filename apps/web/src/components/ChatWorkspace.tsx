@@ -159,12 +159,12 @@ function Handoff({ chat, disabled, visible }: { chat: ChatSummary; disabled: boo
   const [retry, setRetry] = useState<Extract<ChatCommand, { action: 'create' }>>();
   const running = ['working', 'approval', 'stopping'].includes(chat.status);
   useEffect(() => {
-    if (!visible || running || !available || draft) return;
+    if (!visible || running || draft) return;
     setError('');
     let live = true;
     api.chatHandoff(chat.id).then(d => { if (live) setDraft(d); }, e => { if (live) setError(message(e)); });
     return () => { live = false; };
-  }, [chat.id, running, available, draft, visible]);
+  }, [chat.id, running, draft, visible]);
   async function send() {
     if (!draft || busy) return;
     const cmd = retry ?? { action: 'create', agent, cwd: chat.cwd, model, text: draft.prompt,
@@ -185,7 +185,7 @@ function Handoff({ chat, disabled, visible }: { chat: ChatSummary; disabled: boo
   if (!visible) return null;
   const stale = draft && draft.turnId !== chat.turnId;
   return <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-auto p-4">
-    <h3 className="text-sm font-semibold">Hand off to {label}</h3>
+    <h3 className="text-sm font-semibold">{available ? 'Hand off to ' + label : 'Continue in a terminal'}</h3>
     {!!targets.length && <div className="flex gap-2">
       <select aria-label="Handoff agent" className="min-w-0 flex-1 rounded-md border border-border bg-panel p-2"
         disabled={busy || !!retry} value={agent} onChange={e => { select(e.target.value as ChatAgent); setModel(''); }}>
@@ -197,17 +197,20 @@ function Handoff({ chat, disabled, visible }: { chat: ChatSummary; disabled: boo
         {models.map(m => <option key={m.value} value={m.value}>{m.label}</option>)}
       </select>
     </div>}
-    <p className="leading-relaxed text-muted">Start a separate chat in this folder. Review the message below and remove sensitive details before sending.</p>
-    {!available ? <p>Install {label} and restart AgentVan to hand off.</p>
-      : running && !retry ? <p>Wait for the current turn to finish.</p>
+    <p className="leading-relaxed text-muted">Start a separate session in this folder. Review the message below and remove sensitive details before sending.</p>
+    {running && !retry ? <p>Wait for the current turn to finish.</p>
       : stale && !retry ? <button className={button} onClick={() => setDraft(undefined)}>Chat changed · Rebuild draft</button>
       : draft ? <>
         <textarea aria-label="Handoff message" value={draft.prompt} maxLength={64000} readOnly={busy || !!retry}
           onChange={e => setDraft({ ...draft, prompt: e.target.value })}
           className="min-h-36 flex-1 resize-none rounded-lg border border-border bg-bg p-3 text-[13px] leading-relaxed" />
-        <button disabled={busy || disabled || !draft.prompt.trim()} onClick={() => void send()}
+        {available && <button disabled={busy || disabled || !draft.prompt.trim()} onClick={() => void send()}
           className="rounded-lg bg-accent px-3 py-2 font-semibold text-accent-text hover:opacity-90 disabled:opacity-50">
           {retry ? 'Retry handoff' : 'Send to ' + label}
+        </button>}
+        <button className={button} disabled={busy || disabled || !!retry || !draft.prompt.trim()}
+          onClick={() => useStore.getState().openLauncher({ agent: chat.agent, cwd: chat.cwd, prompt: draft.prompt })}>
+          Review in terminal launcher…
         </button>
       </> : !error && <p>Preparing draft…</p>}
     {error && <p role="alert" className="text-error">{error}</p>}

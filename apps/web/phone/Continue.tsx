@@ -1,24 +1,31 @@
 import React, { useState } from 'react';
+import { CustomAnswer, type DraftFile } from '../src/components/AnswerFiles.tsx';
 import type { PhoneQuestion, PhoneSession } from '@agentvan/shared';
 
 export function AnswerQuestions({
-  questions,
+  questions, attachments,
   disabled,
   send,
 }: {
-  questions: PhoneQuestion[];
+  questions: (PhoneQuestion & { allowCustom?: boolean; recommended?: number })[];
   disabled: boolean;
-  send: (answers: (number[] | string)[]) => void;
+  attachments?: boolean;
+  send: (answers: (number[] | string)[], files: Record<number, DraftFile[]>) => void;
 }) {
   const [answers, setAnswers] = useState<(number[] | string)[]>(() => questions.map((q) => q.options.length ? [] : ''));
-  const update = (index: number, value: number[] | string) =>
+  const [files, setFiles] = useState<Record<number, DraftFile[]>>({});
+  const [reading, setReading] = useState(false);
+  disabled ||= reading;
+  const update = (index: number, value: number[] | string) => {
+    if (typeof value !== 'string') setFiles(old => ({ ...old, [index]: [] }));
     setAnswers((old) => old.map((a, i) => (i === index ? value : a)));
-  const complete = answers.every((a) => (typeof a === 'string' ? a.trim().length > 0 : a.length > 0));
+  };
+  const complete = answers.every((a, i) => (typeof a === 'string' ? a.trim().length > 0 || !!files[i]?.length : a.length > 0));
   return (
     <form
       onSubmit={(e) => {
         e.preventDefault();
-        if (complete && !disabled) send(answers);
+        if (complete && !disabled) send(answers, files);
       }}
     >
       {questions.map((q, i) => {
@@ -47,13 +54,16 @@ export function AnswerQuestions({
                     }
                   />
                   <span>
-                    <strong>{o.label}</strong>
+                    <strong>{o.label}{q.recommended === j && !/\(recommended\)$/i.test(o.label) && ' · Recommended'}</strong>
                     {o.description && <span>{o.description}</span>}
                   </span>
                 </label>
               );
             })}
-            {typeof answer === 'string' ? (
+            {typeof answer === 'string' && attachments ? (
+              <CustomAnswer value={answer} edit={value => update(i, value)} files={files[i]} all={Object.values(files).flat()}
+                change={next => setFiles(old => ({ ...old, [i]: next }))} reading={reading} busy={setReading} disabled={disabled} />
+            ) : typeof answer === 'string' ? (
               <label>
                 {q.options.length ? 'Custom answer' : 'Your answer'}
                 <textarea
@@ -65,7 +75,7 @@ export function AnswerQuestions({
                 />
               </label>
             ) : (
-              <button type="button" className="custom" onClick={() => update(i, '')}>
+              q.allowCustom !== false && <button type="button" className="custom" onClick={() => update(i, '')}>
                 Write a different answer
               </button>
             )}

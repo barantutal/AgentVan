@@ -194,6 +194,17 @@ const MIGRATIONS: string[] = [
     edited INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY(chat_id, path)
   );`,
+  `CREATE TABLE chat_defaults (
+    project TEXT PRIMARY KEY,
+    mode TEXT NOT NULL
+  );
+  CREATE TABLE chat_rules (
+    id TEXT PRIMARY KEY,
+    project TEXT NOT NULL,
+    fingerprint TEXT NOT NULL,
+    label TEXT NOT NULL,
+    UNIQUE(project, fingerprint)
+  );`,
 ];
 
 // Only index fields visible on the summary card. A damaged cache entry must not prevent startup.

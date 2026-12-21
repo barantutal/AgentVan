@@ -3,21 +3,15 @@ import { randomUUID } from 'node:crypto';
 import { createInterface } from 'node:readline';
 import type { ChatRequest } from '@agentvan/shared';
 import type { ChatProvider } from '../../chat/service.ts';
+import { chatQuestions } from '../../chat/questions.ts';
 import { describeRequest } from './hooks.ts';
 
 export function chatRequest(id: string, tool: string, raw: unknown): ChatRequest | undefined {
   if (!raw || typeof raw !== 'object' || JSON.stringify(raw).length > 150000) return;
   const input = raw as Record<string, unknown>;
   if (tool === 'AskUserQuestion') {
-    if (!Array.isArray(input.questions) || input.questions.length !== 1) return;
-    const q = input.questions[0];
-    if (!q || q.multiSelect || typeof q.question !== 'string' || !Array.isArray(q.options) || !q.options.length) return;
-    const options: string[] = [];
-    for (const option of q.options) {
-      if (!option || typeof option.label !== 'string' || !option.label.trim()) return;
-      options.push(option.label);
-    }
-    return { id, tool, question: { text: q.question, options } };
+    const questions = chatQuestions(input.questions, 'claude');
+    return questions ? { id, tool, questions } : undefined;
   }
   if (typeof input.file_path !== 'string' || !input.file_path) return;
   if (tool === 'Write' && typeof input.content === 'string') return { id, tool, path: input.file_path, after: input.content };
@@ -55,7 +49,8 @@ export function claudeChat(bin: string): ChatProvider {
     let result = false;
     let streamed = false;
     const edits = new Map<string, string>();
-    let pendingId: string | undefined;
+    const pending = new Set<string>();
+    let ownsImage: ((file: string) => boolean) | undefined;
     const send = (data: object) => {
       if (!closed) child.stdin.write(JSON.stringify(data) + '\n');
     };
@@ -98,41 +93,48 @@ export function claudeChat(bin: string): ChatProvider {
       } else if (msg.type === 'assistant') {
         for (const block of msg.message.content) {
           if (block.type === 'text' && !streamed) emit({ type: 'text', text: String(block.text) });
-          if (block.type === 'tool_use') {
-            emit({ type: 'tool', name: String(block.name), detail: describeRequest(block.name, block.input) ?? '' });
+          if (block.type === 'tool_use' && block.name !== 'AskUserQuestion') {
+            emit({ type: 'tool', key: block.id, name: String(block.name), detail: describeRequest(block.name, block.input) ?? '' });
           }
         }
         streamed = false;
       } else if (msg.type === 'user' && Array.isArray(msg.message?.content)) {
         for (const block of msg.message.content) {
           if (block.type !== 'tool_result') continue;
+          emit({ type: 'result', key: block.tool_use_id, status: block.is_error ? 'Failed' : 'Completed' });
           const file = edits.get(block.tool_use_id);
           edits.delete(block.tool_use_id);
           if (file && !block.is_error) emit({ type: 'edited', paths: [file] });
         }
-      } else if (msg.type === 'control_cancel_request' && pendingId === msg.request_id) {
-        pendingId = undefined;
+      } else if (msg.type === 'control_cancel_request' && pending.delete(msg.request_id)) {
         emit({ type: 'cancel', id: msg.request_id });
       } else if (msg.type === 'control_request') {
         const { subtype, tool_name: tool, input } = msg.request;
         const id = msg.request_id;
-        if (subtype !== 'can_use_tool' || typeof id !== 'string' || pendingId) return end('Unsupported permission request.');
+        if (subtype !== 'can_use_tool' || typeof id !== 'string' || pending.has(id)) return end('Unsupported permission request.');
         const respond = (response: object) => send({ type: 'control_response', response: { subtype: 'success', request_id: id, response } });
-        const deny = () => respond({ behavior: 'deny', message: 'Request declined. Do not retry this action.' });
+        const deny = (automatic?: boolean) => respond({ behavior: 'deny', message: automatic
+          ? 'AgentVan blocked or expired this request. Do not retry this action.'
+          : 'Request declined. Do not retry this action.' });
+        if (tool === 'Read' && typeof input?.file_path === 'string' && ownsImage?.(input.file_path)) {
+          return respond({ behavior: 'allow', updatedInput: { file_path: input.file_path } });
+        }
         const request = chatRequest(id, tool, input);
         if (!request) {
-          emit({ type: 'tool', name: 'Denied', detail: 'Unsupported or oversized request' });
-          return deny();
+          emit({ type: 'tool', name: 'Unsupported', detail: 'AgentVan blocked an unsupported or oversized request.' });
+          return deny(true);
         }
-        pendingId = id;
-        emit({ type: 'request', request, answer(allow, choice) {
-          if (pendingId !== id || stopping) return;
-          pendingId = undefined;
-          if (!allow) return deny();
+        pending.add(id);
+        emit({ type: 'request', request, answer(allow, choice, automatic, owns) {
+          if (stopping || !pending.delete(id)) return;
+          if (!allow) return deny(automatic);
           if ('path' in request && typeof msg.request.tool_use_id === 'string') {
             edits.set(msg.request.tool_use_id, request.path);
           }
-          const updatedInput = request.tool === 'AskUserQuestion' ? { ...input, answers: { [request.question.text]: choice } } : input;
+          if (request.tool === 'AskUserQuestion') ownsImage = owns;
+          const updatedInput = request.tool === 'AskUserQuestion'
+            ? { ...input, answers: Object.fromEntries(request.questions.map((q, i) => [q.question, choice![i]!.join(', ')])) }
+            : input;
           respond({ behavior: 'allow', updatedInput });
         } });
       }
