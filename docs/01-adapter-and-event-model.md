@@ -85,6 +85,7 @@ The "idle" status from PLAN.md was removed. In its place there is a separate `un
 |---|---|
 | `session.started` | `waiting` on launch or resume. Compaction preserves the current state. A duplicate startup preserves active work and pending permissions. |
 | `turn.started` | `working` |
+| `turn.delegated` | `working` while Claude waits for subagents. Pending approvals, errors and ended sessions keep their state. |
 | `attention.needed` (permission) | `needs_permission` |
 | `attention.needed` (question) | `needs_permission` |
 | `attention.needed` (idle) | Unchanged; repeats the notification. Arrives 60 seconds after the turn ends |
@@ -134,6 +135,7 @@ interface EventEnvelope {
 type AgentEvent =
   | { kind: 'session.started'; source: 'new' | 'resume' | 'clear' | 'compact' | 'fork'; transcriptPath?: string }
   | { kind: 'turn.started'; prompt?: string }
+  | { kind: 'turn.delegated' }
   | { kind: 'tool.finished'; tool: string; ok: boolean }
   | { kind: 'attention.needed'; reason: 'permission' | 'question' | 'idle'; message?: string }
   | { kind: 'turn.ended'; lastMessage?: string }
@@ -249,7 +251,7 @@ Transcript reading is incremental by byte offset. Each file's offset is kept in 
 | `PermissionRequest` | all | `attention.needed` (permission); (question) if the tool is `AskUserQuestion` |
 | `Elicitation` | all | `attention.needed` (question) |
 | `Notification` | `idle_prompt` | `attention.needed` (idle) |
-| `Stop` | — | `turn.ended` |
+| `Stop` | — | `turn.delegated` if `background_tasks` includes a running subagent, otherwise `turn.ended` |
 | `StopFailure` | — | `turn.failed` |
 | `PostCompact` | all | `context.compacted` (with its summary) |
 | `SubagentStart`, `SubagentStop` | all | `subagent.started`, `subagent.ended` |

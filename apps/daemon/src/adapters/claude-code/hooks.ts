@@ -16,6 +16,7 @@ interface HookPayload {
   notification_type?: string;
   message?: string;
   last_assistant_message?: string;
+  background_tasks?: { type?: string; status?: string }[];
   trigger?: string;
   compact_summary?: string;
   agent_id?: string;
@@ -110,6 +111,11 @@ function toEvent(p: HookPayload): AgentEvent | null {
       }
       return null;
     case 'Stop':
+      // Claude also stops between delegating work and resuming with the agents' reports.
+      if (Array.isArray(p.background_tasks) &&
+          p.background_tasks.some(task => task?.type === 'subagent' && task.status === 'running')) {
+        return { kind: 'turn.delegated' };
+      }
       return { kind: 'turn.ended', lastMessage: p.last_assistant_message };
     case 'StopFailure':
       return { kind: 'turn.failed', error: p.error ?? p.message };

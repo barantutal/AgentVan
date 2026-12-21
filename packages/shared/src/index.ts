@@ -33,6 +33,7 @@ export type SessionStartSource = 'new' | 'resume' | 'clear' | 'compact' | 'fork'
 export type AgentEvent =
   | { kind: 'session.started'; source: SessionStartSource; transcriptPath?: string; contextTokens?: number }
   | { kind: 'turn.started'; prompt?: string }
+  | { kind: 'turn.delegated' }
   | { kind: 'tool.finished'; tool: string; ok: boolean }
   | { kind: 'attention.needed'; reason: 'permission' | 'question' | 'idle'; tool?: string; message?: string }
   | { kind: 'turn.ended'; lastMessage?: string }

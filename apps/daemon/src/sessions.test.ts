@@ -222,6 +222,13 @@ test('watchdog cannot apply idle observations to a later prompt or a pending per
   const adapter = { inferBusy: (tail: string) => tail === 'busy' };
   const watchdog = new Watchdog({ async capturePane() { onCapture(); return screen; } },
     store, sessions, new Map([['claude-code', adapter]]));
+  sessions.handleEvent({ ...env, event: { kind: 'turn.delegated' } });
+  await watchdog.tick();
+  screen = 'idle';
+  await watchdog.tick();
+  await watchdog.tick();
+  assert.equal(store.getSession(id)?.status, 'working');
+  screen = 'busy';
   sessions.handleEvent(env);
   await watchdog.tick();
   screen = 'idle';

@@ -38,7 +38,7 @@ export class Watchdog {
       const sessionId = terminal.currentSessionId;
       if (!sessionId) continue;
       const row = this.store.getSession(sessionId);
-      if (!row || row.status !== 'working') continue;
+      if (!row || row.status !== 'working' || this.sessions.isDelegated(sessionId)) continue;
       const adapter = this.adapters.get(row.agentKind);
       if (!adapter?.inferBusy) continue;
 
@@ -55,6 +55,7 @@ export class Watchdog {
       const latest = this.store.getSession(sessionId);
       if (
         latest?.status !== 'working' ||
+        this.sessions.isDelegated(sessionId) ||
         latest.lastEventAt !== row.lastEventAt ||
         latest.terminalId !== terminal.id ||
         this.store.getTerminal(terminal.id)?.currentSessionId !== sessionId
