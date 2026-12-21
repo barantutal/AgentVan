@@ -23,12 +23,20 @@ Use trusted projects in terminal mode. The agent runs under its CLI settings and
 
 ## Share an existing chat with a phone
 
-1. [Pair the phone](../README.md#mobile-approvals) on the desktop. In **Settings → Mobile approvals**, open **Chats** under that device. Select a folder with a chat and choose **Allow**.
+1. [Pair the phone](../README.md#mobile-approvals) on the desktop. In **Settings → Mobile approvals**, open **Chats** under that device. Select a folder from recent sessions or chats and choose **Allow**.
 2. Open **Chats** on the phone. Each grant covers past and future chats started in exactly that folder. New tasks and Git review grants are independent. Without Continue, the phone can only read shared chats.
 3. Enable **Allow Continue** for that device to send a plain-text follow-up, stop an active turn, answer a listed question or review an eligible edit. A device with Continue already enabled gets those controls when the folder is shared. Existing Antigravity chat records remain read-only on the phone; Google tool reviews continue to apply to supported terminal hooks.
 4. Choose **Remove** to withdraw a folder or **Revoke** to disconnect the device. Existing sessions keep running on the computer.
 
-The phone polls the dedicated listener. It receives user and assistant text in pages of six turns, up to 4,000 characters per message. Tool logs and raw terminal input stay on desktop. Use the desktop for requests over 32,000 serialized characters, unsupported paths and decisions while approval routing is paused. Pausing routing leaves messaging and stop controls available. A phone decision uses the same pending request as the desktop. The first valid response wins. Decisions expire with the chat request. Phone access does not create a second approval timer.
+## Start a chat on the phone
+
+On desktop, enable **Allow Continue** for the phone. Expand **Chats** and check **Allow new chats** next to a shared folder. Creation starts disabled, including for previously shared folders. The New tasks grant only controls terminal launches.
+
+On the phone, open **Chats → + New chat**. Choose a folder, an available agent and a model, or keep the agent default. Enter a plain-text prompt of up to 4,000 characters and tap **Start chat**. Follow-ups accept one line of up to 1,000 characters. Refresh the options after changing permissions. If the connection drops during launch, check Chats before submitting again.
+
+**Needs you** appears on Chats and Sessions for actionable questions and reviews. Enable notifications under **More** to open the relevant conversation from an alert. Chat alerts require access to the folder, Continue and active approval routing.
+
+The phone polls the dedicated listener for status and streams the open working turn using server-sent events. If streaming fails, the phone falls back to polling. It receives user and assistant text in pages of six turns, up to 4,000 characters per message. Assistant messages support Markdown. **Activity** shows the last 100 tool and decision labels for each turn. Tool logs and raw terminal input stay on desktop. Use the desktop for requests over 32,000 serialized characters, unsupported paths and decisions while approval routing is paused. Pausing routing leaves messaging and stop controls available. A phone decision uses the same pending request as the desktop. The first valid response wins. Decisions expire with the chat request. Phone access does not create a second approval timer.
 
 ## Verification
 

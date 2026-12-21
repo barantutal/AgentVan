@@ -6,11 +6,11 @@ import type { TerminalManager } from '../terminals.ts';
 import { available, projectNames, type Devices } from './devices.ts';
 
 export type TaskDeps = {
-  adapters?: ReadonlyMap<string, Pick<AgentAdapter, 'detect'>>;
+  adapters?: ReadonlyMap<string, Pick<AgentAdapter, 'detect' | 'listModels'>>;
   terminals?: Partial<Pick<TerminalManager, 'create'>>;
 };
 
-function promptText(raw: unknown) {
+export function taskPrompt(raw: unknown) {
   if (typeof raw !== 'string' || raw.length > 4000) return;
   const text = raw.replace(/\r\n/g, '\n').trim();
   if (!text || /^[!/?#\\-]/.test(text.normalize('NFKC'))) return;
@@ -62,7 +62,7 @@ export function taskRoutes(
         return reply
           .code(409)
           .send({ error: 'Form expired or already submitted. Check your sessions before retrying.' });
-      const text = promptText(prompt);
+      const text = taskPrompt(prompt);
       if (
         !form.agents.includes(agent) ||
         Object.keys(req.body).some((k) => !['ticket', 'project', 'agent', 'prompt'].includes(k))

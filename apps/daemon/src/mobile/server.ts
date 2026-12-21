@@ -97,7 +97,7 @@ export async function phoneServer(
       });
       const identify = (req: FastifyRequest) =>
         devices.origin === origin ? devices.identify(req.cookies[COOKIE]) : undefined;
-      const phoneChats = chatRoutes(api, deps.chats, devices, identify);
+      const phoneChats = chatRoutes(api, deps.chats, devices, identify, deps.adapters);
       taskRoutes(api, deps, identify);
       reviewRoutes(api, deps, identify);
       api.get('/state', async (req): Promise<PhoneState> => {
@@ -265,7 +265,7 @@ export function setupMobile(app: FastifyInstance, deps: Deps) {
         paired,
         subscribed: !!push,
         canContinue: !!canContinue,
-        chatProjects: (chatProjects ?? []).map(({ id, path }) => ({ id, path })),
+        chatProjects: (chatProjects ?? []).map(({ id, path, create }) => ({ id, path, create })),
         reviews: (reviews ?? []).map(({ id, path }) => ({ id, path })),
         projects: (projects ?? []).map(({ id, path }) => ({ id, path })),
       })),
@@ -294,6 +294,10 @@ export function setupMobile(app: FastifyInstance, deps: Deps) {
           return devices.invite();
         } else if (server && id && (action === 'allow-continue' || action === 'deny-continue')) {
           devices.setContinue(id, action === 'allow-continue');
+        } else if (server && id && typeof project === 'string' &&
+            (action === 'allow-new-chats' || action === 'deny-new-chats')) {
+          if (!devices.setChatCreation(id, project, action === 'allow-new-chats'))
+            return reply.code(400).send({ error: 'Check the shared chat folder.' });
         } else if (
           server &&
           (action === 'allow-project' || action === 'allow-review' || action === 'allow-chat') &&
@@ -301,9 +305,8 @@ export function setupMobile(app: FastifyInstance, deps: Deps) {
           typeof project === 'string'
         ) {
           const scope = action === 'allow-chat' ? 'chatProjects' : action === 'allow-review' ? 'reviews' : 'projects';
-          const known = scope === 'chatProjects'
-            ? deps.chats?.list().some(c => c.cwd === project)
-            : deps.store.listSessions().some(row => toSessionDTO(row).projectCwd === project) ||
+          const known = (scope === 'chatProjects' && deps.chats?.list().some(c => c.cwd === project)) ||
+              deps.store.listSessions().some(row => toSessionDTO(row).projectCwd === project) ||
               (scope === 'reviews' && deps.orchestration?.summaries().some(run => run.cwd === project));
           if (!path.isAbsolute(project) || !known || !devices.allowProject(id, project, scope))
             return reply.code(400).send({ error: 'Choose an available project from your history.' });

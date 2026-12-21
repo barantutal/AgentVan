@@ -1075,7 +1075,11 @@ test('rollout errors are failures, completions are deduplicated and replaced tab
 
 async function chatFixture(t: TestContext, agent: ChatAgent = 'claude-code') {
   const f = fixture(t);
-  const { devices } = f;
+  const notifications: { endpoint: string; payload: object }[] = [];
+  const devices = new Devices(f.config.home, async (sub, payload) => {
+    notifications.push({ endpoint: sub.endpoint, payload: JSON.parse(String(payload)) });
+    return { statusCode: 201, headers: {}, body: '' };
+  });
   const cwd = realpathSync(f.config.home);
   let emit!: (event: ChatEvent) => void;
   const provider: ChatProvider = (_chat, _resume, _text, send) => {
@@ -1083,7 +1087,11 @@ async function chatFixture(t: TestContext, agent: ChatAgent = 'claude-code') {
     return { interrupt() {}, close() {} };
   };
   const chats = new ChatService(f.db, { [agent]: provider }, () => {});
-  const app = await phoneServer({ ...f, chats }, devices, f.approvals);
+  const adapters = new Map([['codex', {
+    detect: async () => ({ installed: true, kind: 'codex' as const }),
+    listModels: async () => [{ value: 'sample', label: 'Sample', efforts: [] }],
+  }]]);
+  const app = await phoneServer({ ...f, chats, adapters }, devices, f.approvals);
   t.after(() => app.close());
   const chat = chats.command({ action: 'create', agent, cwd, turnId: randomUUID(), model: '', text: 'Private first prompt' });
   if (agent !== 'claude-code') emit({ type: 'session', id: randomUUID() });
@@ -1096,7 +1104,7 @@ async function chatFixture(t: TestContext, agent: ChatAgent = 'claude-code') {
   const grant = () => devices.identify(token)?.chatProjects?.[0]?.id;
   const post = (body: object) => app.inject({ method: 'POST', url, headers: auth,
     payload: { grant: grant(), turnId: chat.turnId, ...body } });
-  return { chat, chats, send: (e: ChatEvent) => emit(e), devices, device, cwd, get, list, grant, post, app, url };
+  return { chat, chats, auth, notifications, send: (e: ChatEvent) => emit(e), devices, device, cwd, get, list, grant, post, app, url };
 }
 
 test('phone chat sharing is opt-in, per device and directory, and read-only without Continue', async t => {
@@ -1228,4 +1236,119 @@ test('oversized previews stay on desktop without leaking a partial approval', as
   assert.equal((await get()).json().pending, undefined);
   assert.equal((await post({ action: 'decide', requestId: 'big', allow: true })).statusCode, 409);
   send({ type: 'end' });
+});
+
+test('creating phone chats needs a separate folder grant, Continue and a single-use model selection', async t => {
+  const { devices, device, cwd, send, grant, get, app, auth, chats } = await chatFixture(t);
+  send({ type: 'end' });
+  const options = async () => (await get('/api/chats/options')).json();
+  const start = (payload: object) => app.inject({ method: 'POST', url: '/api/chats', headers: auth, payload });
+  devices.allowProject(device, cwd, 'projects');
+  devices.allowProject(device, cwd, 'chatProjects');
+  devices.setContinue(device, true);
+  assert.deepEqual((await options()).projects, []);
+  devices.setContinue(device, false);
+  assert.ok(devices.setChatCreation(device, grant()!, true));
+  assert.deepEqual((await options()).projects, []);
+  devices.setContinue(device, true);
+  const form = await options();
+  assert.equal(form.projects[0].id, grant());
+  assert.ok(!JSON.stringify(form).includes(cwd));
+  assert.deepEqual(form.agents.map((a: { agent: string }) => a.agent), ['claude-code']);
+  const body = { ticket: form.ticket, project: grant(), agent: 'claude-code', model: 'sonnet', prompt: 'First message' };
+  for (const extra of [{ agent: 'codex' }, { cwd }, { model: '--test' }, { permission: 'auto' }, { prompt: '/clear' }])
+    assert.equal((await start({ ...body, ...extra })).statusCode, 400);
+  assert.equal((await start({ ...body, project: cwd })).statusCode, 403);
+  const attempts = await Promise.all([start(body), start(body)]);
+  assert.deepEqual(attempts.map(a => a.statusCode).sort(), [200, 409]);
+  const created = chats.get(attempts.find(a => a.statusCode === 200)!.json().id);
+  assert.equal(created.cwd, cwd);
+  assert.equal(created.model, body.model);
+  assert.equal(created.permission, 'ask');
+  send({ type: 'end' });
+  body.ticket = (await options()).ticket;
+  devices.setChatCreation(device, grant()!, false);
+  devices.setChatCreation(device, grant()!, true);
+  assert.equal((await start(body)).statusCode, 403);
+  assert.equal(chats.list().length, 2);
+});
+
+test('phone Codex launch rechecks Continue after asynchronous checkout', async t => {
+  const { devices, device, cwd, send, grant, get, app, auth, chats } = await chatFixture(t, 'codex');
+  send({ type: 'end' });
+  devices.allowProject(device, cwd, 'chatProjects');
+  devices.setContinue(device, true);
+  devices.setChatCreation(device, grant()!, true);
+  const form = (await get('/api/chats/options')).json();
+  assert.deepEqual(form.agents, [{ agent: 'codex', models: [{ value: 'sample', label: 'Sample' }] }]);
+  const submit = chats.submit.bind(chats);
+  t.mock.method(chats, 'submit', (...args: Parameters<typeof submit>) => {
+    const launch = submit(...args);
+    devices.setContinue(device, false);
+    return launch;
+  });
+  const response = await app.inject({ method: 'POST', url: '/api/chats', headers: auth,
+    payload: { ticket: form.ticket, project: grant(), agent: 'codex', model: 'sample', prompt: 'Check the layout' } });
+  assert.equal(response.statusCode, 409);
+  assert.equal(chats.list().length, 1);
+});
+
+test('chat alerts reach only subscribed phones allowed to decide, and contain no project details', async t => {
+  const { devices, device, chat, cwd, send, notifications, app } = await chatFixture(t);
+  await app.ready();
+  const subscribe = (id: string) => devices.subscribe(id, {
+    endpoint: 'https://web.push.apple.com/' + id, keys: { auth: 'test', p256dh: 'test' },
+  });
+  const other = devices.identify(devices.pair(devices.invite().code, 'other')!)!.id;
+  subscribe(device);
+  subscribe(other);
+  devices.setContinue(other, true);
+  devices.allowProject(device, cwd, 'chatProjects');
+  const question = (id: string) => {
+    send({ type: 'request', request: { tool: 'AskUserQuestion', id, question: { text: 'Private', options: ['Yes'] } },
+      answer() {} });
+    send({ type: 'cancel', id });
+  };
+  question('read-only');
+  devices.setContinue(device, true);
+  devices.route(false);
+  question('paused');
+  devices.route(true);
+  send({ type: 'request', request: { tool: 'Write', id: 'outside', path: '../other', after: 'secret' }, answer() {} });
+  send({ type: 'cancel', id: 'outside' });
+  question('approved');
+  devices.revoke(device);
+  question('revoked');
+  send({ type: 'end' });
+  assert.deepEqual(notifications, [{ endpoint: 'https://web.push.apple.com/' + device, payload: { chat: chat.id, question: true } }]);
+});
+
+test('phone stream filters tool data and ends when its grant is withdrawn', async t => {
+  const { devices, device, grant, chat, cwd, send, url, get, chats } = await chatFixture(t);
+  const live = url + '/live?turn=' + chat.turnId;
+  assert.equal((await get(live)).statusCode, 404);
+  devices.allowProject(device, cwd, 'chatProjects');
+  assert.equal((await get(url + '/live?turn=old')).statusCode, 204);
+  let ready!: () => void;
+  const subscribed = new Promise<void>(resolve => { ready = resolve; });
+  const follow = chats.followTurn.bind(chats);
+  t.mock.method(chats, 'followTurn', (...args: Parameters<typeof follow>) => {
+    const off = follow(...args);
+    ready();
+    return off;
+  });
+  const reading = get(live).then(r => r);
+  await subscribed;
+  send({ type: 'tool', name: 'Read', detail: 'hidden arguments' });
+  send({ type: 'tool', name: 'hidden custom name', detail: '' });
+  send({ type: 'text', text: 'first update' });
+  await new Promise(resolve => setTimeout(resolve, 300));
+  devices.removeProject(device, grant()!, 'chatProjects');
+  send({ type: 'text', text: 'hidden second update' });
+  send({ type: 'end' });
+  const stream = await reading;
+  assert.match(stream.headers['content-type']!, /text\/event-stream/);
+  assert.match(stream.body, /first update/);
+  assert.match(stream.body, /"activity":\["Read","Tool"\]/);
+  assert.doesNotMatch(stream.body, /hidden/);
 });

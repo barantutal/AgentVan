@@ -16,7 +16,7 @@ function ProjectAccess({
   device: MobileSettings['devices'][number];
   review?: boolean;
   chat?: boolean;
-  change: (action: 'allow-project' | 'remove-project' | 'allow-chat' | 'remove-chat' | 'allow-review' | 'remove-review', project: string) => void;
+  change: (action: 'allow-project' | 'remove-project' | 'allow-chat' | 'remove-chat' | 'allow-new-chats' | 'deny-new-chats' | 'allow-review' | 'remove-review', project: string) => void;
 }) {
   const [paths, setPaths] = useState<string[]>();
   const [project, setProject] = useState('');
@@ -29,12 +29,9 @@ function ProjectAccess({
       onToggle={(e) => {
         if (!e.currentTarget.open) return;
         setError(false);
-        if (chat) {
-          setPaths([...new Set(Object.values(useStore.getState().chats).map(c => c.cwd))]);
-          return;
-        }
+        const folders = chat ? Object.values(useStore.getState().chats).map(c => c.cwd) : [];
         Promise.all([api.projects(), review ? api.runList() : []]).then(
-          ([rows, runs]) => setPaths([...new Set([...rows.map((p) => p.path), ...runs.map((r) => r.cwd)])]),
+          ([rows, runs]) => setPaths([...new Set([...folders, ...rows.map((p) => p.path), ...runs.map((r) => r.cwd)])]),
           () => setError(true),
         );
       }}
@@ -44,7 +41,8 @@ function ProjectAccess({
       </summary>
       {chat ? (
         <p className="my-2">Share past and future chats in these folders. With Allow Continue, this phone can also send messages,
-          stop turns, answer questions and review file edits.</p>
+          stop turns, answer questions and review file edits. Allow new chats also lets it start agents in
+          the selected folder using your account. This requires Continue.</p>
       ) : review ? (
         <p className="my-2">
           Share tracked Git changes and orchestration details with this phone. Diffs and tasks can include sensitive
@@ -58,9 +56,14 @@ function ProjectAccess({
       )}
       {grants.map((p) => (
         <div key={p.id} className="mb-2 flex items-center justify-between gap-2">
-          <code className="break-all text-text">
-            {p.path} · {p.id.slice(0, 6)}
-          </code>
+          <div className="min-w-0">
+            <code className="break-all text-text">{p.path} · {p.id.slice(0, 6)}</code>
+            {chat && <label className="mt-1 flex items-center gap-2">
+              <input type="checkbox" checked={!!device.chatProjects.find(g => g.id === p.id)?.create}
+                onChange={e => change(e.target.checked ? 'allow-new-chats' : 'deny-new-chats', p.id)} />
+              Allow new chats
+            </label>}
+          </div>
           <button className={button} onClick={() => change(chat ? 'remove-chat' : review ? 'remove-review' : 'remove-project', p.id)}>
             Remove
           </button>

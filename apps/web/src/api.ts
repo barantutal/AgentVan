@@ -77,7 +77,7 @@ export const api = {
     '/api/chats/' + encodeURIComponent(id) + '/changes' + (file ? '?file=' + encodeURIComponent(file) : '')),
   chatHandoff: (id: string) => request<{ turnId: string; prompt: string }>('/api/chats/' + encodeURIComponent(id) + '/handoff'),
   mobile: () => request<MobileSettings>('/api/mobile'),
-  mobileAction: (action: 'enable' | 'disable' | 'revoke' | 'pause' | 'resume' | 'release' | 'enable-google-reviews' | 'disable-google-reviews' | 'allow-continue' | 'deny-continue' | 'allow-project' | 'remove-project' | 'allow-chat' | 'remove-chat' | 'allow-review' | 'remove-review', options?: { origin?: string; id?: string; project?: string }) =>
+  mobileAction: (action: 'enable' | 'disable' | 'revoke' | 'pause' | 'resume' | 'release' | 'enable-google-reviews' | 'disable-google-reviews' | 'allow-continue' | 'deny-continue' | 'allow-project' | 'remove-project' | 'allow-chat' | 'remove-chat' | 'allow-new-chats' | 'deny-new-chats' | 'allow-review' | 'remove-review', options?: { origin?: string; id?: string; project?: string }) =>
     request<MobileSettings>('/api/mobile', { method: 'POST', body: { action, ...options } }),
   mobilePair: () => request<PairingCode>('/api/mobile', { method: 'POST', body: { action: 'pair' } }),
   reviews: () => request<ReviewSummary[]>(reviews),

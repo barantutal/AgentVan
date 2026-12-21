@@ -80,10 +80,12 @@ export function AnswerQuestions({
 }
 
 export function Continue({
+  chat = false,
   session,
   disabled,
   send,
 }: {
+  chat?: boolean;
   session: Pick<PhoneSession, 'action'>;
   disabled: boolean;
   send: (text?: string) => Promise<boolean>;
@@ -128,10 +130,11 @@ export function Continue({
       }}
     >
       <label>
-        Continue this session
+        {chat ? null : 'Continue this session'}
         <textarea
           value={draft}
-          rows={3}
+          rows={chat ? 2 : 3}
+          aria-label={chat ? 'Message' : undefined}
           maxLength={1000}
           disabled={disabled}
           placeholder="What should the agent do next?"
@@ -141,7 +144,7 @@ export function Continue({
       <div className="actions">
         <span>{command ? 'Use plain text only.' : draft.length + ' / 1,000'}</span>
         <button className="primary" disabled={!text || command || disabled}>
-          Send message
+          {chat ? 'Send' : 'Send message'}
         </button>
       </div>
     </form>

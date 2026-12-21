@@ -1278,14 +1278,21 @@ export interface HostBattery {
   state: 'charging' | 'discharging' | 'full' | 'idle' | 'unknown';
 }
 
-export interface PhoneChat extends Pick<ChatSummary, 'id' | 'agent' | 'title' | 'status' | 'updatedAt' | 'turnId'> {
+export interface PhoneChatOptions {
+  projects: { id: string; name: string }[];
+  agents: { agent: ChatAgent; models: { value: string; label: string }[] }[];
+  ticket: string;
+}
+
+export interface PhoneChat extends Pick<ChatSummary, 'id' | 'agent' | 'model' | 'title' | 'status' | 'updatedAt' | 'turnId'> {
   project: string;
   grant: string;
   action?: 'send' | 'stop' | 'decide';
+  question?: boolean;
 }
 
 export interface PhoneChatPage {
-  messages: { kind: 'user' | 'assistant'; text: string; truncated: boolean }[];
+  messages: { kind: 'user' | 'assistant'; text: string; truncated: boolean; activity?: string[] }[];
   before?: number;
   turnId: string;
   pending?: ChatRequest;
@@ -1322,7 +1329,7 @@ export interface MobileSettings {
     paired: number;
     subscribed: boolean;
     canContinue: boolean;
-    chatProjects: { id: string; path: string }[];
+    chatProjects: { id: string; path: string; create?: boolean }[];
     projects: { id: string; path: string }[];
     reviews: { id: string; path: string }[];
   }[];

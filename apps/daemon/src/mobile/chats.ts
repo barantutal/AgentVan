@@ -1,8 +1,11 @@
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { PassThrough } from 'node:stream';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
-import type { ChatRequest, ChatSummary, PhoneChat, PhoneChatPage } from '@agentvan/shared';
+import { taskPrompt, type TaskDeps } from './tasks.ts';
+import { MODEL_CHOICES, type ChatRequest, type ChatSummary, type ChatTurn, type PhoneChat,
+  type PhoneChatOptions, type PhoneChatPage } from '@agentvan/shared';
 import { ChatError, type ChatService } from '../chat/service.ts';
 import { promptText } from './continue.ts';
 import { available, projectNames, type Devices } from './devices.ts';
@@ -27,8 +30,81 @@ function inProject(cwd: string, request: ChatRequest) {
   });
 }
 
+// Keep tool input, output, custom names and free-form question answers on desktop.
+const toolNames = new Set(['Read', 'Grep', 'Glob', 'Command', 'Bash', 'Edit', 'Write', 'Patch', 'Patch failed', 'Denied']);
+function messagesFor(turn: ChatTurn): PhoneChatPage['messages'] {
+  const messages: PhoneChatPage['messages'] = [];
+  const activity: string[] = [];
+  for (const item of turn.items) {
+    if (item.kind === 'tool') activity.push(toolNames.has(item.name) ? item.name : 'Tool');
+    else if (item.kind === 'marker') {
+      if (/^(Edit|Write|Patch) · (Allowed once|Denied|Blocked by permissions)$/.test(item.label))
+        activity.push(item.label);
+      else if (item.label.startsWith('AskUserQuestion · ')) activity.push('Question resolved');
+    } else messages.push({ kind: item.kind, text: item.text.slice(0, 4000), truncated: item.text.length > 4000 });
+  }
+  if (messages[0] && activity.length) messages[0].activity = activity.slice(-100);
+  return messages;
+}
+
 export function chatRoutes(api: FastifyInstance, chats: ChatService | undefined, devices: Devices,
-  identify: (req: FastifyRequest) => Device | undefined) {
+  identify: (req: FastifyRequest) => Device | undefined, adapters: TaskDeps['adapters']) {
+  const streams = new Set<PassThrough>();
+  const unsubscribe = chats?.onRequest((chat, request) => {
+    if (inProject(chat.cwd, request)) devices.notifyChat(chat.id, chat.cwd, request.tool === 'AskUserQuestion');
+  });
+  api.addHook('preClose', async () => {
+    unsubscribe?.();
+    for (const stream of streams) stream.end();
+  });
+
+  const forms = new Map<string, PhoneChatOptions & { expires: number }>();
+  const creatable = (device?: Device) =>
+    device?.canContinue ? device.chatProjects?.filter(p => p.create && available(p)) ?? [] : [];
+
+  api.get('/chats/options', async req => {
+    const device = identify(req)!;
+    const enabled = creatable(device).length ? chats?.available() ?? [] : [];
+    const codex = enabled.includes('codex') ? await adapters?.get('codex')?.listModels?.().catch(() => []) : [];
+    const agents = enabled.map(agent => ({
+      agent, models: (agent === 'claude-code' ? MODEL_CHOICES : codex ?? []).map(({ value, label }) => ({ value, label })),
+    }));
+    const projects = projectNames(creatable(identify(req)));
+    const ticket = randomUUID();
+    for (const [id, form] of forms) if (form.expires <= Date.now()) forms.delete(id);
+    if (projects.length && agents.length)
+      forms.set(device.id, { ticket, agents, projects, expires: Date.now() + 30 * 60_000 });
+    return { projects, agents: projects.length ? agents : [], ticket } satisfies PhoneChatOptions;
+  });
+
+  type Start = { ticket: string; project: string; agent: string; model: string; prompt: string };
+  api.post<{ Body: Start }>('/chats', { bodyLimit: 24576 }, async (req, reply) => {
+    const { ticket, project, agent, model, prompt } = req.body ?? {};
+    const device = identify(req)!;
+    const grant = creatable(device).find(p => p.id === project);
+    if (!grant || !chats) return reply.code(403).send({ error: 'Check new chat access on desktop.' });
+    const form = forms.get(device.id);
+    if (!form || form.ticket !== ticket || form.expires <= Date.now() || !form.projects.some(p => p.id === project))
+      return reply.code(409).send({ error: 'Form expired or already used. Check Chats before retrying.' });
+    const choice = form.agents.find(a => a.agent === agent);
+    const text = taskPrompt(prompt);
+    if (!choice || (model !== '' && !choice.models.some(m => m.value === model)) ||
+        Object.keys(req.body).some(key => !['ticket', 'project', 'agent', 'model', 'prompt'].includes(key)))
+      return reply.code(400).send({ error: 'Choose an available agent and model.' });
+    if (!text) return reply.code(400).send({ error: 'Use up to 4,000 characters of plain text. CLI commands are disabled.' });
+
+    // Consume before awaiting the Git baseline, then recheck permission just before launch.
+    forms.delete(device.id);
+    try {
+      const chat = await chats.submit({ action: 'create', cwd: grant.path, turnId: randomUUID(),
+        agent: choice.agent, model, text, permission: 'ask' },
+        () => !reply.raw.destroyed && creatable(identify(req)).some(p => p.id === grant.id));
+      return { id: chat.id };
+    } catch {
+      return reply.code(409).send({ error: 'Could not confirm the launch. Check Chats and your desktop settings.' });
+    }
+  });
+
   function action(device: Device, chat: ChatSummary): PhoneChat['action'] {
     if (!device.canContinue || !chats) return;
     if (chat.status === 'approval') {
@@ -57,10 +133,50 @@ export function chatRoutes(api: FastifyInstance, chats: ChatService | undefined,
     if (before !== undefined && (typeof before !== 'string' || !/^[1-9]\d*$/.test(before) || !Number.isSafeInteger(+before)))
       return reply.code(400).send({ error: 'Invalid cursor.' });
     const page = chats.page(chat.id, before ? +before : undefined);
-    const messages = page.turns.flatMap(t => t.items).filter(i => i.kind === 'user' || i.kind === 'assistant')
-      .map(({ kind, text }) => ({ kind, text: text.slice(0, 4000), truncated: text.length > 4000 }));
+    const messages = page.turns.flatMap(messagesFor);
     return { messages, before: page.before, turnId: chat.turnId,
       pending: !before && control === 'decide' ? chats.pending(chat.id) : undefined } satisfies PhoneChatPage;
+  });
+
+  // Only stream the visible turn. Recheck the cookie and pinned folder before every write.
+  api.get<{ Params: { id: string }; Querystring: { turn: string } }>('/chat/:id/live', async (req, reply) => {
+    const current = resolve(req, req.params.id);
+    if (!current || !chats) return reply.code(404).send({ error: 'Chat unavailable.' });
+    const { chat, grant } = current;
+    if (chat.turnId !== req.query.turn || chat.status !== 'working') return reply.code(204).send();
+    const stream = new PassThrough();
+    streams.add(stream);
+    let timer: NodeJS.Timeout | undefined;
+    const follow = chats.followTurn(chat.id, ({ turn, chat: latest }) => {
+      const flush = () => {
+        timer = undefined;
+        if (stream.destroyed || stream.writableEnded) return;
+        if (resolve(req, chat.id)?.grant.id !== grant.id || turn.id !== chat.turnId || stream.writableNeedDrain) {
+          stream.end();
+          return;
+        }
+        const done = latest.status !== 'working';
+        stream.write('data: ' + JSON.stringify({ messages: messagesFor(turn), done }) + '\n\n');
+        if (done) stream.end();
+      };
+      if (latest.status !== 'working') {
+        clearTimeout(timer);
+        flush();
+      } else timer ??= setTimeout(flush, 150);
+    });
+    const heartbeat = setInterval(() => {
+      if (stream.writableEnded || stream.destroyed) return;
+      if (resolve(req, chat.id)?.grant.id !== grant.id || stream.writableNeedDrain) stream.end();
+      else stream.write(': keep-alive\n\n');
+    }, 15_000);
+    stream.once('close', () => {
+      streams.delete(stream);
+      follow?.();
+      clearInterval(heartbeat);
+      clearTimeout(timer);
+    });
+    if (!follow) stream.end();
+    return reply.type('text/event-stream').header('X-Accel-Buffering', 'no').send(stream);
   });
 
   type Body = { grant: string; action: string; turnId: string; requestId?: string; allow?: boolean; choice?: number; text?: string };
@@ -103,9 +219,10 @@ export function chatRoutes(api: FastifyInstance, chats: ChatService | undefined,
     return chats.list().flatMap(chat => {
       const index = grants.findIndex(g => g.path === chat.cwd);
       if (index === -1) return [];
-      const { id, title, updatedAt, status, agent, turnId } = chat;
-      return [{ id, title, updatedAt, status, agent, turnId, grant: names[index]!.id, project: names[index]!.name,
-        action: action(device, chat) }];
+      const { id, title, updatedAt, status, agent, model, turnId } = chat;
+      const control = action(device, chat);
+      return [{ id, title, updatedAt, status, agent, model, turnId, grant: names[index]!.id, project: names[index]!.name,
+        action: control, question: control === 'decide' && chats.pending(id)?.tool === 'AskUserQuestion' }];
     });
   };
 }
