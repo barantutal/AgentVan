@@ -6,6 +6,7 @@ import {
   type AgentVanMemoryDTO,
   type EpisodeContent,
   fold,
+  memorySlug,
   MEMORY_TYPES,
   type MemoryBulkResult,
   type MemoryFields,
@@ -39,12 +40,7 @@ export class MemoryError extends Error {}
 
 /** Turns text into a folded, hyphenated fragment suitable for a file name. */
 export function slugify(text: string, max = 40): string {
-  const slug = fold(text)
-    .replace(/[^a-z0-9]+/g, '-')
-    .replace(/^-+|-+$/g, '')
-    .slice(0, max)
-    .replace(/-+$/, '');
-  return slug || 'untitled';
+  return memorySlug(text, max) || 'untitled';
 }
 
 /** Writes the file so it is never visible half-written. */

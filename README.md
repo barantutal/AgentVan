@@ -38,7 +38,7 @@ Run every coding agent session from a single browser tab or standalone Electron 
 
 ## Quick Start
 
-This checkout contains **AgentVan 1.0.0-rc.2**, the second release candidate for 1.0. To try it alongside an existing installation, run `npm run desktop:preview` after installing dependencies. The installation commands below track published releases. See the [upgrade and recovery guide](docs/19-chat-release.md).
+This checkout contains **AgentVan 1.0.0-rc.3**, the third release candidate for 1.0. To try it alongside an existing installation, run `npm run desktop:preview` after installing dependencies. The installation commands below track published releases. See the [upgrade and recovery guide](docs/19-chat-release.md).
 
 ### Install on macOS via Homebrew (Recommended)
 
@@ -186,7 +186,7 @@ Optional **Connected accounts** (**Settings → Integrations → Connected accou
 
 Run `npm run desktop:preview` to try this checkout alongside a running installation. It opens Electron on local port 4787 with a separate `~/.agentvan-chat-preview` profile and tmux socket. Automatic summaries and extraction start disabled. Both installations still use the same local CLI accounts, native transcripts and project files.
 
-**New session** opens Chat by default for supported agents. **Sessions → New CLI session** opens the terminal launcher directly. To change the default, use **Settings → Sessions → New session defaults → Open new sessions in**. Existing chats, terminals and outstanding approvals stay in place.
+**New session** opens Chat by default for supported agents. **Sessions → New CLI session** opens the terminal launcher directly. To change the default, use **Settings → Agents → New session defaults → Open new sessions in**. Existing chats, terminals and outstanding approvals stay in place.
 
 Open **Chats** for a blank conversation. Choose a folder from **Recent**, browse or type a path, then select Claude Code or Codex and a model. The agent and model stay with the conversation. Press **Enter** to send and **Shift + Enter** for another line. Chat uses local CLI accounts. Codex requires a ChatGPT login. Gemini and Antigravity open the interactive terminal launcher. Antigravity chats created by earlier versions remain readable but cannot be continued in Chat; continue in an Antigravity terminal session instead.
 
@@ -194,7 +194,7 @@ Open **Chats** for a blank conversation. Choose a folder from **Recent**, browse
 - **Current checkout** shows the selected branch and other existing Git worktrees. It refreshes on window focus and every five seconds while the page is visible. Choosing a worktree changes the project folder for this new chat. Existing chats stay in their original folders.
 - **Attach files** accepts files from the picker, clipboard or drag and drop on desktop and web. Attach up to four PNG, JPEG, WebP or UTF-8 text files per message, with a combined limit of 4 MiB and a text limit of 128 KiB. Remove files before using the terminal launcher. File contents go to the selected provider when you send.
 - **Supervised** is the default for new Codex chats. Review a patch or an elevated command with **Allow once**. Separate filesystem and network requests show the requested rights and offer **Allow for this turn**. Review these requests on desktop or web. An elevated command can run outside the sandbox. A turn grant may cover multiple actions.
-- **Claude tools** starts with **Files**. In a new or existing Claude chat, use the picker beside permissions to choose **Core** for shell and web, **Lean** to add subagents and Chrome, or **Full** to include configured MCP servers. The selection applies to the next message and follow-ups. Review each tool request on desktop or web. See [Claude tool profiles](docs/16-chat-providers.md#claude-tool-profiles).
+- **Claude tools** defaults to **Full** in new desktop and web chats. Confirm before sending the first message or choose **Files** for basic file tools and phone follow-ups. **Core** adds shell and web, **Lean** adds subagents and Chrome, and **Full** includes configured MCP servers. The selection applies to the next message and follow-ups. Review each tool request on desktop or web. See [Claude tool profiles](docs/16-chat-providers.md#claude-tool-profiles).
 - **Codex tools** starts with **Local** for files and shell. Choose **Core** for live web search, **Lean** to add subagents or **Full** to include available browser tools, apps, plugins and MCP servers. Enabling subagents in an existing chat starts a new native thread with conversation excerpts. Choose **Full** with **Supervised** to keep command and access review enabled. The separate **Full access** permission changes the sandbox for one turn. See [Codex tool profiles](docs/16-chat-providers.md#codex-tool-profiles).
 - **Ask before edits** reviews edits without saved rules and blocks Codex command escalation and extra access. Existing chats keep their mode. **Read only** limits Claude to file inspection and questions and blocks edit approvals for both agents. Permission changes apply on the next message.
 - **Accept edits** automatically accepts eligible project edits for Claude Code and Codex. Unverified paths go to manual review. Codex still asks for commands requiring extra permissions unless a saved rule applies.
@@ -234,7 +234,7 @@ The draft omits tool calls and outputs, clips long messages, and masks recognize
 
 AgentVan summarizes completed and idle sessions, saves the result under `~/.agentvan/memory/projects/<project>/episodes/`, and displays it above the transcript. The summary covers goals, decisions, completed work and open items. AgentVan excludes raw tool outputs and masks recognized secrets.
 
-In **Settings → Summaries & memory**, choose Claude Code, Codex, Gemini CLI or Antigravity and a model. Set the idle delay (15 minutes by default) and choose whether to extract memory proposals. You can still request a summary manually when automatic summaries are off.
+In **Settings → Memory & Summaries**, choose Claude Code, Codex, Gemini CLI or Antigravity and a model. Set the idle delay (15 minutes by default) and choose whether to extract memory proposals. You can still request a summary manually when automatic summaries are off.
 
 ### Find a past decision
 
@@ -455,7 +455,7 @@ For phone access use the [separate mobile listener](#mobile-approvals). Keep por
 | `AGENTVAN_PORT` | `4777` | Local port the daemon listens on (`127.0.0.1` only) |
 | `AGENTVAN_HOME` | `~/.agentvan` | Directory for `agentvan.db`, `token`, `memory/`, and generated plugin configs |
 | `AGENTVAN_TMUX_SOCKET` | `agentvan` | Dedicated `tmux -L` socket name for panel terminals |
-| `AGENTVAN_SUMMARIES` | `on` | Initial default for automatic background session summaries; set to `off` to start with them disabled (manual summarizing stays available). Overridden by **Settings → Summaries & memory** once saved |
+| `AGENTVAN_SUMMARIES` | `on` | Initial default for automatic background session summaries; set to `off` to start with them disabled (manual summarizing stays available). Overridden by **Settings → Memory & Summaries** once saved |
 | `AGENTVAN_SUMMARY_MODEL` | `haiku` | Initial model for summaries and proposal extraction, and the Claude Code fallback when the Settings model is left blank. Overridden by the CLI/model chosen in **Settings** once saved |
 | `AGENTVAN_EXTRACTION` | `on` | Initial default for automatic memory proposal extraction from summaries; set to `off` to start with it disabled. Overridden by **Settings** once saved |
 | `AGENTVAN_WEB_DIST` | `apps/web/dist` | Path to the built web panel assets served by the daemon |

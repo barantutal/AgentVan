@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { chatDefaults, newChatAgent, sessionChatPane } from '../src/newSession.ts';
+import { chatDefaults, chatToolProfile, newChatAgent, sessionChatPane } from '../src/newSession.ts';
 
 const installed = ['claude-code', 'codex'];
 const settings = { launchSurface: 'chat', launchAgent: 'claude-code', launchModel: 'sonnet' };
@@ -37,4 +37,13 @@ test('Continue in chat opens the existing writer or previews a selected CLI sess
   assert.deepEqual(sessionChatPane(session, { native: { id: 'native' } }), { kind: 'chat', id: 'native' });
   assert.deepEqual(sessionChatPane(session, {}), { kind: 'chat', id: '', sourceId: 'native' });
   assert.equal(sessionChatPane(null, {}).sourceId, undefined);
+});
+
+test('only a new Claude composer defaults to Full and read-only always limits tools', () => {
+  assert.equal(chatToolProfile('claude-code', true, 'ask'), 'full');
+  assert.equal(chatToolProfile('claude-code', true, 'ask', 'files'), 'files');
+  assert.equal(chatToolProfile('claude-code', true, 'deny-edits', 'full'), 'files');
+  assert.equal(chatToolProfile('claude-code', false, 'ask'), 'files');
+  assert.equal(chatToolProfile('claude-code', false, 'ask', 'lean'), 'lean');
+  assert.equal(chatToolProfile('codex', true, 'supervised'), 'files');
 });

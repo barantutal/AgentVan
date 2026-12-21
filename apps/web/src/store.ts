@@ -48,7 +48,7 @@ export type Pane =
 
 export type AgentTabFilter = 'all' | 'active' | 'pinned' | 'hidden';
 export type TabFilter = AgentTabFilter | 'terminals';
-export type SettingsTab = 'sessions' | 'summaries' | 'activity' | 'integrations' | 'mobile';
+export type SettingsTab = 'general' | 'agents' | 'summaries' | 'integrations' | 'mobile';
 export type RailView = 'chat' | 'sessions' | 'terminals' | 'orchestration' | 'memory';
 
 export function currentView({ active, tabFilter, selectedTabGroupId }: Pick<State, 'active' | 'tabFilter' | 'selectedTabGroupId'>): RailView {
@@ -555,7 +555,7 @@ export const useStore = create<State>((set, get) => ({
     const { active, stash, sidebarOpen, setSidebarOpen, orchestrationRuns } = state;
     const previousView = currentView(state);
     if (view === previousView) {
-      if (view !== 'terminals') setSidebarOpen(!sidebarOpen);
+      setSidebarOpen(!sidebarOpen);
       return;
     }
     if (view === 'chat') {
@@ -564,6 +564,7 @@ export const useStore = create<State>((set, get) => ({
       return;
     }
     if (view === 'terminals') {
+      setSidebarOpen(true);
       const shells = orderedShellTerminals(state.terminals, state.tabOrder);
       const preferred = state.lastShellTerminalId ? shells.find((t) => t.id === state.lastShellTerminalId) : undefined;
       const next = preferred ?? shells[0];
@@ -596,7 +597,7 @@ export const useStore = create<State>((set, get) => ({
       return;
     }
     // Returning to Sessions (agent view)
-    if (previousView === 'memory' || previousView === 'orchestration') setSidebarOpen(true);
+    setSidebarOpen(true);
     const nextFilter: AgentTabFilter = state.tabFilter === 'terminals' ? state.lastAgentTabFilter : state.tabFilter;
     if (nextFilter !== state.tabFilter) persistTabFilter(nextFilter);
     const nextState = { ...state, tabFilter: nextFilter };

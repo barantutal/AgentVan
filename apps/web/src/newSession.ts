@@ -1,4 +1,4 @@
-import type { ChatAgent, ChatSummary, SessionDTO, SettingsDTO } from '@agentvan/shared';
+import type { ChatAgent, ChatPermission, ChatSummary, ChatToolProfile, SessionDTO, SettingsDTO } from '@agentvan/shared';
 
 type Defaults = Pick<SettingsDTO, 'launchSurface' | 'launchAgent' | 'launchModel'>;
 
@@ -15,6 +15,12 @@ export function chatDefaults(settings?: Defaults | null, available?: readonly Ch
   const agent = preferred && preferred !== 'gemini' && preferred !== 'antigravity' && available?.includes(preferred)
     ? preferred : available?.[0] ?? 'claude-code';
   return { agent, model: agent === 'claude-code' ? settings?.launchModel ?? '' : '' };
+}
+
+// A missing profile on an existing Claude chat represents Files. Never upgrade it implicitly.
+export function chatToolProfile(agent: ChatAgent, isNew: boolean, permission: ChatPermission, selected?: ChatToolProfile): ChatToolProfile {
+  if (permission === 'deny-edits') return 'files';
+  return selected ?? (isNew && agent === 'claude-code' ? 'full' : 'files');
 }
 
 /** Chat-owned native sessions return to their writer. A CLI session gets a reviewable draft. */

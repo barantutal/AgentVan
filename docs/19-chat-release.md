@@ -1,6 +1,8 @@
 # 19 — AgentVan 1.0 release candidate
 
-**Phase 5 · 1.0.0-rc.2 · 2026-12-21** · [Roadmap](13-agentvan-1.md)
+**Phase 5 · 1.0.0-rc.3 · 2026-12-21** · [Roadmap](13-agentvan-1.md)
+
+RC3 brings back the dedicated Terminals sidebar, transcript loading, the Memory creation shortcut and grouped agent settings. Find macOS sleep controls in **Settings → General**. New desktop and web Claude chats preselect **Full** tools and ask before the first send. Select **Files** for phone follow-ups. See [Claude tool profiles](16-chat-providers.md#claude-tool-profiles).
 
 RC2 groups chats by project and lets you archive and restore them. Claude Code and Codex support tool profiles, scoped approvals and interactive questions. Paired phones can start and follow chats in shared projects. See the [Chat guide](../README.md#chat) for permission controls and limits.
 
@@ -8,7 +10,7 @@ RC2 groups chats by project and lets you archive and restore them. Claude Code a
 
 ## Starting a session
 
-The first snapshot supplies the saved preferences and detected chat agents together. A workspace with no open terminals starts in the composer when the default agent supports Chat and the All tabs filter is selected. Opening the composer launches no provider process.
+The first snapshot supplies the saved preferences and detected chat agents together. A workspace with no open terminals starts in the composer when the default agent supports Chat and the All sessions filter is selected. Opening the composer launches no provider process.
 
 | Action | Result |
 | --- | --- |
@@ -21,7 +23,7 @@ The first snapshot supplies the saved preferences and detected chat agents toget
 | History → Open chat | Original chat with its own agent, model and turn history |
 | History → Go to terminal or Resume in panel | Existing terminal or native CLI resume |
 
-Choose **Settings → Sessions → New session defaults → Open new sessions in → Terminal** to restore the previous launch behavior. Choose **Chat** to switch back. Each change takes effect across connected clients for future sessions. The preference does not restart providers, resolve pending requests or convert transcripts. Chat uses the selected agent and Claude model. The launcher's permission mode, load profile, effort and Codex display are terminal options. Chat has its own edit controls and [attachment limits](../README.md#chat). Phone sharing still requires a [separate device and project grant](18-chat-mobile.md).
+Choose **Settings → Agents → New session defaults → Open new sessions in → Terminal** to restore the previous launch behavior. Choose **Chat** to switch back. Each change takes effect across connected clients for future sessions. The preference does not restart providers, resolve pending requests or convert transcripts. Chat uses the selected agent and Claude model. The launcher's permission mode, load profile, effort and Codex display are terminal options. Chat has its own edit controls and [attachment limits](../README.md#chat). Phone sharing still requires a [separate device and project grant](18-chat-mobile.md).
 
 ## Upgrade and recovery
 
@@ -32,6 +34,8 @@ Choose **Settings → Sessions → New session defaults → Open new sessions in
 5. For a UI rollback, switch the preference to Terminal. For a binary downgrade, keep the upgraded profile intact and use a separate pre-upgrade backup with the earlier build. Older builds do not manage the new chat tables.
 
 ## Verification
+
+**RC3 checks.** Node 22 passed type checking, web and phone builds and 355 tests (328 daemon, 5 desktop and 22 web). Chromium and WebKit checks used the production web bundle with simulated API responses. They covered keyboard navigation and narrow layouts in Settings, Claude tool selection and confirmation, terminal navigation, memory naming, orchestration options and loading older transcript entries.
 
 **RC2 automated checks.** `npm run check` passed type checking, web and phone builds and all 352 tests (328 daemon, 5 desktop and 19 web). `npm pack -w agentvan` produced the CLI archive.
 

@@ -2,6 +2,7 @@ import { REVIEW, ReviewButton, ReviewPanel } from './MemoryReview.tsx';
 import {
   type AgentVanMemoryDTO,
   fold,
+  memorySlug,
   MEMORY_TYPES,
   type MemoryAction,
   type MemoryFields,
@@ -30,6 +31,13 @@ const STATUS: Record<string, string> = { inbox: 'Awaiting approval', active: 'Ac
 const button = 'shrink-0 rounded-md border border-border px-2.5 py-1 text-xs text-muted hover:bg-raised hover:text-text disabled:opacity-50';
 const primary = 'shrink-0 rounded-md bg-accent px-3 py-1 text-xs font-semibold text-accent-text hover:opacity-90 disabled:opacity-50';
 const field = 'w-full rounded-md border border-border bg-bg px-2.5 py-1.5 text-[13px] text-text placeholder:text-faint';
+const TYPE_HINT: Record<MemoryType, string> = {
+  feedback: 'Rules & coding preferences to follow across sessions.',
+  project: 'Project-specific context, architecture decisions, or constraints.',
+  user: 'Facts about your role, workflow, or environment.',
+  reference: 'Pointers to external docs, boards, or tools.',
+};
+
 const label = 'mb-1 block text-xs font-medium text-muted';
 
 function matches(memory: AgentVanMemoryDTO, terms: string[]): boolean {
@@ -134,8 +142,6 @@ export function usePendingCount(): number {
 /** AgentVan sections in the sidebar: queue, due for review, approved records. */
 export function AgentVanMemorySections({ terms }: { terms: string[] }) {
   const agentvan = useStore((s) => s.agentvan);
-  const active = useStore((s) => s.active);
-  const activate = useStore((s) => s.activate);
   const [showOld, setShowOld] = useState(false);
 
   const groups = useMemo(() => {
@@ -163,15 +169,6 @@ export function AgentVanMemorySections({ terms }: { terms: string[] }) {
             {groups.inbox.length}
           </span>
         )}
-        <button
-          type="button"
-          onClick={() => activate({ kind: 'memory', id: NEW_MEMORY })}
-          className={`ml-auto rounded px-1.5 py-0.5 text-xs ${
-            active?.kind === 'memory' && active.id === NEW_MEMORY ? 'bg-hover text-text' : 'text-accent hover:bg-raised'
-          }`}
-        >
-          New record
-        </button>
       </div>
       <div className="px-1 pb-2"><ReviewButton records={groups.inbox} /></div>
       {groups.inbox.length === 0 && (
@@ -266,15 +263,23 @@ function Form({
 
   const run = (task: (s: FormState) => Promise<void>) => {
     if (busy) return;
+    const normalizedName = nameEditable ? memorySlug(state.name) : state.name;
+    if (!normalizedName) {
+      setError('Enter a name with at least one letter or digit.');
+      return;
+    }
+    const nextState = normalizedName === state.name ? state : { ...state, name: normalizedName };
+    if (nextState !== state) setState(nextState);
     setBusy(true);
     setError(null);
-    task(state).catch((err: unknown) => {
+    task(nextState).catch((err: unknown) => {
       setError(err instanceof Error ? err.message : 'Action failed.');
       setBusy(false);
     });
   };
 
   const needsWhy = state.type === 'feedback' || state.type === 'project';
+  const slugPreview = nameEditable ? memorySlug(state.name) : state.name;
 
   return (
     <form
@@ -293,14 +298,18 @@ function Form({
             id="mem-name"
             value={state.name}
             onChange={(e) => set('name', e.target.value)}
+            onBlur={() => {
+              if (nameEditable && slugPreview) set('name', slugPreview);
+            }}
             disabled={!nameEditable}
             required
-            pattern="[a-z0-9]+(-[a-z0-9]+)*"
-            title="Lowercase letters, digits and hyphens"
-            placeholder="short-hyphenated-name"
+            placeholder="e.g. Prefer Vitest over Jest"
             spellCheck={false}
-            className={`${field} font-mono text-xs disabled:opacity-60`}
+            className={`${field} text-xs disabled:opacity-60`}
           />
+          {nameEditable && state.name.trim() && slugPreview && slugPreview !== state.name && (
+            <p className="mt-1 font-mono text-[11px] text-faint">Saved as: {slugPreview}</p>
+          )}
         </div>
         <div>
           <label htmlFor="mem-type" className={label}>
@@ -329,6 +338,7 @@ function Form({
           </div>
         )}
       </div>
+      <p className="-mt-2 text-[11.5px] text-faint">{TYPE_HINT[state.type]}</p>
 
       <div>
         <label htmlFor="mem-description" className={label}>

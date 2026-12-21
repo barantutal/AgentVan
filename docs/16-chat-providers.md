@@ -19,7 +19,7 @@ Select an installed agent and a model when starting a chat. The daemon binds tha
 
 ## Claude tool profiles
 
-Choose a profile beside the permissions selector before sending. A follow-up can change the tools while resuming the same Claude session. Queued messages keep the current profile. New chats and older chats without a selection start with Files.
+Choose a profile beside the permissions selector before sending. A follow-up can change the tools while resuming the same Claude session. Queued messages keep the current profile. New desktop and web chats preselect Full. Confirm its use on first send or select another profile. Chats started on a phone and older chats without a selection use Files.
 
 | Profile | Available tools |
 | --- | --- |

@@ -19,9 +19,9 @@ import { IntegrationAccounts } from './IntegrationAccounts.tsx';
 import { AGENTS, DISPLAY_MODES, MODES, PROFILES } from './Launcher.tsx';
 
 const tabs: ReadonlyArray<{ id: SettingsTab; label: string }> = [
-  { id: 'sessions', label: 'Sessions' },
-  { id: 'summaries', label: 'Summaries & memory' },
-  { id: 'activity', label: 'Activity' },
+  { id: 'general', label: 'General' },
+  { id: 'agents', label: 'Agents' },
+  { id: 'summaries', label: 'Memory & Summaries' },
   { id: 'integrations', label: 'Integrations' },
   { id: 'mobile', label: 'Mobile approvals' },
 ];
@@ -65,6 +65,11 @@ export function SettingsDialog({ tab }: { tab: SettingsTab }) {
   const setTab = useStore((s) => s.setSettingsTab);
   const close = () => setTab(null);
   const storeSettings = useStore((s) => s.settings);
+  const sleep = useStore((s) => s.sleep);
+  const sleepBusy = useStore((s) => s.sleepBusy);
+  const sleepError = useStore((s) => s.sleepError);
+  const setSleepDisabled = useStore((s) => s.setSleepDisabled);
+  const connected = useStore((s) => s.connected);
   const dialogRef = useRef<HTMLDialogElement>(null);
   const selectedTabRef = useRef<HTMLButtonElement>(null);
   const [settings, setSettings] = useState<SettingsDTO | null>(storeSettings);
@@ -200,7 +205,7 @@ export function SettingsDialog({ tab }: { tab: SettingsTab }) {
       className="m-auto h-[min(580px,calc(100dvh-32px))] w-[min(800px,calc(100vw-32px))] overflow-hidden rounded-xl border border-border bg-panel p-0 text-text shadow-2xl backdrop:bg-black/50"
     >
       <div className="flex h-full flex-col">
-        <header className="flex shrink-0 items-center justify-between px-4 pt-4 sm:px-6">
+        <header className="flex shrink-0 items-center justify-between px-4 py-3 sm:px-6">
           <h2 id="settings-title" className="text-base font-semibold">Settings</h2>
           <button
             type="button"
@@ -214,7 +219,7 @@ export function SettingsDialog({ tab }: { tab: SettingsTab }) {
         <div
           role="tablist"
           aria-label="Settings"
-          className="tab-strip flex shrink-0 gap-4 overflow-x-auto border-b border-border px-4 sm:gap-6 sm:px-6"
+          className="tab-strip flex shrink-0 gap-1 overflow-x-auto border-y border-border bg-bg/60 px-4 py-2 sm:px-6"
         >
           {tabs.map(({ id, label }, index) => (
             <button
@@ -239,17 +244,129 @@ export function SettingsDialog({ tab }: { tab: SettingsTab }) {
                 e.preventDefault();
                 setTab(tabs[next]!.id);
               }}
-              className="shrink-0 border-b-2 border-transparent py-3 text-[13px] font-medium text-muted hover:text-text focus-visible:-outline-offset-2 aria-selected:border-accent aria-selected:text-accent"
+              className="shrink-0 rounded-md px-3 py-1.5 text-[13px] font-medium text-muted hover:bg-raised hover:text-text aria-selected:bg-panel aria-selected:text-text aria-selected:shadow-xs aria-selected:ring-1 aria-selected:ring-border"
             >
               {label}
             </button>
           ))}
         </div>
 
-        <div {...panel('sessions')}>
+        <div {...panel('general')}>
+          <fieldset className="min-w-0">
+            <legend className="mb-3 text-[13px] font-semibold">Notifications</legend>
+            <div className="flex flex-col gap-1.5">
+              {(
+                [
+                  ['notifyAttention', 'When a session asks for permission, asks a question or fails'],
+                  ['notifyDone', 'When a session finishes its task'],
+                ] as const
+              ).map(([key, label]) => (
+                <label key={key} className="flex items-center gap-2 text-[13px]">
+                  <input
+                    type="checkbox"
+                    checked={settings?.[key] ?? false}
+                    disabled={!settings || saving}
+                    onChange={(e) => void update({ [key]: e.target.checked })}
+                    className="size-3.5 shrink-0 accent-accent disabled:opacity-60"
+                  />
+                  {label}
+                </label>
+              ))}
+            </div>
+            <p className="mt-1.5 text-[11.5px] leading-snug text-faint">
+              Not shown for the session you are looking at. When no panel is open, or the browser has not been allowed to
+              notify, desktop notifications come from the daemon instead.
+            </p>
+          </fieldset>
+
+          <fieldset className="min-w-0">
+            <legend className="mb-3 text-[13px] font-semibold">Active tabs</legend>
+            <label htmlFor="settings-active-tab-window" className={labelClass}>
+              Include recently active tabs
+            </label>
+            <div className="flex items-center gap-2">
+              <input
+                id="settings-active-tab-window"
+                type="number"
+                min={MIN_ACTIVE_TAB_WINDOW_MINUTES}
+                max={MAX_ACTIVE_TAB_WINDOW_MINUTES}
+                step={1}
+                value={windowInput}
+                disabled={!settings || saving}
+                onChange={(e) => {
+                  setWindowInput(e.target.value);
+                  if (error) setError(null);
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault();
+                    void commitWindow();
+                  }
+                }}
+                onBlur={() => void commitWindow()}
+                className={`${field} min-w-0 max-w-24 tabular-nums disabled:opacity-60`}
+              />
+              <span className="text-xs text-muted">minutes</span>
+              <button
+                type="button"
+                disabled={!settings || saving || !windowDirty || parsedWindow === null}
+                onClick={() => void commitWindow()}
+                className="shrink-0 rounded-md border border-border bg-raised px-3 py-1.5 text-xs font-medium text-text hover:bg-hover disabled:opacity-50"
+              >
+                Save
+              </button>
+            </div>
+            <p className="mt-1.5 text-[11.5px] leading-snug text-faint">
+              The "Active tabs" filter shows currently working sessions as well as finished sessions active within this
+              window. Set to 0 to show only currently working sessions.
+            </p>
+          </fieldset>
+
+          {sleep?.supported && (
+            <fieldset className="min-w-0">
+              <legend className="mb-3 text-[13px] font-semibold">System sleep (macOS)</legend>
+              <div className="flex items-center justify-between gap-3">
+                <div className="min-w-0">
+                  <div className="text-[13px] text-text">Prevent system sleep</div>
+                  <div className="font-mono text-[11px] text-faint">
+                    {sleepBusy ? 'Updating…' : `pmset disablesleep ${sleep.sleepDisabled ? '1' : '0'}`}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={sleep.sleepDisabled}
+                  aria-label="Prevent system sleep"
+                  disabled={!connected || sleepBusy}
+                  onClick={() => void setSleepDisabled(!sleep.sleepDisabled)}
+                  className={`flex h-5 w-9 shrink-0 items-center rounded-full border px-0.5 transition-colors disabled:opacity-50 ${
+                    sleep.sleepDisabled ? 'border-accent bg-accent' : 'border-border bg-raised'
+                  }`}
+                >
+                  <span
+                    className={`size-3.5 rounded-full transition-transform ${
+                      sleep.sleepDisabled ? 'translate-x-4 bg-accent-text' : 'bg-muted'
+                    }`}
+                  />
+                </button>
+              </div>
+              <p className="mt-1.5 text-[11.5px] leading-snug text-faint">
+                Runs <code className="font-mono">sudo pmset -a disablesleep</code> (prompts for admin password). Prevents
+                sleep even when a laptop lid is closed—remember to turn this off before putting your Mac in a bag.
+              </p>
+              {sleepError && (
+                <p role="alert" className="mt-1.5 text-xs text-error">
+                  {sleepError}
+                </p>
+              )}
+            </fieldset>
+          )}
+        </div>
+
+        <div {...panel('agents')}>
           <fieldset className="min-w-0">
             <legend className="mb-3 text-[13px] font-semibold">New session defaults</legend>
-            <div className="grid gap-3 sm:grid-cols-2">
+            <div className="grid gap-3 sm:grid-cols-3">
               <SettingSelect
                 id="settings-launch-surface"
                 label="Open new sessions in"
@@ -276,16 +393,6 @@ export function SettingsDialog({ tab }: { tab: SettingsTab }) {
                   void update({ launchPermissionMode: value as SettingsDTO['launchPermissionMode'] })
                 }
               />
-              <SettingSelect
-                id="settings-launch-codex-display"
-                label="Codex display"
-                value={settings?.launchCodexDisplayMode}
-                disabled={!settings || saving}
-                options={DISPLAY_MODES}
-                onChange={(value) =>
-                  void update({ launchCodexDisplayMode: value as SettingsDTO['launchCodexDisplayMode'] })
-                }
-              />
             </div>
             <p className="mt-1.5 text-[11.5px] leading-snug text-faint">
               Chat uses the selected agent and Claude Code model. Gemini and agents without Chat support open in Terminal.
@@ -294,7 +401,7 @@ export function SettingsDialog({ tab }: { tab: SettingsTab }) {
           </fieldset>
 
           <fieldset className="min-w-0">
-            <legend className="mb-3 text-[13px] font-semibold">Claude Code</legend>
+            <legend className="mb-3 text-[13px] font-semibold">Claude Code defaults</legend>
             <div className="grid gap-3 sm:grid-cols-3">
               <SettingSelect
                 id="settings-launch-model"
@@ -325,6 +432,30 @@ export function SettingsDialog({ tab }: { tab: SettingsTab }) {
               {PROFILES.find((p) => p.value === settings?.launchProfile)?.hint}
             </p>
           </fieldset>
+
+          <div className="grid gap-5 sm:grid-cols-2">
+            <fieldset className="min-w-0">
+              <legend className="mb-3 text-[13px] font-semibold">OpenAI Codex</legend>
+              <SettingSelect
+                id="settings-launch-codex-display"
+                label="Terminal display mode"
+                value={settings?.launchCodexDisplayMode}
+                disabled={!settings || saving}
+                options={DISPLAY_MODES}
+                onChange={(value) =>
+                  void update({ launchCodexDisplayMode: value as SettingsDTO['launchCodexDisplayMode'] })
+                }
+              />
+            </fieldset>
+            <fieldset className="min-w-0">
+              <legend className="mb-3 text-[13px] font-semibold">Google Gemini CLI</legend>
+              <p className="text-xs text-muted">{geminiKeyStatus(settings)}</p>
+              <button type="button" className="mt-2 text-xs font-medium text-accent hover:underline"
+                onClick={() => setTab('integrations')}>
+                Manage API key in Integrations
+              </button>
+            </fieldset>
+          </div>
         </div>
 
         <div {...panel('summaries')}>
@@ -523,78 +654,6 @@ export function SettingsDialog({ tab }: { tab: SettingsTab }) {
               When enabled, additions, edits and deletions from agents and session extraction wait in the review queue.
               When disabled, they apply to active memory immediately; deleted entries are archived and can still be
               restored.
-            </p>
-          </fieldset>
-        </div>
-
-        <div {...panel('activity')}>
-          <fieldset className="min-w-0">
-            <legend className="mb-3 text-[13px] font-semibold">Notifications</legend>
-            <div className="flex flex-col gap-1.5">
-              {(
-                [
-                  ['notifyAttention', 'When a session asks for permission, asks a question or fails'],
-                  ['notifyDone', 'When a session finishes its task'],
-                ] as const
-              ).map(([key, label]) => (
-                <label key={key} className="flex items-center gap-2 text-[13px]">
-                  <input
-                    type="checkbox"
-                    checked={settings?.[key] ?? false}
-                    disabled={!settings || saving}
-                    onChange={(e) => void update({ [key]: e.target.checked })}
-                    className="size-3.5 shrink-0 accent-accent disabled:opacity-60"
-                  />
-                  {label}
-                </label>
-              ))}
-            </div>
-            <p className="mt-1.5 text-[11.5px] leading-snug text-faint">
-              Not shown for the session you are looking at. When no panel is open, or the browser has not been allowed to
-              notify, desktop notifications come from the daemon instead.
-            </p>
-          </fieldset>
-
-          <fieldset className="min-w-0">
-            <legend className="mb-3 text-[13px] font-semibold">Active tabs</legend>
-            <label htmlFor="settings-active-tab-window" className={labelClass}>
-              Include recently active tabs
-            </label>
-            <div className="flex items-center gap-2">
-              <input
-                id="settings-active-tab-window"
-                type="number"
-                min={MIN_ACTIVE_TAB_WINDOW_MINUTES}
-                max={MAX_ACTIVE_TAB_WINDOW_MINUTES}
-                step={1}
-                value={windowInput}
-                disabled={!settings || saving}
-                onChange={(e) => {
-                  setWindowInput(e.target.value);
-                  if (error) setError(null);
-                }}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter') {
-                    e.preventDefault();
-                    void commitWindow();
-                  }
-                }}
-                onBlur={() => void commitWindow()}
-                className={`${field} min-w-0 max-w-24 tabular-nums disabled:opacity-60`}
-              />
-              <span className="text-xs text-muted">minutes</span>
-              <button
-                type="button"
-                disabled={!settings || saving || !windowDirty || parsedWindow === null}
-                onClick={() => void commitWindow()}
-                className="shrink-0 rounded-md border border-border bg-raised px-3 py-1.5 text-xs font-medium text-text hover:bg-hover disabled:opacity-50"
-              >
-                Save
-              </button>
-            </div>
-            <p className="mt-1.5 text-[11.5px] leading-snug text-faint">
-              The "Active tabs" filter shows currently working sessions as well as finished sessions active within this
-              window. Set to 0 to show only currently working sessions.
             </p>
           </fieldset>
         </div>
