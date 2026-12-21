@@ -39,11 +39,12 @@ test('Continue in chat opens the existing writer or previews a selected CLI sess
   assert.equal(sessionChatPane(null, {}).sourceId, undefined);
 });
 
-test('only a new Claude composer defaults to Full and read-only always limits tools', () => {
-  assert.equal(chatToolProfile('claude-code', true, 'ask'), 'full');
-  assert.equal(chatToolProfile('claude-code', true, 'ask', 'files'), 'files');
-  assert.equal(chatToolProfile('claude-code', true, 'deny-edits', 'full'), 'files');
-  assert.equal(chatToolProfile('claude-code', false, 'ask'), 'files');
-  assert.equal(chatToolProfile('claude-code', false, 'ask', 'lean'), 'lean');
-  assert.equal(chatToolProfile('codex', true, 'supervised'), 'files');
+test('new Claude and Codex composers default to Full and respect explicit choices and read-only mode', () => {
+  for (const permission of ['ask', 'supervised']) {
+    assert.equal(chatToolProfile(true, permission), 'full');
+    assert.equal(chatToolProfile(true, permission, 'files'), 'files');
+    assert.equal(chatToolProfile(false, permission), 'files');
+    assert.equal(chatToolProfile(false, permission, 'lean'), 'lean');
+  }
+  assert.equal(chatToolProfile(true, 'deny-edits', 'full'), 'files');
 });

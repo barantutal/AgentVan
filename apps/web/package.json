@@ -9,7 +9,7 @@
     "dev": "npm run build:phone && vite",
     "build": "vite build && npm run build:phone",
     "build:phone": "vite build phone --outDir ../dist/phone --emptyOutDir",
-    "test": "node --experimental-strip-types --test tests/*.test.mjs",
+    "test": "node --experimental-transform-types --test tests/*.test.mjs",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {

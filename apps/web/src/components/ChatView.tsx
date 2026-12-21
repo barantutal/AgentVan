@@ -285,7 +285,7 @@ export function ChatView({ id, origin, initialCwd }: { id: string; origin?: Sess
     ? (chat?.status === 'working' ? data?.turns.at(-1)?.codexProfile : chat?.codexProfile)
     : chat?.claudeProfile;
   const selectedTools = tools && tools.turnId === chat?.turnId && tools.key === project.key ? tools.value : savedTools;
-  const toolProfile = chatToolProfile(agent, !id, permission, selectedTools);
+  const toolProfile = chatToolProfile(!id, permission, selectedTools);
   const claudeProfile = agent === 'claude-code' ? toolProfile : undefined;
   const codexProfile = agent === 'codex' && toolProfile !== 'files' ? toolProfile : undefined;
   const label = chat ? chatAgentLabel(chat.agent) : agents[agent];

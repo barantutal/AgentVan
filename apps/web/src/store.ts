@@ -86,6 +86,7 @@ interface State {
   connected: boolean;
   receivedSnapshot: boolean;
   chats: Record<string, ChatSummary>;
+  lastChatId: string | null;
   chatAgents?: ChatAgent[];
   sessions: Record<string, SessionDTO>;
   removedHistory: ReadonlySet<string>;
@@ -188,11 +189,22 @@ interface State {
 export const contextStamp = (session: SessionDTO) => session.lastModelCallAt ?? session.lastActivityAt ?? '';
 
 const CHAT_KEY = 'agentvan.chat';
-function restoredChat(): Pane | null {
+const LAST_CHAT_KEY = 'agentvan.lastChat';
+
+function savedLastChatId(): string | null {
+  try { return localStorage.getItem(LAST_CHAT_KEY); } catch { return null; }
+}
+
+function reopenChat(chats: Record<string, ChatSummary>, id: string | null): Pane {
+  const chat = id && chats[id];
+  return chat && chat.id === id && !chat.archived ? { kind: 'chat', id: chat.id } : newChatPane();
+}
+
+// Only restore the Chat view on reload if this tab was already displaying it.
+function restoredChat(chats: Record<string, ChatSummary>): Pane | null {
   try {
     const id = sessionStorage.getItem(CHAT_KEY);
-    if (id?.startsWith('session:')) return newChatPane(); // Older builds stored unsent continuations.
-    if (id !== null) return { kind: 'chat', id };
+    if (id !== null) return reopenChat(chats, id);
   } catch { /* Storage is optional. */ }
   return null;
 }
@@ -329,6 +341,7 @@ export const useStore = create<State>((set, get) => ({
   receivedSnapshot: false,
   sessions: {},
   chats: {},
+  lastChatId: savedLastChatId(),
   removedHistory: new Set(),
   terminals: {},
   indexing: { done: 0, total: 0, running: false },
@@ -483,6 +496,10 @@ export const useStore = create<State>((set, get) => ({
       return;
     }
     if (state.stash?.kind === 'chat' && (active?.kind === 'chat' || active?.kind === 'terminal')) set({ stash: null });
+    if (active?.kind === 'chat' && active.id) {
+      set({ active, lastChatId: active.id });
+      return;
+    }
     if (active?.kind === 'terminal') {
       const terminal = state.terminals[active.id];
       if (terminal && isShellTerminal(terminal)) {
@@ -560,7 +577,7 @@ export const useStore = create<State>((set, get) => ({
     }
     if (view === 'chat') {
       setSidebarOpen(true);
-      set({ active: newChatPane(), stash: active?.kind === 'terminal' ? active : null });
+      set({ active: reopenChat(state.chats, state.lastChatId), stash: active?.kind === 'terminal' ? active : null });
       return;
     }
     if (view === 'terminals') {
@@ -872,6 +889,7 @@ function applySnapshot(snapshot: StateSnapshot) {
   useStore.setState((state) => {
     const terminals = index(snapshot.terminals);
     const sessions = index(snapshot.sessions);
+    const chats = index(snapshot.chats ?? []);
     const settings = snapshot.settings ?? state.settings;
     const tabOrder = reconcileTabOrder(terminals, state.tabOrder);
     const removedHistory = mergeRemovedHistory(state.removedHistory, snapshot.removedHistory ?? []);
@@ -879,8 +897,8 @@ function applySnapshot(snapshot: StateSnapshot) {
     persistTabOrder(tabOrder);
     // If the active terminal is gone or nothing is selected, switch to the first open terminal for the current view.
     let active = visiblePane(state.active, removedHistory);
-    if (!active && !state.receivedSnapshot) active = restoredChat();
-    if (active?.kind === 'chat' && active.id && !snapshot.chats?.some(c => c.id === active?.id)) active = { kind: 'chat', id: '' };
+    if (!active && !state.receivedSnapshot) active = restoredChat(chats);
+    if (active?.kind === 'chat' && active.id && !chats[active.id]) active = newChatPane();
     const sourceId = active?.kind === 'chat' && active.sourceId;
     if (sourceId && (removedHistory.has(sourceId) || !snapshot.sessions.some(s => s.id === sourceId))) {
       active = { kind: 'chat', id: '' };
@@ -898,10 +916,10 @@ function applySnapshot(snapshot: StateSnapshot) {
         hiddenTabs: state.hiddenTabs,
       });
     }
-    // Only start in the composer on the first empty workspace. Reconnects preserve the current view.
+    // Only default to Chats on the first empty workspace. Reconnects preserve the current view.
     if (!active && !state.receivedSnapshot && !snapshot.terminals.length && state.tabFilter === 'all'
       && !state.selectedTabGroupId && newChatAgent(snapshot.settings, snapshot.chatAgents)) {
-      active = { kind: 'chat', id: '' };
+      active = reopenChat(chats, state.lastChatId);
     }
     const lastAgent = state.lastAgentTerminalId ? terminals[state.lastAgentTerminalId] : undefined;
     const lastShell = state.lastShellTerminalId ? terminals[state.lastShellTerminalId] : undefined;
@@ -910,7 +928,8 @@ function applySnapshot(snapshot: StateSnapshot) {
     return {
       receivedSnapshot: true,
       settings,
-      chats: index(snapshot.chats ?? []),
+      chats,
+      lastChatId: active?.kind === 'chat' && active.id ? active.id : state.lastChatId,
       chatAgents: snapshot.chatAgents,
       sessions,
       removedHistory,
@@ -1034,7 +1053,10 @@ export function announceNotificationSupport(): void {
 export function connect(): void {
   if (started) return;
   started = true;
-  useStore.subscribe(({ active }, previous) => {
+  useStore.subscribe(({ active, lastChatId }, previous) => {
+    if (lastChatId && lastChatId !== previous.lastChatId) {
+      try { localStorage.setItem(LAST_CHAT_KEY, lastChatId); } catch { /* Storage is optional. */ }
+    }
     if (previous.active === active) return;
     try {
       if (active?.kind === 'chat') sessionStorage.setItem(CHAT_KEY, active.id);
