@@ -1,11 +1,10 @@
-import { newChatAgent } from '../newSession.ts';
 import { ChatList } from './ChatList.tsx';
 import { fold, isShellTerminal, needsAttention, type SearchResponse, searchTerms, type SessionDTO, type TerminalDTO } from '@agentvan/shared';
 import { type RefObject, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { api } from '../api.ts';
 import { IS_MAC, formatCost, projectLabels, relativeTime, sessionTitle, statusLabel, statusTone } from '../format.ts';
 import { enableNotifications, notificationState } from '../notifications.ts';
-import { currentSession, currentView, orderedAgentTerminals, orderedShellTerminals, type Pane, type RailView, useStore } from '../store.ts';
+import { currentSession, currentView, newChatPane, orderedAgentTerminals, orderedShellTerminals, type Pane, type RailView, useStore } from '../store.ts';
 import { setThemePref, type ThemePref, useThemePref } from '../theme.ts';
 import { Highlight } from './Highlight.tsx';
 import { ResizablePanel } from './ResizablePanel.tsx';
@@ -270,7 +269,6 @@ function useContentSearch(query: string, removedHistory: ReadonlySet<string>): {
 }
 
 function SessionsPanel() {
-  const prefersChat = useStore(s => !!newChatAgent(s.settings, s.chatAgents));
   const sessions = useStore((s) => s.sessions);
   const removedHistory = useStore((s) => s.removedHistory);
   const terminals = useStore((s) => s.terminals);
@@ -416,10 +414,10 @@ function SessionsPanel() {
 
   return (
     <>
-      <button type="button" onClick={() => prefersChat ? useStore.getState().openLauncher() : useStore.getState().activate({ kind: 'chat', id: '' })}
+      <button type="button" onClick={() => activate(newChatPane())}
         className="mx-3 mb-2 flex h-9 shrink-0 items-center gap-2 rounded-lg border border-border px-3 text-[13px] hover:bg-raised">
-        <Icon name={prefersChat ? 'terminal' : 'chat'} size={15} />
-        {prefersChat ? 'New CLI session' : 'New chat'}
+        <Icon name="chat" size={15} />
+        New chat
       </button>
       <SearchBox
         value={query}
@@ -1062,7 +1060,7 @@ export function Sidebar() {
     };
   }, [loadSleep]);
   const toggleSidebar = useStore((s) => s.toggleSidebar);
-  const newSession = useStore((s) => s.newSession);
+  const openLauncher = useStore((s) => s.openLauncher);
   const openShellLauncher = useStore((s) => s.openShellLauncher);
   const openOrchestrator = useStore((s) => s.openOrchestrator);
   const activate = useStore((s) => s.activate);
@@ -1095,7 +1093,7 @@ export function Sidebar() {
             {sidebarView === 'sessions' && (
               <button
                 type="button"
-                onClick={() => newSession()}
+                onClick={() => openLauncher()}
                 aria-label="New session"
                 title="New session"
                 className="flex size-8 items-center justify-center rounded-[9px] border border-border bg-bg text-text hover:bg-raised"

@@ -300,7 +300,7 @@ function Workspace() {
   const mode = useStore((s) => s.mode);
   const setMode = useStore((s) => s.setMode);
   const activate = useStore((s) => s.activate);
-  const newSession = useStore((s) => s.newSession);
+  const openLauncher = useStore((s) => s.openLauncher);
 
   const [draggedId, setDraggedId] = useState<string | null>(null);
   const [dropTarget, setDropTarget] = useState<{ id: string; position: 'before' | 'after' } | null>(null);
@@ -660,7 +660,7 @@ function Workspace() {
             </div>
             <button
               type="button"
-              onClick={() => (isTerminalsTab ? openNewShell() : newSession())}
+              onClick={() => (isTerminalsTab ? openNewShell() : openLauncher())}
               aria-label={isTerminalsTab ? 'New terminal' : 'New session'}
               title={isTerminalsTab ? `New terminal (${IS_MAC ? '⌘T' : 'Ctrl T'})` : 'New session'}
               className="flex size-8 shrink-0 items-center justify-center rounded-[8px] text-muted transition-colors hover:bg-raised hover:text-text"
@@ -796,7 +796,7 @@ function Workspace() {
                 </p>
                 <button
                   type="button"
-                  onClick={() => newSession()}
+                  onClick={() => openLauncher()}
                   className="mt-4 h-9 rounded-md bg-accent px-4 text-sm font-medium text-accent-text hover:bg-working"
                 >
                   New session
