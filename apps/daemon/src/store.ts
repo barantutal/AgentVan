@@ -27,6 +27,8 @@ export interface SessionRow {
   attention: Attention | null;
   hookSeen: boolean;
   lastEventAt: string | null;
+  /** Session activity excludes automatic restoration and idle reminders. */
+  lastActivityAt: string;
   endedAt: string | null;
   transcriptPath: string | null;
   transcriptOffset: number;
@@ -46,6 +48,7 @@ interface RawSession {
   attention: string | null;
   hook_seen: number;
   last_event_at: string | null;
+  last_activity_at: string | null;
   ended_at: string | null;
   transcript_path: string | null;
   transcript_offset: number;
@@ -95,6 +98,7 @@ function toRow(r: RawSession): SessionRow {
     attention: parseJson<Attention>(r.attention),
     hookSeen: r.hook_seen === 1,
     lastEventAt: r.last_event_at,
+    lastActivityAt: r.last_activity_at ?? r.created_at,
     endedAt: r.ended_at,
     transcriptPath: r.transcript_path,
     transcriptOffset: r.transcript_offset,
@@ -102,8 +106,6 @@ function toRow(r: RawSession): SessionRow {
     createdAt: r.created_at,
   };
 }
-
-const later = (a: string | null, b: string | null) => (!a ? b : !b ? a : a > b ? a : b);
 
 export function toSessionDTO(row: SessionRow): SessionDTO {
   const s = row.summary;
@@ -130,7 +132,7 @@ export function toSessionDTO(row: SessionRow): SessionDTO {
     contextTokens: s?.contextTokens ?? null,
     contextEstimated: s?.contextEstimated === true && s.contextTokens != null,
     startedAt: s?.startedAt ?? row.createdAt,
-    lastActivityAt: later(s?.lastActivityAt ?? null, row.lastEventAt) ?? row.createdAt,
+    lastActivityAt: row.lastActivityAt,
     lastModelCallAt: s?.lastModelCallAt ?? null,
     endedAt: row.endedAt,
     hasTranscript: Boolean(row.transcriptPath && s),
@@ -217,7 +219,6 @@ export class Store extends EventEmitter<{ change: [ServerMessage] }> {
 
   /** Writes the row and broadcasts the change. `silent` suppresses the broadcast during bulk indexing. */
   saveSession(row: SessionRow, opts: { silent?: boolean } = {}): void {
-    const lastActivity = later(row.summary?.lastActivityAt ?? null, row.lastEventAt) ?? row.createdAt;
     this.db
       .prepare(
         `INSERT INTO sessions (id, agent_kind, project_cwd, cwd, terminal_id, origin, status, unread, attention, hook_seen,
@@ -249,7 +250,7 @@ export class Store extends EventEmitter<{ change: [ServerMessage] }> {
         transcript_path: row.transcriptPath,
         transcript_offset: row.transcriptOffset,
         summary: row.summary ? JSON.stringify(row.summary) : null,
-        last_activity_at: lastActivity,
+        last_activity_at: row.lastActivityAt,
         created_at: row.createdAt,
       });
     if (!opts.silent) this.emit('change', { type: 'session', session: toSessionDTO(row) });

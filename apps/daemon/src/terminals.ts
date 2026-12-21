@@ -180,7 +180,7 @@ export class TerminalManager {
     adapter: AgentAdapter,
     terminal: TerminalDTO,
     launch: TerminalLaunch,
-    o: { resume?: string; initialPrompt?: string },
+    o: { resume?: string; initialPrompt?: string; restoring?: boolean },
   ): Promise<void> {
     const { id: terminalId, cwd, profile, load } = terminal;
     const sessionId = terminal.currentSessionId;
@@ -205,7 +205,10 @@ export class TerminalManager {
         `${shellQuote(this.tmux.bin || 'tmux')} set-option -t ${shellQuote(terminalId)} @agentvan_exit "$code" 2>/dev/null; ` +
         `echo "[agentvan] Agent exited with code $code. Press Enter to close the window."; read _; fi`;
 
-      if (sessionId) this.sessions.registerLaunch({ sessionId, terminalId, agentKind: terminal.agentKind, cwd, resumed: Boolean(o.resume) });
+      if (sessionId) this.sessions.registerLaunch({
+        sessionId, terminalId, agentKind: terminal.agentKind, cwd, resumed: Boolean(o.resume),
+        restoreCreatedAt: o.restoring ? terminal.createdAt : undefined,
+      });
       await this.tmux.newSession({
         id: terminalId,
         cwd,
@@ -317,7 +320,7 @@ export class TerminalManager {
         continue;
       }
       try {
-        await this.start(adapter, terminal, this.store.terminalLaunch(terminal.id), { resume: sessionId });
+        await this.start(adapter, terminal, this.store.terminalLaunch(terminal.id), { resume: sessionId, restoring: true });
         restored.add(terminal.id);
       } catch (err) {
         console.warn(`[terminals] could not restore ${terminal.id}:`, err instanceof Error ? err.message : err);

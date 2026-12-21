@@ -1,22 +1,11 @@
 import type { AgentModelChoice, ChatAgent } from '@agentvan/shared';
 import { type KeyboardEvent, useRef, useState } from 'react';
 import { agents, chatEffort, effortChoices, effortLabel } from '../chatModels.ts';
+import { AgentLogo } from './AgentLogo.tsx';
 import { Dropdown } from './Dropdown.tsx';
 import { Icon } from './Icon.tsx';
 
 export interface ModelChoice { model: string; effort: string; fast: boolean }
-
-const tiles: Record<ChatAgent | 'gemini', { mark: string; tone: string }> = {
-  'claude-code': { mark: 'C', tone: 'bg-attention-soft text-attention' },
-  codex: { mark: 'X', tone: 'bg-done-soft text-done' },
-  gemini: { mark: 'G', tone: 'bg-raised text-muted' },
-};
-
-function Tile({ kind, small }: { kind: ChatAgent | 'gemini'; small?: boolean }) {
-  return <span aria-hidden className={`flex shrink-0 items-center justify-center rounded-md font-semibold ${tiles[kind].tone} ${small ? 'size-4 text-[10px]' : 'size-6 text-xs'}`}>
-    {tiles[kind].mark}
-  </span>;
-}
 
 const row = 'flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-[13px] hover:bg-hover focus-visible:bg-hover focus-visible:outline-none aria-checked:bg-hover';
 const segment = 'flex items-center gap-1 rounded-md px-2 py-1 text-xs text-muted hover:text-text focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent aria-checked:bg-hover aria-checked:font-medium aria-checked:text-text disabled:opacity-40 disabled:hover:text-muted';
@@ -94,7 +83,7 @@ export function ModelPicker({ agent, models, value, change, selectAgent, availab
   if (disabled) {
     // The popover trigger cannot be disabled in place; show the choice without the menu.
     return <span className="flex min-w-0 items-center gap-1.5 rounded-lg border border-border bg-panel px-2 py-1.5 text-xs opacity-50">
-      <Tile kind={agent} small /><span className="truncate">{agents[agent]} · {summary}</span>
+      <AgentLogo agent={agent} /><span className="truncate">{agents[agent]} · {summary}</span>
     </span>;
   }
   return (
@@ -107,7 +96,7 @@ export function ModelPicker({ agent, models, value, change, selectAgent, availab
         if (opened) search.current?.focus();
       }}
       trigger={<>
-        <Tile kind={agent} small />
+        <AgentLogo agent={agent} />
         <span className="truncate"><span className="hidden @min-[520px]/chat:inline">{agents[agent]} · </span>{summary}</span>
         {fast && canFast && <Icon name="bolt" size={12} className="text-attention" />}
         <Icon name="chevron" size={11} className="rotate-90 text-faint" />
@@ -122,7 +111,7 @@ export function ModelPicker({ agent, models, value, change, selectAgent, availab
                   aria-label={agents[kind]} title={available(kind) ? agents[kind] : `${agents[kind]} ${missing(kind)}`}
                   disabled={!available(kind)} onClick={() => { if (kind !== agent) selectAgent(kind); setQuery(''); search.current?.focus(); }}
                   className="group relative flex size-9 items-center justify-center rounded-lg hover:bg-hover focus-visible:bg-hover focus-visible:outline-none disabled:opacity-35">
-                  <Tile kind={kind} />
+                  <AgentLogo agent={kind} size={24} />
                   <span className="absolute -right-1.5 h-5 w-0.5 rounded-full bg-accent opacity-0 group-aria-checked:opacity-100" />
                 </button>
               ))}
@@ -130,7 +119,7 @@ export function ModelPicker({ agent, models, value, change, selectAgent, availab
                 <button type="button" role="menuitem" data-menu-item aria-label="Gemini, opens a terminal" title="Gemini · Open terminal…"
                   disabled={!openGemini} onClick={() => { close(); if (openGemini) openGemini(); }}
                   className="mt-auto flex size-9 items-center justify-center rounded-lg hover:bg-hover focus-visible:bg-hover focus-visible:outline-none disabled:opacity-35">
-                  <Tile kind="gemini" />
+                  <AgentLogo agent="gemini" size={24} />
                 </button>
               )}
             </div>
@@ -152,7 +141,7 @@ export function ModelPicker({ agent, models, value, change, selectAgent, availab
                 {shown.map((m, index) => (
                   <button key={m.value} type="button" role="menuitemradio" data-menu-item aria-checked={m.value === model}
                     className={row} onClick={() => pick(m.value, close)}>
-                    <Tile kind={agent} small />
+                    <AgentLogo agent={agent} />
                     <span className="min-w-0 flex-1 truncate" title={m.value}>{m.label}</span>
                     {m.fast && <span title="Fast tier available"><Icon name="bolt" size={12} className="text-faint" /></span>}
                     {m.value === model && <Icon name="check" size={14} className="text-accent" />}

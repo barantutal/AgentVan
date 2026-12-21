@@ -20,7 +20,7 @@ export function ShortcutsDialog({ onClose }: { onClose(): void }) {
     {
       title: 'Workspace',
       items: [
-        { label: 'New session (or new shell in Terminals)', keys: [`${mod} T`] },
+        { label: 'New session, chat or shell in the current view', keys: [`${mod} T`] },
         { label: 'Close active terminal (press twice to confirm)', keys: [`${mod} W`] },
         { label: 'Search sessions, summaries and messages', keys: [`${mod} K`] },
         { label: 'Toggle sidebar', keys: [IS_MAC ? '⌘ B' : 'Ctrl ⇧ B'] },

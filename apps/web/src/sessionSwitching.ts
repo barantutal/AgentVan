@@ -1,4 +1,4 @@
-import { needsAttention, type SessionDTO, type TerminalDTO } from '@agentvan/shared';
+import { isActiveTab, needsAttention, type SessionDTO, type TerminalDTO } from '@agentvan/shared';
 
 export type SwitchMode = 'tabs' | 'recent' | 'waiting';
 
@@ -8,6 +8,16 @@ export function updateRecent(previous: string[], agents: TerminalDTO[], activeId
   const recent = previous.filter((id) => id !== activeId && open.has(id));
   if (activeId && open.has(activeId)) recent.unshift(activeId);
   return recent;
+}
+
+// The tab strip, grid and initial selection must agree, including after a restart.
+export function activeAgentTabs(agents: TerminalDTO[], sessions: Record<string, SessionDTO>,
+  hidden: ReadonlySet<string>, minutes: number, now: number) {
+  return agents.filter(terminal => {
+    const session = terminal.currentSessionId ? sessions[terminal.currentSessionId] ?? null : null;
+    // A hidden tab only returns while work is in progress.
+    return isActiveTab(session, hidden.has(terminal.id) ? 0 : minutes, now, terminal.createdAt);
+  });
 }
 
 export function waitingSessions(agents: TerminalDTO[], sessions: Record<string, SessionDTO>) {
