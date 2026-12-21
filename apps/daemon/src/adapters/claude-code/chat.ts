@@ -30,7 +30,7 @@ export function chatRequest(id: string, tool: string, raw: unknown): ChatRequest
 // Each turn owns its stdin and permission callbacks. Resume the same native transcript
 // for follow-ups so idle chats need no agent process.
 export function claudeChat(bin: string): ChatProvider {
-  return (chat, resume, text, emit) => {
+  return (chat, resume, text, emit, images) => {
     const env = { ...process.env };
     for (const key of Object.keys(env)) {
       if (/^(AGENTVAN_|CLAUDECODE$|CLAUDE_CODE_SESSION_ID|ANTHROPIC_)/.test(key)) delete env[key];
@@ -39,7 +39,7 @@ export function claudeChat(bin: string): ChatProvider {
       '-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose',
       '--include-partial-messages', '--permission-prompt-tool', 'stdio', '--permission-mode', 'default',
       '--safe-mode', '--restricted', '--strict-mcp-config', '--disable-slash-commands',
-      '--tools', 'Read,Glob,Grep,Edit,Write,AskUserQuestion',
+      '--tools', chat.permission === 'deny-edits' ? 'Read,Glob,Grep,AskUserQuestion' : 'Read,Glob,Grep,Edit,Write,AskUserQuestion',
       ...(chat.model ? ['--model', chat.model] : []), resume ? '--resume' : '--session-id', chat.id,
     ], { env, cwd: chat.cwd, stdio: ['pipe', 'pipe', 'ignore'] });
     const init = randomUUID();
@@ -70,7 +70,11 @@ export function claudeChat(bin: string): ChatProvider {
         if (reply.subtype !== 'success') return end('Claude rejected the control request. Check your CLI version and login.');
         if (reply.request_id === init && !started && !stopping) {
           started = true;
-          send({ type: 'user', session_id: chat.id, message: { role: 'user', content: text }, parent_tool_use_id: null });
+          const content = images.length ? [
+            ...images.map(({ mime, data }) => ({ type: 'image', source: { type: 'base64', media_type: mime, data } })),
+            { type: 'text', text },
+          ] : text;
+          send({ type: 'user', session_id: chat.id, message: { role: 'user', content }, parent_tool_use_id: null });
         } else if (reply.request_id === stop && stopping) {
           acknowledged = true;
           if (result) end();

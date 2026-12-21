@@ -6,7 +6,7 @@ import path from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { openDb } from '../db.ts';
 import { git } from '../orchestration/workspace.ts';
-import { checkout, fileDiff, ReviewError } from './changes.ts';
+import { chatCheckouts, checkout, fileDiff, ReviewError } from './changes.ts';
 import { ChatService, type ChatEvent } from './service.ts';
 
 async function fixture(t: TestContext) {
@@ -72,4 +72,19 @@ test('review only accepts literal paths returned by Git and never follows untrac
   for (const file of ['binary', 'link', 'large']) assert.ok((await fileDiff(tree, file))?.notice);
   for (const file of ['.git/config', 'sample', '*', '/etc/hosts']) await assert.rejects(fileDiff(tree, file), ReviewError);
   await assert.rejects(checkout(temp), ReviewError);
+});
+
+test('checkout picker lists linked worktrees without changing the selected branch or subfolder', async t => {
+  const { root, temp } = await fixture(t);
+  const other = path.join(temp, 'other worktree');
+  const subdir = path.join(root, 'src');
+  await fs.mkdir(subdir);
+  await git(root, ['worktree', 'add', '-b', 'feature/example', other, 'HEAD']);
+  assert.deepEqual(await chatCheckouts(subdir), [
+    { path: subdir, branch: 'main', current: true },
+    { path: other, branch: 'feature/example', current: false },
+  ]);
+  assert.equal((await chatCheckouts(other))[0]?.branch, 'feature/example');
+  assert.equal((await git(root, ['branch', '--show-current'])).trim(), 'main');
+  assert.deepEqual(await chatCheckouts(temp), []);
 });

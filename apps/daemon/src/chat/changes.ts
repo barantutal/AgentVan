@@ -2,7 +2,7 @@ import { execFile } from 'node:child_process';
 import { constants, promises as fs } from 'node:fs';
 import path from 'node:path';
 import { promisify } from 'node:util';
-import type { ChatChanges } from '@agentvan/shared';
+import type { ChatChanges, ChatCheckout } from '@agentvan/shared';
 
 const run = promisify(execFile);
 const limit = 128 * 1024;
@@ -14,6 +14,27 @@ async function git(cwd: string, args: string[], maxBuffer = limit) {
     '-c', 'core.hooksPath=/dev/null', '-c', 'core.quotePath=false', ...args,
   ], { cwd, timeout: 3500, maxBuffer });
   return stdout;
+}
+
+// List existing worktrees without changing branches, creating directories or running hooks.
+export async function chatCheckouts(folder: string): Promise<ChatCheckout[]> {
+  if (!path.isAbsolute(folder)) return [];
+  try {
+    const cwd = await fs.realpath(folder);
+    const root = (await git(cwd, ['rev-parse', '--show-toplevel'])).replace(/\n$/, '');
+    const raw = await git(root, ['worktree', 'list', '--porcelain', '-z']);
+    const choices: ChatCheckout[] = [];
+    for (const record of raw.split('\0\0')) {
+      const fields = record.split('\0');
+      const dir = fields[0]?.slice('worktree '.length);
+      if (!dir || !path.isAbsolute(dir) || fields.some(f => f === 'bare' || f.startsWith('prunable'))) continue;
+      const branch = fields.find(f => f.startsWith('branch '))?.replace(/^branch (refs\/heads\/)?/, '')
+        ?? 'Detached · ' + (fields.find(f => f.startsWith('HEAD '))?.slice(5, 13) ?? 'HEAD');
+      const current = dir === root;
+      choices.push({ path: current ? folder : dir, branch, current });
+    }
+    return choices.sort((a, b) => Number(b.current) - Number(a.current));
+  } catch { return []; } // Non-Git directories remain valid chat projects.
 }
 
 export async function checkout(cwd: string): Promise<ChatChanges> {

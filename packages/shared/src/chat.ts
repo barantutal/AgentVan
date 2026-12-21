@@ -1,6 +1,26 @@
 import type { TranscriptItem } from './index.ts';
 
 export type ChatAgent = 'claude-code' | 'codex' | 'antigravity';
+export const CHAT_FILE_LIMIT = 4;
+export const CHAT_BYTE_LIMIT = 4 * 1024 * 1024;
+export const CHAT_TEXT_LIMIT = 128 * 1024;
+export type ChatPermission = 'ask' | 'deny-edits';
+export interface ChatAttachment {
+  name: string;
+  /** File bytes in standard base64, never a local path or remote URL. */
+  data: string;
+}
+export interface ChatFileInfo {
+  name: string;
+  mime: string;
+  bytes: number;
+  digest: string;
+}
+export interface ChatCheckout {
+  path: string;
+  branch: string;
+  current: boolean;
+}
 export type ChatStatus = 'working' | 'approval' | 'stopping' | 'ready' | 'stopped' | 'error';
 export interface ChatSummary {
   id: string;
@@ -10,6 +30,7 @@ export interface ChatSummary {
   sessionId?: string;
   cwd: string;
   checkoutRoot?: string;
+  permission?: ChatPermission;
   model: string;
   title: string;
   updatedAt: string;
@@ -32,6 +53,8 @@ export interface ChatFileChange {
 export interface ChatTurn {
   id: string;
   items: TranscriptItem[];
+  attachments?: ChatFileInfo[];
+  permission?: ChatPermission;
   error?: string;
 }
 
@@ -40,9 +63,16 @@ export type ChatFrame =
   | { type: 'snapshot'; chat: ChatSummary; turns: ChatTurn[]; pending?: ChatRequest }
   | { type: 'turn'; chat: ChatSummary; turn: ChatTurn; pending?: ChatRequest };
 
+interface ChatPrompt {
+  text: string;
+  turnId: string;
+  attachments?: ChatAttachment[];
+  permission?: ChatPermission;
+}
+
 export type ChatCommand =
-  | { action: 'create'; agent?: ChatAgent; from?: ChatSummary['from']; cwd: string; model: string; text: string; turnId: string }
-  | { action: 'send'; id: string; previous: string; turnId: string; text: string }
+  | (ChatPrompt & { action: 'create'; agent?: ChatAgent; from?: ChatSummary['from']; cwd: string; model: string })
+  | (ChatPrompt & { action: 'send'; id: string; previous: string })
   | { action: 'stop'; id: string; turnId: string }
   | { action: 'decide'; id: string; turnId: string; requestId: string; allow: boolean; answer?: string };
 

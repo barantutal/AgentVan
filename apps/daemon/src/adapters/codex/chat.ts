@@ -1,3 +1,4 @@
+import type { ChatImage } from '../../chat/attachments.ts';
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { createInterface } from 'node:readline';
@@ -26,7 +27,7 @@ function choices(raw: unknown): string[] | undefined {
 }
 
 // One App Server connection handles one local turn. Protocol IDs never come from browser actions.
-export function codexProtocol(chat: ChatSummary, text: string, send: Send, emit: (event: ChatEvent) => void) {
+export function codexProtocol(chat: ChatSummary, text: string, send: Send, emit: (event: ChatEvent) => void, images: ChatImage[] = []) {
   let threadId: string | undefined;
   let turnId: string | undefined;
   let pending: { id: string; rpc?: RpcId; item?: string } | undefined;
@@ -88,7 +89,8 @@ export function codexProtocol(chat: ChatSummary, text: string, send: Send, emit:
       }
       threadId = actual;
       emit({ type: 'session', id: actual });
-      call('turn', 'turn/start', { threadId, input: input(text), clientUserMessageId: chat.turnId });
+      const pictures = images.map(({ mime, data }) => ({ type: 'image', url: 'data:' + mime + ';base64,' + data }));
+      call('turn', 'turn/start', { threadId, input: [...input(text), ...pictures], clientUserMessageId: chat.turnId });
     } else if (id === 'turn') {
       if (!result.turn?.id || (turnId && result.turn.id !== turnId)) return finish('Unexpected Codex turn.');
       turnId = result.turn.id;
@@ -207,7 +209,7 @@ export function codexProtocol(chat: ChatSummary, text: string, send: Send, emit:
 }
 
 export function codexChat(bin: string): ChatProvider {
-  return (chat, _resume, text, emit) => {
+  return (chat, _resume, text, emit, images) => {
     const env = { ...process.env };
     for (const key of Object.keys(env)) {
       if (/^(AGENTVAN_|CODEX_(THREAD|SESSION|TOOL_CALL)_ID|OPENAI_API_KEY)/.test(key)) delete env[key];
@@ -226,7 +228,7 @@ export function codexChat(bin: string): ChatProvider {
     const lines = createInterface({ input: child.stdout });
     const rpc = codexProtocol(chat, text, data => {
       if (!closed) child.stdin.write(JSON.stringify(data) + '\n');
-    }, emit);
+    }, emit, images);
     lines.on('line', line => {
       if (closed) return;
       try { rpc.receive(JSON.parse(line)); }

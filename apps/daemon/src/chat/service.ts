@@ -9,6 +9,7 @@ import {
 import type { DB } from '../db.ts';
 import { checkout, fileDiff } from './changes.ts';
 import { handoffPrompt, workspaceStatus } from '../handoff.ts';
+import { prepareAttachments, AttachmentError, type ChatImage } from './attachments.ts';
 import { expandHome } from '../util.ts';
 
 export class ChatError extends Error {}
@@ -24,7 +25,7 @@ export type ChatEvent =
   | { type: 'request'; request: ChatRequest; answer: (allow: boolean, choice?: string) => void }
   | { type: 'cancel'; id: string }
   | { type: 'end'; error?: string };
-export type ChatProvider = (chat: ChatSummary, resume: boolean, text: string, emit: (event: ChatEvent) => void) => ChatRuntime;
+export type ChatProvider = (chat: ChatSummary, resume: boolean, text: string, emit: (event: ChatEvent) => void, images: ChatImage[]) => ChatRuntime;
 
 interface Live {
   chat: ChatSummary;
@@ -185,6 +186,12 @@ export class ChatService {
     const last = items.at(-1);
     const base = { id: randomUUID(), at: now() };
     if (event.type === 'request') {
+      if (live.chat.permission === 'deny-edits' && event.request.tool !== 'AskUserQuestion') {
+        items.push({ ...base, kind: 'marker', label: event.request.tool + ' · Blocked by permissions' });
+        this.publish(live, 'working');
+        event.answer(false);
+        return;
+      }
       if (live.pending) return this.finish(live, 'Multiple simultaneous requests are unsupported. No approval was sent.');
       live.pending = event;
       this.deadline(live, 10 * 60_000);
@@ -282,7 +289,18 @@ export class ChatService {
       return live.chat;
     }
     if (cmd.action !== 'create' && cmd.action !== 'send') throw new ChatError('Invalid action.');
-    if (typeof cmd.text !== 'string' || !cmd.text.trim() || cmd.text.length > 64000) throw new ChatError('Enter 1–64,000 characters.');
+    if (cmd.permission !== undefined && cmd.permission !== 'ask' && cmd.permission !== 'deny-edits') {
+      throw new ChatError('Invalid chat permission.');
+    }
+    let files;
+    try { files = prepareAttachments(cmd.attachments); }
+    catch (e) {
+      if (e instanceof AttachmentError) throw new ChatError(e.message);
+      throw e;
+    }
+    if (typeof cmd.text !== 'string' || (!cmd.text.trim() && !files.info.length) || cmd.text.length > 64000) {
+      throw new ChatError('Enter a message up to 64,000 characters or attach a file.');
+    }
     const previous = cmd.action === 'send' ? this.get(cmd.id) : undefined;
     const agent = cmd.action === 'create' ? cmd.agent ?? 'claude-code' : previous!.agent;
     if (agent !== 'claude-code' && agent !== 'codex' && agent !== 'antigravity') throw new ChatError('Unsupported chat agent.');
@@ -290,7 +308,10 @@ export class ChatService {
     const owner = this.db.prepare<[string], string>('SELECT chat_id FROM chat_turns WHERE id = ?').pluck().get(cmd.turnId);
     if (owner) {
       if (cmd.action === 'send' && owner !== cmd.id) throw new ChatError(stale);
-      const first = this.readTurn(cmd.turnId).items[0];
+      const turn = this.readTurn(cmd.turnId);
+      if (JSON.stringify(turn.attachments ?? []) !== JSON.stringify(files.info) ||
+          (cmd.permission && cmd.permission !== (turn.permission ?? 'ask'))) throw new ChatError(stale);
+      const first = turn.items[0];
       if (first?.kind !== 'user' || first.text !== cmd.text) throw new ChatError(stale);
       const existing = this.get(owner);
       if (existing.agent !== agent || (cmd.action === 'create' &&
@@ -310,35 +331,40 @@ export class ChatService {
         ? !MODEL_CHOICES.some(m => m.value === cmd.model)
         : !/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,99}$/.test(cmd.model)))) throw new ChatError('Invalid model.');
       let from: ChatSummary['from'];
+      let permission = cmd.permission ?? 'ask';
       if (cmd.from !== undefined) {
         if (typeof cmd.from?.id !== 'string') throw new ChatError(stale);
         const source = this.get(cmd.from.id);
         if (this.live.has(source.id) || source.turnId !== cmd.from.turnId || source.cwd !== cwd || source.agent === agent) {
           throw new ChatError('The source chat changed. Review the handoff again.');
         }
+        permission = source.permission ?? 'ask';
         from = { id: source.id, turnId: source.turnId };
       }
       const id = randomUUID();
       chat = {
-        from, checkoutRoot: baseline?.root,
+        from, permission, checkoutRoot: baseline?.root,
         id, agent, sessionId: agent === 'claude-code' ? id : undefined, cwd, model: cmd.model,
-        title: cmd.text.trim().replace(/\s+/g, ' ').slice(0, 90), turnId: cmd.turnId, status: 'working', updatedAt: now(),
+        title: (cmd.text.trim() || files.info.map(f => f.name).join(', ')).replace(/\s+/g, ' ').slice(0, 90), turnId: cmd.turnId, status: 'working', updatedAt: now(),
       };
     } else {
       chat = previous!;
       if (chat.turnId !== cmd.previous || this.live.has(cmd.id)) throw new ChatError(stale);
       if (!chat.sessionId) throw new ChatError('The agent did not create a session. Start a new chat.');
       if (projectDirectory(chat.cwd) !== chat.cwd) throw new ChatError('The project folder has moved.');
+      chat.permission = cmd.permission ?? chat.permission ?? 'ask';
       chat.turnId = cmd.turnId;
     }
     const user: TranscriptItem = { kind: 'user', id: cmd.turnId, text: cmd.text, at: now() };
-    const live: Live = { chat, turn: { id: cmd.turnId, items: [user] } };
+    const live: Live = { chat, turn: { id: cmd.turnId, items: [user], permission: chat.permission,
+      attachments: files.info.length ? files.info : undefined } };
     this.publish(live, 'working');
     if (baseline) this.recordFiles(chat, baseline.files.map(f => path.join(baseline.root, f.path)), true);
     this.live.set(chat.id, live);
     this.deadline(live, 60_000);
     try {
-      live.runtime = provider(chat, cmd.action === 'send', cmd.text, event => this.receive(live, event));
+      const prompt = (cmd.text.trim() ? cmd.text : 'Review the attached files.') + files.context;
+      live.runtime = provider(chat, cmd.action === 'send', prompt, event => this.receive(live, event), files.images);
       if (this.live.get(chat.id) !== live) live.runtime.close();
     } catch { this.finish(live, 'Could not start ' + label + '. Check the project and installation.'); }
     return chat;

@@ -1,4 +1,4 @@
-import { type ChatAgent, type ChatCommand, type ChatFrame, type ChatRequest, type ChatSummary, type ChatTurn, type ProjectDTO } from '@agentvan/shared';
+import { type ChatAgent, type ChatCommand, type ChatPermission, type ChatFrame, type ChatRequest, type ChatSummary, type ChatTurn, type ProjectDTO } from '@agentvan/shared';
 import { memo, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { api, ApiError, wsUrl } from '../api.ts';
 import { activityLabel, groupActivity } from '../chatActivity.ts';
@@ -6,6 +6,7 @@ import { chatDefaults } from '../newSession.ts';
 import { agents, useChatModels } from '../chatModels.ts';
 import { projectLabels, relativeTime } from '../format.ts';
 import { useStore } from '../store.ts';
+import { AttachButton, CheckoutPicker, DraftFiles, PermissionPicker, useAttachments } from './ChatComposer.tsx';
 import { ChatPanel, ChatShell, type ChatTab } from './ChatWorkspace.tsx';
 import { Icon } from './Icon.tsx';
 import { Item } from './TranscriptView.tsx';
@@ -102,7 +103,12 @@ function useConversation(id: string) {
 const Turn = memo(function Turn({ turn }: { turn: ChatTurn }) {
   return (
     <article className="space-y-3">
-      {groupActivity(turn.items).map(item => item.kind === 'activity' ? (
+      {!!turn.attachments?.length && <div className="mx-3 flex flex-wrap justify-end gap-2">
+        {turn.attachments.map((f, i) => <span key={i} title={f.name} className="flex min-w-0 items-center gap-1.5 rounded-lg border border-border bg-bg px-2 py-1.5 text-xs text-muted">
+          <Icon name="paperclip" size={14} /><span className="truncate">{f.name}</span>
+        </span>)}
+      </div>}
+      {groupActivity(turn.items).filter(i => i.kind !== 'user' || i.text.trim()).map(item => item.kind === 'activity' ? (
         <details key={item.id} className="group mx-3 text-xs text-muted">
           <summary className="flex cursor-pointer list-none items-center gap-2 rounded-md py-1 hover:text-text">
             <Icon name="chevron" size={14} className="shrink-0 transition-transform group-open:rotate-90" />
@@ -210,6 +216,9 @@ export function ChatView({ id }: { id: string }) {
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const [retry, setRetry] = useState<ChatCommand>();
+  const draft = useAttachments(setError);
+  const [dragging, setDragging] = useState(false);
+  const [mode, setMode] = useState<{ turnId?: string; value: ChatPermission }>();
   const scroller = useRef<HTMLDivElement>(null);
   const pinned = useRef(true);
   const input = useRef<HTMLTextAreaElement>(null);
@@ -217,6 +226,8 @@ export function ChatView({ id }: { id: string }) {
   const [shell, setShell] = useState(false);
   const chat = data?.chat;
   const pending = data?.pending;
+  const permission = mode && mode.turnId === chat?.turnId ? mode.value : chat?.permission ?? 'ask';
+  const locked = busy || !!retry || draft.reading;
   const agent = chat?.agent ?? selected;
   const label = agents[agent];
   const available = (kind: ChatAgent) => installed?.includes(kind) ?? kind === 'claude-code';
@@ -224,7 +235,7 @@ export function ChatView({ id }: { id: string }) {
   const missingSession = chat?.status === 'error' && !chat.sessionId;
   const running = chat && ['working', 'approval', 'stopping'].includes(chat.status);
   const disabled = busy || (id ? !online : !connected);
-  const canSend = available(agent) && !missingSession && !disabled && !running && !!text.trim() && !!(id || cwd.trim()) && !retry;
+  const canSend = available(agent) && !missingSession && !disabled && !running && !draft.reading && (!!text.trim() || !!draft.files.length) && !!(id || cwd.trim()) && !retry;
   useEffect(() => {
     if (!id) void api.projects().then(setProjects, () => {});
   }, [id]);
@@ -250,6 +261,8 @@ export function ChatView({ id }: { id: string }) {
       if (cmd.action === 'create' || cmd.action === 'send') {
         pinned.current = true;
         setText('');
+        draft.clear();
+        setMode(undefined);
         const active = useStore.getState().active;
         if (cmd.action === 'create' && active?.kind === 'chat' && !active.id) open(response.id);
         else input.current?.focus();
@@ -267,9 +280,9 @@ export function ChatView({ id }: { id: string }) {
 
   function submit() {
     if (!canSend) return;
-    const turnId = crypto.randomUUID();
-    void command(chat ? { action: 'send', id, previous: chat.turnId, turnId, text } :
-      { action: 'create', agent, cwd: cwd.trim(), model, turnId, text });
+    const prompt = { turnId: crypto.randomUUID(), text, attachments: draft.payload, permission };
+    void command(chat ? { action: 'send', id, previous: chat.turnId, ...prompt } :
+      { action: 'create', agent, cwd: cwd.trim(), model, ...prompt });
   }
 
   return (
@@ -279,7 +292,8 @@ export function ChatView({ id }: { id: string }) {
           <Icon name="chat" size={16} className="shrink-0 text-muted" />
           <h1 className="truncate text-sm font-semibold" title={chat?.title}>{chat?.title ?? label}</h1>
           {!id && <button className="ml-auto flex items-center gap-2 rounded-lg px-3 py-2 text-xs font-medium hover:bg-raised"
-            disabled={busy || !!retry} onClick={() => useStore.getState().openLauncher({ agent, cwd: cwd || undefined, prompt: text })}>
+            title={draft.files.length ? 'Remove attachments to open a terminal' : 'Review terminal settings before starting'}
+            disabled={locked || !!draft.files.length} onClick={() => useStore.getState().openLauncher({ agent, cwd: cwd || undefined, prompt: text })}>
             <Icon name="terminal" size={15} /> Open in terminal
           </button>}
           {id && <div className="ml-auto flex shrink-0 items-center gap-1 text-xs font-medium">
@@ -317,13 +331,14 @@ export function ChatView({ id }: { id: string }) {
             <div className="mb-3 flex items-center gap-2 text-sm font-semibold text-accent"><Icon name="sessions" size={21} /> {label}</div>
             <h2 className="text-2xl font-semibold tracking-tight">What are we working on?</h2>
             <p className="mt-2 text-[13px] text-muted">{agent === 'antigravity' ? 'Choose a trusted project. Antigravity uses its CLI sandbox and local permissions.' :
+              permission === 'deny-edits' ? `Choose a project. ${label} can read files but cannot edit them.` :
               `Choose a project. ${label} can read its files and will ask before editing.`}</p>
             <div className="mt-5 flex gap-2">
               <input aria-label="Project folder" list="chat-projects" placeholder="Enter a project path or select a recent folder"
                 className="min-w-0 flex-1 rounded-lg border border-border bg-bg px-3 py-2 text-[13px] focus:border-accent focus:outline-none"
-                value={cwd} onChange={e => setCwd(e.target.value)} />
+                disabled={locked} value={cwd} onChange={e => setCwd(e.target.value)} />
               <datalist id="chat-projects">{projects.map(p => <option key={p.path} value={p.path} />)}</datalist>
-              <button onClick={() => void pick()} className={button + ' flex items-center gap-2'}><Icon name="folder" size={15} /> Browse</button>
+              <button disabled={locked} onClick={() => void pick()} className={button + ' flex items-center gap-2'}><Icon name="folder" size={15} /> Browse</button>
             </div>
           </div>
         )}
@@ -336,9 +351,25 @@ export function ChatView({ id }: { id: string }) {
           {error && <div role="alert" className="mb-2 text-xs text-error">{error}
             {retry && <button disabled={disabled} className={button} onClick={() => void command(retry)}>Retry</button>}
           </div>}
-          <div className="rounded-2xl border border-border bg-bg p-3 shadow-sm focus-within:border-accent/70">
+          <div className={'relative rounded-2xl border bg-bg p-3 shadow-sm focus-within:border-accent/70 ' + (dragging ? 'border-accent' : 'border-border')}
+            onDragOver={e => {
+              if (e.dataTransfer.types.includes('Files')) { e.preventDefault(); setDragging(!locked); }
+            }}
+            onDragLeave={e => { if (!e.currentTarget.contains(e.relatedTarget as Node)) setDragging(false); }}
+            onDrop={e => {
+              e.preventDefault();
+              setDragging(false);
+              if (!locked) void draft.add(e.dataTransfer.files);
+            }}>
+            {dragging && <div className="pointer-events-none absolute inset-0 z-10 grid place-items-center rounded-2xl bg-panel/95 text-sm text-accent">Drop files to attach</div>}
+            <DraftFiles draft={draft} disabled={locked} />
             <textarea ref={input} rows={3} maxLength={64000} aria-label={'Message ' + (agent === 'claude-code' ? 'Claude' : label)} placeholder={running ? 'Draft a follow-up…' : 'Ask ' + label + ' to explain or change something…'}
               className="focus-visible:outline-none! max-h-52 min-h-16 w-full resize-y bg-transparent px-1 text-sm leading-6 outline-none placeholder:text-faint"
+              onPaste={e => {
+                if (!e.clipboardData.files.length) return;
+                e.preventDefault();
+                if (!locked) void draft.add(e.clipboardData.files);
+              }}
               value={text} readOnly={busy || !!retry} onChange={e => setText(e.target.value)}
               onKeyDown={e => {
                 if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
@@ -346,9 +377,10 @@ export function ChatView({ id }: { id: string }) {
                   if (!e.repeat) submit();
                 }
               }} />
-            <div className="flex items-center gap-2">
+            <div className="flex items-center gap-1.5">
+              <AttachButton draft={draft} disabled={locked} />
               {!id ? <>
-                <select aria-label="Agent" className="min-w-0 rounded-lg border border-border bg-panel px-2 py-1.5 text-xs"
+                <select disabled={locked} aria-label="Agent" className="min-w-0 max-w-[35%] rounded-lg border border-border bg-panel px-2 py-1.5 text-xs"
                   value={agent} onChange={e => {
                     if (e.target.value === 'gemini') {
                       useStore.getState().openLauncher({ agent: 'gemini', cwd: cwd || undefined, prompt: text,
@@ -362,14 +394,14 @@ export function ChatView({ id }: { id: string }) {
                   <option value="claude-code" disabled={!available('claude-code')}>Claude Code{!available('claude-code') && ' (not installed)'}</option>
                   <option value="codex" disabled={!available('codex')}>Codex{!available('codex') && (installed ? ' (not installed)' : ' (restart required)')}</option>
                   <option value="antigravity" disabled={!available('antigravity')}>Antigravity{!available('antigravity') && ' (unavailable)'}</option>
-                  <option value="gemini">Gemini · Open terminal…</option>
+                  <option value="gemini" disabled={!!draft.files.length}>Gemini · Open terminal…</option>
                 </select>
-                <select aria-label="Model" className="min-w-0 max-w-[42%] rounded-lg border border-border bg-panel px-2 py-1.5 text-xs" value={model} onChange={e => setModel(e.target.value)}>
+                <select disabled={locked} aria-label="Model" className="min-w-0 max-w-[36%] rounded-lg border border-border bg-panel px-2 py-1.5 text-xs" value={model} onChange={e => setModel(e.target.value)}>
                   <option value="">Default model</option>
                   {models.map(m => <option key={m.value} value={m.value}>{m.label}</option>)}
                 </select>
               </> : <span className="truncate px-1 text-xs text-muted" title={chat?.cwd}>
-                {label} · {models.find(m => m.value === chat?.model)?.label ?? (chat?.model || 'Default')} · {chat?.cwd}
+                {label} · {models.find(m => m.value === chat?.model)?.label ?? (chat?.model || 'Default')}
               </span>}
               <div className="ml-auto flex shrink-0 items-center gap-3">
                 {running ? <button className={button} disabled={disabled || chat.status === 'stopping'} onClick={() => void command({ action: 'stop', id, turnId: chat.turnId })}>Stop</button> :
@@ -377,10 +409,14 @@ export function ChatView({ id }: { id: string }) {
               </div>
             </div>
           </div>
-          {!id && <p className="mt-3 text-center text-[11px] text-faint">
-            {agent === 'antigravity' ? 'Single-file edits · Answer questions by message · Use a terminal for other permissions' :
-              agent === 'codex' ? 'Uses your ChatGPT login · Read-only commands and reviewed patches' : 'Enter to send · Shift + Enter for a new line'}
-            {agent !== 'claude-code' && !models.length && ' · Using the CLI default until models are available'}
+          <div className="mt-1.5 flex items-center justify-between gap-1">
+            <CheckoutPicker cwd={chat?.cwd ?? cwd.trim()} change={id ? undefined : setCwd} browse={() => void pick()} disabled={locked} />
+            <PermissionPicker value={permission} change={value => setMode({ turnId: chat?.turnId, value })}
+              google={agent === 'antigravity'} disabled={locked || !!running || (!!id && !online)} />
+          </div>
+          {!!draft.files.length && <p className="mt-1 px-2 text-[11px] text-muted">File contents will be sent to {label} with your message.</p>}
+          {!id && agent !== 'claude-code' && !models.length && <p className="mt-1 px-2 text-[11px] text-faint">
+            Using the CLI default until models are available.
           </p>}
         </div>
         {shell && chat && <ChatShell cwd={chat.cwd} hide={() => setShell(false)} />}

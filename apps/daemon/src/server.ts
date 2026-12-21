@@ -1,4 +1,4 @@
-import { ReviewError } from './chat/changes.ts';
+import { chatCheckouts, ReviewError } from './chat/changes.ts';
 import { ChatError, type ChatService } from './chat/service.ts';
 import type { ChatCommand } from '@agentvan/shared';
 import type { Devices } from './mobile/devices.ts';
@@ -235,6 +235,12 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
     const { cwd } = req.query;
     if (typeof cwd !== 'string') return reply.code(400).send({ error: 'Choose a project to remove from history.' });
     return { sessionIds: store.removeProjectHistory(cwd) };
+  });
+
+  app.post<{ Body: { cwd: string } }>('/api/chat-checkouts', async (req, reply) => {
+    const folder = req.body?.cwd;
+    if (typeof folder !== 'string' || folder.length > 4096) return reply.code(400).send({ error: 'Invalid folder.' });
+    return chatCheckouts(expandHome(folder));
   });
 
   app.get('/api/projects', async (): Promise<ProjectDTO[]> => {

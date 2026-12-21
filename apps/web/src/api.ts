@@ -1,4 +1,4 @@
-import type { ChatChanges, ChatCommand, ChatSummary } from '@agentvan/shared';
+import type { ChatCheckout, ChatChanges, ChatCommand, ChatSummary } from '@agentvan/shared';
 import type { ReviewAction, MemoryReview, ReviewSummary, ReviewRequest } from '@agentvan/shared';
 import type {
   DirectiveMode,
@@ -71,6 +71,7 @@ async function request<T>(path: string, init: { method?: string; body?: unknown 
 
 const reviews = '/api/agentvan-memory/reviews';
 export const api = {
+  chatCheckouts: (cwd: string) => request<ChatCheckout[]>('/api/chat-checkouts', { method: 'POST', body: { cwd } }),
   chat: (body: ChatCommand) => request<ChatSummary>('/api/chats', { method: 'POST', body }),
   chatChanges: (id: string, file?: string) => request<ChatChanges>(
     '/api/chats/' + encodeURIComponent(id) + '/changes' + (file ? '?file=' + encodeURIComponent(file) : '')),

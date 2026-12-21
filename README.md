@@ -190,6 +190,11 @@ Run `npm run desktop:preview` to try this checkout alongside a running installat
 
 Open **Chats → New chat** to start a conversation at any time. Choose a project, an agent (Claude Code, Codex or Antigravity) and a model. The agent and model stay with the conversation. Press **Enter** to send and **Shift + Enter** for another line. Chat uses local CLI accounts. Codex requires a ChatGPT login. Gemini opens the interactive terminal launcher.
 
+- **Current checkout** shows the selected branch and other existing Git worktrees. Choosing a worktree changes the project folder for this new chat. Existing chats stay in their original folders.
+- **Attach files** accepts files from the picker, clipboard or drag and drop on desktop and web. Attach up to four PNG, JPEG, WebP or UTF-8 text files per message, with a combined limit of 4 MiB and a text limit of 128 KiB. Remove files before using the terminal launcher. File contents go to the selected provider when you send.
+- **Ask before edits** keeps one-time edit reviews. **Read only** removes Claude's editing tools and blocks edit approvals for Claude and Codex. Antigravity offers **Deny edit requests** under its own CLI sandbox. Permission changes apply on the next message and persist for follow-ups.
+- **Fable** uses Claude Code's `fable` model alias. Access depends on the local Claude account.
+
 Find pending questions and edits under **Needs you**. Inspect each proposed change before choosing **Allow once** or **Deny**. **Stop** interrupts the current turn. Completed edits remain in place. Open a conversation under **Chats** or choose **Open chat** from History. If the daemon restarted during work, review the project, enter a new message and choose **Resume & send**.
 
 Open **Changes** for the [chat workspace](docs/17-chat-workspace.md). Review staged and unstaged changes, open **Context** for memory and orchestration, or choose **Handoff** to review a message for the other agent. The terminal icon opens a shell drawer in the chat folder.

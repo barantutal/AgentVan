@@ -117,7 +117,7 @@ export interface ProjectDTO {
   lastActivityAt: string | null;
 }
 
-export type * from './chat.ts';
+export * from './chat.ts';
 import type { ChatAgent, ChatRequest, ChatSummary } from './chat.ts';
 
 export interface StateSnapshot {
@@ -191,6 +191,7 @@ export interface SummarizeRequest {
 
 /** Models selectable in settings; values are `claude --model` aliases */
 export const MODEL_CHOICES: ReadonlyArray<{ value: string; label: string }> = [
+  { value: 'fable', label: 'Fable' },
   { value: 'opus', label: 'Opus' },
   { value: 'sonnet', label: 'Sonnet' },
   { value: 'haiku', label: 'Haiku' },

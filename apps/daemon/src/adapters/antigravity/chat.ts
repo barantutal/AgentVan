@@ -1,3 +1,4 @@
+import type { ChatImage } from '../../chat/attachments.ts';
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { createInterface } from 'node:readline';
@@ -6,7 +7,7 @@ import type { ChatEvent, ChatProvider } from '../../chat/service.ts';
 
 // ACP uses JSON-RPC over stdio. Never advertise client filesystem, terminal or authentication services.
 export function antigravityProtocol(chat: ChatSummary, text: string, send: (data: object) => void,
-  emit: (event: ChatEvent) => void) {
+  emit: (event: ChatEvent) => void, images: ChatImage[] = []) {
   let sessionId = chat.sessionId;
   let stage: 'init' | 'session' | 'model' | 'prompt' = 'init';
   let stopped = false;
@@ -22,7 +23,8 @@ export function antigravityProtocol(chat: ChatSummary, text: string, send: (data
   };
   const prompt = () => {
     stage = 'prompt';
-    call('session/prompt', { sessionId, prompt: [{ type: 'text', text }] });
+    const pictures = images.map(({ mime, data }) => ({ type: 'image', mimeType: mime, data }));
+    call('session/prompt', { sessionId, prompt: [{ type: 'text', text }, ...pictures] });
   };
 
   function permission(id: number | string, p: any) {
@@ -92,6 +94,9 @@ export function antigravityProtocol(chat: ChatSummary, text: string, send: (data
     if (stage === 'init') {
       if (result?.protocolVersion !== 1 || !result.agentCapabilities?.loadSession)
         return finish('This Antigravity version lacks ACP session support. Use the terminal.');
+      if (images.length && result.agentCapabilities.promptCapabilities?.image !== true) {
+        return finish('This Antigravity installation does not accept images. Send text or choose another agent.');
+      }
       stage = 'session';
       call(sessionId ? 'session/load' : 'session/new', { cwd: chat.cwd, mcpServers: [], sessionId });
     } else if (stage === 'session') {
@@ -126,7 +131,7 @@ export function antigravityProtocol(chat: ChatSummary, text: string, send: (data
 }
 
 export function antigravityChat(bin: string): ChatProvider {
-  return (chat, _resume, text, emit) => {
+  return (chat, _resume, text, emit, images) => {
     const env = { ...process.env };
     for (const key of Object.keys(env)) {
       if (/^(AGENTVAN_|GEMINI_API_KEY|GOOGLE_API_KEY|GOOGLE_GENAI_USE_|GOOGLE_APPLICATION_CREDENTIALS)/.test(key)) delete env[key];
@@ -143,7 +148,7 @@ export function antigravityChat(bin: string): ChatProvider {
     const lines = createInterface({ input: child.stdout });
     const rpc = antigravityProtocol(chat, text, data => {
       if (!closed) child.stdin.write(JSON.stringify(data) + '\n');
-    }, emit);
+    }, emit, images);
     lines.on('line', line => {
       if (closed) return;
       try { rpc.receive(JSON.parse(line)); } catch { lost(); }
