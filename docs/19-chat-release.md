@@ -1,16 +1,16 @@
-# 19 — AgentVan 1.0 release candidate
+# 19 — AgentVan 1.0 upgrade and recovery
 
-**Phase 5 · 1.0.0-rc.3 · 2026-12-21** · [Roadmap](13-agentvan-1.md)
+**Phase 5 · 1.0.0 · 2026-12-22** · [Roadmap](13-agentvan-1.md)
 
-RC3 brings back the dedicated Terminals sidebar, transcript loading, the Memory creation shortcut and grouped agent settings. Find macOS sleep controls in **Settings → General**. New desktop and web Claude chats preselect **Full** tools and ask before the first send. Select **Files** for phone follow-ups. See [Claude tool profiles](16-chat-providers.md#claude-tool-profiles).
+AgentVan 1.0 adds project chats for Claude Code and Codex on desktop, web and paired phones. You can archive and restore conversations, review tool requests and answer questions. See the [Chat guide](../README.md#chat) for permission controls and limits.
 
-RC2 groups chats by project and lets you archive and restore them. Claude Code and Codex support tool profiles, scoped approvals and interactive questions. Paired phones can start and follow chats in shared projects. See the [Chat guide](../README.md#chat) for permission controls and limits.
+New desktop and web chats preselect **Full** tools and ask for confirmation before the first send. To continue a Claude chat from your phone, choose **Files**. See [Claude tool profiles](16-chat-providers.md#claude-tool-profiles) and [Codex tool profiles](16-chat-providers.md#codex-tool-profiles).
 
 **Current scope update:** Antigravity is no longer a Chat provider and remains available through the terminal. Existing Antigravity chats are preserved for reading and handoff, but cannot be continued. The release-candidate test observations below are historical and are not claims of current Chat support.
 
 ## Starting a session
 
-The first snapshot supplies the saved preferences and detected chat agents together. A workspace with no open terminals starts in the composer when the default agent supports Chat and the All sessions filter is selected. Opening the composer launches no provider process.
+When Chat is the default and the selected agent supports it, a workspace with no open terminals and the All sessions filter selected reopens the last chat on this device. If that chat is archived or missing, the workspace opens a blank composer. Opening the composer launches no provider process.
 
 | Action | Result |
 | --- | --- |
@@ -33,6 +33,8 @@ Choose **Settings → Agents → New session defaults → Open new sessions in �
 5. For a UI rollback, switch the preference to Terminal. For a binary downgrade, keep the upgraded profile intact and use a separate pre-upgrade backup with the earlier build. Older builds do not manage the new chat tables.
 
 ## Verification
+
+**1.0.0 checks.** On Node 22.22.0, `npm run check` passed type checking, the web and phone production builds and all 358 tests (329 daemon, 5 desktop and 24 web). `npm pack -w agentvan` produced `agentvan-1.0.0.tgz`. The live provider and upgrade checks below were performed on earlier candidates.
 
 **RC3 checks.** Node 22 passed type checking, web and phone builds and 355 tests (328 daemon, 5 desktop and 22 web). Chromium and WebKit checks used the production web bundle with simulated API responses. They covered keyboard navigation and narrow layouts in Settings, Claude tool selection and confirmation, terminal navigation, memory naming, orchestration options and loading older transcript entries.
 
@@ -61,4 +63,4 @@ Choose **Settings → Agents → New session defaults → Open new sessions in �
 
 **Session continuation.** Claude Code and Codex recalled a test marker from separate native forks. The preview displays the 12 most recent indexed messages, clipped at 4,000 characters each. The first message checks the indexed session, folder, provider and revision before asking the CLI to fork. A fork keeps a local display snapshot. Follow-ups resume the new ID. An edited summary sent to another agent omitted the prior messages and preserved the original terminal.
 
-See the [provider capability matrix](18-chat-mobile.md) for tested versions, limits and phone controls. Before publishing, repeat the package checks on the remaining targets, complete signing and distribution checks, and keep Gemini in Terminal until live authentication and interaction tests pass.
+See the [provider capability matrix](18-chat-mobile.md) for tested versions, limits and phone controls. The [release workflow](../.github/workflows/release.yml) packages the CLI and Linux and macOS apps, verifies macOS signatures and publishes checksums with the downloads.

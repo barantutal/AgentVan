@@ -38,7 +38,7 @@ Run every coding agent session from a single browser tab or standalone Electron 
 
 ## Quick Start
 
-This checkout contains **AgentVan 1.0.0-rc.3**, the third release candidate for 1.0. To try it alongside an existing installation, run `npm run desktop:preview` after installing dependencies. The installation commands below track published releases. See the [upgrade and recovery guide](docs/19-chat-release.md).
+**AgentVan 1.0.0** adds project chats for Claude Code and Codex. Before upgrading from 0.x, [back up your profile and review the recovery steps](docs/19-chat-release.md#upgrade-and-recovery).
 
 ### Install on macOS via Homebrew (Recommended)
 

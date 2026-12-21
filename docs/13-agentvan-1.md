@@ -1,6 +1,6 @@
 # 13 — AgentVan 1.0
 
-**Phase 5 · 1.0.0-rc.3 · Gemini in Terminal · 2026-12-21** · Expands [feature 11 in the original plan](../PLAN.md#53-high-effort). Phase numbers below apply only to 1.0.
+**Phase 5 · 1.0.0 · Gemini in Terminal · 2026-12-22** · Expands [feature 11 in the original plan](../PLAN.md#53-high-effort). Phase numbers below apply only to 1.0.
 
 **Current scope update:** Antigravity Chat support has been removed. Antigravity remains available in terminal mode; existing Antigravity chats remain readable but cannot be continued. The phase notes below preserve the original release-candidate test history.
 
@@ -56,7 +56,7 @@ Run the same capability tests for Gemini and Antigravity. Enable each verified c
 
 ### 5 · Switch the default and release
 
-**Release candidate 3** — [Default selection, upgrade and rollback checks](19-chat-release.md). Chat is available with Claude Code and Codex on desktop, web and paired phones.
+**AgentVan 1.0.0** — [Default selection, upgrade and rollback checks](19-chat-release.md). Chat is available with Claude Code and Codex on desktop, web and paired phones.
 
 Test upgrades using a copy of an existing profile. Validate search, history, memory, worktrees, terminal grid, shell sessions and reconnect on web and packaged desktop. Run `npm run check` and record live-provider smoke tests separately.
 
