@@ -884,7 +884,7 @@ function Rail({ view }: { view: RailView }) {
   );
   const pending = usePendingCount();
   const theme = useThemePref();
-  const setSettingsOpen = useStore((s) => s.setSettingsOpen);
+  const setSettingsTab = useStore((s) => s.setSettingsTab);
   const setShortcutsOpen = useStore((s) => s.setShortcutsOpen);
 
   const navItems: Array<{
@@ -1010,7 +1010,7 @@ function Rail({ view }: { view: RailView }) {
       </button>
       <button
         type="button"
-        onClick={() => setSettingsOpen(true)}
+        onClick={() => setSettingsTab('sessions')}
         aria-label="Settings"
         title="Settings"
         className={railButton}

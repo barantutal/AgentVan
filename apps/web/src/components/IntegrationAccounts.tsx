@@ -68,8 +68,8 @@ export function IntegrationAccounts() {
     finally { setBusy(false); }
   };
 
-  return <details className="space-y-3 border-t border-border pt-3">
-    <summary className="cursor-pointer text-[13px] font-medium">Connected accounts{data ? ` (${data.accounts.length})` : ''}</summary>
+  return <section className="space-y-3">
+    <h3 className="text-[13px] font-semibold">Connected accounts{data ? ` (${data.accounts.length})` : ''}</h3>
     {data?.accounts.map(account => <div key={account.id} className="flex items-center gap-2 rounded-md border border-border px-2.5 py-2">
       <div className="min-w-0 flex-1 break-words">
         <p className="text-xs font-medium">{account.label}</p>
@@ -85,19 +85,19 @@ export function IntegrationAccounts() {
         <button type="button" className={button} onClick={() => setFlow(undefined)}>Back</button>
       </div>
       {opened && <p className="mt-2 text-muted" role="status">Waiting for approval in your browser…</p>}
-    </div> : <form className="space-y-2" onSubmit={e => { e.preventDefault(); void connect(); }}>
+    </div> : <form className="grid gap-3 sm:grid-cols-2" onSubmit={e => { e.preventDefault(); void connect(); }}>
       <label className="block text-xs">Service<select className={field} value={provider} disabled={busy} onChange={e => {
         setProvider(e.target.value as IntegrationProvider); setClientId(''); setClientSecret(''); setError('');
       }}>
         {Object.entries(INTEGRATION_PROVIDERS).map(([key, name]) => <option key={key} value={key}>{name}</option>)}
       </select></label>
-      {provider === 'slack' ? <p className="break-all text-[11px] text-muted">Enable PKCE and the <code>search:read</code> user scope in your Slack app. Register <code>{data?.slackRedirectUri ?? 'the AgentVan callback URL'}</code> as its redirect URL.</p>
-        : <p className="text-[11px] text-muted">Use a Google Cloud <strong>Desktop app</strong> OAuth client with the {INTEGRATION_PROVIDERS[provider]} API enabled.</p>}
       <label className="block text-xs">Account name (optional)<input className={field} maxLength={80} value={label} onChange={e => setLabel(e.target.value)} /></label>
+      {provider === 'slack' ? <p className="break-all text-[11px] text-muted sm:col-span-2">Enable PKCE and the <code>search:read</code> user scope in your Slack app. Register <code>{data?.slackRedirectUri ?? 'the AgentVan callback URL'}</code> as its redirect URL.</p>
+        : <p className="text-[11px] text-muted sm:col-span-2">Use a Google Cloud <strong>Desktop app</strong> OAuth client with the {INTEGRATION_PROVIDERS[provider]} API enabled.</p>}
       <label className="block text-xs">OAuth client ID<input className={field} required maxLength={512} autoComplete="off" value={clientId} onChange={e => setClientId(e.target.value)} /></label>
       {provider !== 'slack' && <label className="block text-xs">OAuth client secret<input className={field} type="password" required maxLength={512} autoComplete="off" value={clientSecret} onChange={e => setClientSecret(e.target.value)} /></label>}
-      <button type="submit" className={button} disabled={busy || !clientId.trim() || (provider !== 'slack' && !clientSecret.trim())}>Connect account</button>
+      <button type="submit" className={`${button} w-fit self-end`} disabled={busy || !clientId.trim() || (provider !== 'slack' && !clientSecret.trim())}>Connect account</button>
     </form>}
     {error && <p role="alert" className="text-xs text-error">{error}</p>}
-  </details>;
+  </section>;
 }

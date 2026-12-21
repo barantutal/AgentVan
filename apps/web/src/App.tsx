@@ -822,7 +822,7 @@ function Workspace() {
 export function App() {
   const auth = useStore((s) => s.auth);
   const launcher = useStore((s) => s.launcher);
-  const settingsOpen = useStore((s) => s.settingsOpen);
+  const settingsTab = useStore((s) => s.settingsTab);
   const shortcutsOpen = useStore((s) => s.shortcutsOpen);
   const setShortcutsOpen = useStore((s) => s.setShortcutsOpen);
   const waiting = useStore((s) => {
@@ -868,7 +868,7 @@ export function App() {
       // Holding the key down must not confirm the close by itself.
       if (e.repeat) return;
       const state = useStore.getState();
-      if (state.launcher || state.settingsOpen || state.shortcutsOpen || document.querySelector('dialog[open]')) return;
+      if (state.launcher || state.settingsTab || state.shortcutsOpen || document.querySelector('dialog[open]')) return;
       if (key === 't') {
         switch (currentView(state)) {
           case 'chat': state.activate(newChatPane()); break;
@@ -899,7 +899,7 @@ export function App() {
       <Workspace />
       {waiting > 0 && <MobilePending />}
       {launcher && <Launcher key={launcher.kind ?? launcher.resumeSessionId ?? `new:${launcher.note ?? ''}`} preset={launcher} />}
-      {settingsOpen && <SettingsDialog />}
+      {settingsTab && <SettingsDialog tab={settingsTab} />}
       {shortcutsOpen && <ShortcutsDialog onClose={() => setShortcutsOpen(false)} />}
     </div>
   );

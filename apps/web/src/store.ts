@@ -48,6 +48,7 @@ export type Pane =
 
 export type AgentTabFilter = 'all' | 'active' | 'pinned' | 'hidden';
 export type TabFilter = AgentTabFilter | 'terminals';
+export type SettingsTab = 'sessions' | 'summaries' | 'activity' | 'integrations' | 'mobile';
 export type RailView = 'chat' | 'sessions' | 'terminals' | 'orchestration' | 'memory';
 
 export function currentView({ active, tabFilter, selectedTabGroupId }: Pick<State, 'active' | 'tabFilter' | 'selectedTabGroupId'>): RailView {
@@ -113,7 +114,7 @@ interface State {
   /** View left behind when switching to the memory screen; reopened on return */
   stash: Pane | null;
   launcher: LauncherPreset | null;
-  settingsOpen: boolean;
+  settingsTab: SettingsTab | null;
   shortcutsOpen: boolean;
   /** Terminal whose close button is asking for confirmation; a second close request closes it */
   confirmClose: string | null;
@@ -175,7 +176,7 @@ interface State {
   /** Opens a new plain shell terminal (backed by tmux) and focuses it unless opened in a drawer. */
   openShellTerminal(cwd: string, background?: boolean): Promise<TerminalDTO>;
   openShellLauncher(): void;
-  setSettingsOpen(open: boolean): void;
+  setSettingsTab(tab: SettingsTab | null): void;
   setShortcutsOpen(open: boolean): void;
   /** First call asks for confirmation (expires after a few seconds); a second call closes the terminal. */
   requestClose(id: string): void;
@@ -346,7 +347,7 @@ export const useStore = create<State>((set, get) => ({
   lastShellTerminalId: null,
   stash: null,
   launcher: null,
-  settingsOpen: false,
+  settingsTab: null,
   shortcutsOpen: false,
   confirmClose: null,
   closing: {},
@@ -524,8 +525,8 @@ export const useStore = create<State>((set, get) => ({
     }
     set({ active });
   },
-  setSettingsOpen(settingsOpen) {
-    set({ settingsOpen });
+  setSettingsTab(settingsTab) {
+    set({ settingsTab });
   },
   setShortcutsOpen(shortcutsOpen) {
     set({ shortcutsOpen });
