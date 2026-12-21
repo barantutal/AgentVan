@@ -109,7 +109,7 @@ function GridSummary({
   ].filter((chip) => chip.count > 0);
   return (
     <div className="flex min-w-0 flex-1 flex-wrap items-center gap-3">
-      <h2 className="text-lg font-semibold">Open terminals</h2>
+      <h2 className="text-lg font-semibold">Open sessions</h2>
       <span className="text-xs tabular-nums text-faint">{terminals.length}</span>
       <div className="flex flex-wrap gap-1.5">
         {chips.map((chip) => (
@@ -236,7 +236,7 @@ function TerminalTab({
           <StatusDot session={session} />
         )}
         <span className="truncate">{title}</span>
-        {inPanel && <span title="Pinned to right panel" aria-label="Pinned to right panel" role="img">
+        {inPanel && <span title="Open in right panel" aria-label="Open in right panel" role="img">
           <Icon name="panel-right" size={13} className="text-accent" />
         </span>}
         {pinned && <span title="Pinned" aria-label="Pinned" role="img">
@@ -556,7 +556,7 @@ function Workspace() {
   ) : activeSession && active?.kind === 'session' && active.view === 'context' ? (
     <ContextInspector session={activeSession} />
   ) : activeSession ? (
-    <TranscriptView session={activeSession} find={activeFind} />
+    <TranscriptView key={JSON.stringify([activeSession.id, activeFind])} session={activeSession} find={activeFind} />
   ) : null;
   const chat = active?.kind === 'chat' ? active : inspector && stash?.kind === 'chat' ? stash : null;
   if (chat) return (
@@ -608,7 +608,7 @@ function Workspace() {
             <div
               ref={stripRef}
               role="tablist"
-              aria-label={isTerminalsTab ? 'Terminals' : 'Open terminals'}
+              aria-label={isTerminalsTab ? 'Shell terminals' : 'Open sessions'}
               onDragOver={handleStripDragOver}
               onDrop={handleStripDrop}
               onDragLeave={(e) => {
@@ -644,7 +644,18 @@ function Workspace() {
                   />
                 ))
               ) : (isTerminalsTab || agentTerminals.length > 0 || selectedGroup) && (
-                <span className="px-2 text-xs text-muted">{emptyMessage}</span>
+                <span className="flex items-center gap-2 px-2 text-xs text-muted">
+                  <span>{emptyMessage}</span>
+                  {!isTerminalsTab && (selectedGroup || tabFilter !== 'all') && shownTabs.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => selectFilter('all')}
+                      className="font-medium text-accent hover:underline"
+                    >
+                      Show all ({shownTabs.length})
+                    </button>
+                  )}
+                </span>
               )}
             </div>
             <button
@@ -718,7 +729,7 @@ function Workspace() {
         <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
           {inspector ?? (pinned && (showGrid ? gridTerminals.length === 0 : activeTerminal?.id === pinned.id) ? (
             <div className="m-auto p-4 text-center">
-              <p className="text-sm text-muted">This terminal is pinned to the right panel.</p>
+              <p className="text-sm text-muted">This terminal is open in the right panel.</p>
               <button type="button" onClick={openInMain} className="mt-2 rounded-md px-3 py-1.5 font-medium text-accent hover:bg-hover">
                 Open in main area
               </button>
@@ -779,7 +790,7 @@ function Workspace() {
           ) : (
             <div className="flex flex-1 items-center justify-center p-6">
               <div className="max-w-sm text-center">
-                <h1 className="text-xl font-semibold">No open terminals</h1>
+                <h1 className="text-xl font-semibold">No open sessions</h1>
                 <p className="mt-1.5 text-sm text-muted">
                   Start a new session, or pick one from the history on the left and resume it in the panel.
                 </p>

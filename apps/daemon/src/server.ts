@@ -445,7 +445,7 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
       if (!row?.transcriptPath) return reply.code(404).send({ error: 'No transcript.' });
       const adapter = adapters.get(row.agentKind);
       if (!adapter) return reply.code(404).send({ error: 'No adapter.' });
-      const limit = Math.min(1000, Math.max(1, Number(req.query.limit ?? 300) || 300));
+      const limit = Math.min(10_000, Math.max(1, Number(req.query.limit ?? 300) || 300));
       try {
         const window = await adapter.readItems(row.transcriptPath, { limit, around: req.query.around || undefined });
         return { sessionId: row.id, ...window };
