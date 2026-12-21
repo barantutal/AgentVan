@@ -152,7 +152,7 @@ Install with `npm install -g @openai/codex` and sign in via `codex login`. Choos
 
 ### Google Gemini CLI
 
-Install with `npm install -g @google/gemini-cli` and configure your Gemini API key in **Settings** (or export `GEMINI_API_KEY` / place it in `~/.gemini/.env`, or use Gemini CLI's local Google OAuth login). AgentVan sets `GEMINI_CLI_SYSTEM_DEFAULTS_PATH` for panel sessions to provide lifecycle hooks and memory MCP without editing `~/.gemini/settings.json`.
+Install with `npm install -g @google/gemini-cli` and configure your Gemini API key in **Settings → Integrations** (or export `GEMINI_API_KEY` / place it in `~/.gemini/.env`, or use Gemini CLI's local Google OAuth login). AgentVan sets `GEMINI_CLI_SYSTEM_DEFAULTS_PATH` for panel sessions to provide lifecycle hooks and memory MCP without editing `~/.gemini/settings.json`.
 
 If Gemini reports **Skipping system defaults** because it requires root-owned files, enable live status, mobile Continue, tool reviews and questions with the local hooks extension. Start AgentVan once, review `~/.agentvan/gemini-hooks/hooks/hooks.json`, then run the following command and confirm the link in Gemini.
 
@@ -178,7 +178,7 @@ Open **Orchestrator** from the left rail or **the terminal launcher → Open Orc
 4. Use **Steer agent** at any time to interrupt a running worker with updated guidance or queue instructions for its next turn. If an acceptance check fails on the integrated tree, the leader triages the failure and proposes a scoped repair within approved file boundaries.
 5. Inspect the final combined diff and passing check evidence, then click **Approve local delivery** to apply the patch to your working tree. Reopen **Previous runs** at any time to inspect or resume paused work.
 
-Optional **Connected accounts** (**Settings → Connected accounts**) let you authorize read-only Gmail, Google Calendar, and Slack OAuth integrations (encrypted locally) and grant specific agents lookup access per run. Full details and benchmark scripts: [docs/11-orchestration.md](docs/11-orchestration.md).
+Optional **Connected accounts** (**Settings → Integrations → Connected accounts**) let you authorize read-only Gmail, Google Calendar, and Slack OAuth integrations (encrypted locally) and grant specific agents lookup access per run. Full details and benchmark scripts: [docs/11-orchestration.md](docs/11-orchestration.md).
 
 ---
 
@@ -186,7 +186,7 @@ Optional **Connected accounts** (**Settings → Connected accounts**) let you au
 
 Run `npm run desktop:preview` to try this checkout alongside a running installation. It opens Electron on local port 4787 with a separate `~/.agentvan-chat-preview` profile and tmux socket. Automatic summaries and extraction start disabled. Both installations still use the same local CLI accounts, native transcripts and project files.
 
-**New session** opens Chat by default for supported agents. **Sessions → New CLI session** opens the terminal launcher directly. To change the default, use **Settings → New session defaults → Open new sessions in**. Existing chats, terminals and outstanding approvals stay in place.
+**New session** opens Chat by default for supported agents. **Sessions → New CLI session** opens the terminal launcher directly. To change the default, use **Settings → Sessions → New session defaults → Open new sessions in**. Existing chats, terminals and outstanding approvals stay in place.
 
 Open **Chats** for a blank conversation. Choose a folder from **Recent**, browse or type a path, then select Claude Code or Codex and a model. The agent and model stay with the conversation. Press **Enter** to send and **Shift + Enter** for another line. Chat uses local CLI accounts. Codex requires a ChatGPT login. Gemini and Antigravity open the interactive terminal launcher. Antigravity chats created by earlier versions remain readable but cannot be continued in Chat; continue in an Antigravity terminal session instead.
 
@@ -221,7 +221,7 @@ The draft omits tool calls and outputs, clips long messages, and masks recognize
 
 AgentVan summarizes completed and idle sessions, saves the result under `~/.agentvan/memory/projects/<project>/episodes/`, and displays it above the transcript. The summary covers goals, decisions, completed work and open items. AgentVan excludes raw tool outputs and masks recognized secrets.
 
-In **Settings → Session summaries & memory extraction**, choose Claude Code, Codex, Gemini CLI or Antigravity and a model. Set the idle delay (15 minutes by default) and choose whether to extract memory proposals. You can still request a summary manually when automatic summaries are off.
+In **Settings → Summaries & memory**, choose Claude Code, Codex, Gemini CLI or Antigravity and a model. Set the idle delay (15 minutes by default) and choose whether to extract memory proposals. You can still request a summary manually when automatic summaries are off.
 
 ### Find a past decision
 
@@ -442,7 +442,7 @@ For phone access use the [separate mobile listener](#mobile-approvals). Keep por
 | `AGENTVAN_PORT` | `4777` | Local port the daemon listens on (`127.0.0.1` only) |
 | `AGENTVAN_HOME` | `~/.agentvan` | Directory for `agentvan.db`, `token`, `memory/`, and generated plugin configs |
 | `AGENTVAN_TMUX_SOCKET` | `agentvan` | Dedicated `tmux -L` socket name for panel terminals |
-| `AGENTVAN_SUMMARIES` | `on` | Initial default for automatic background session summaries; set to `off` to start with them disabled (manual summarizing stays available). Overridden by **Settings → Summaries** once saved |
+| `AGENTVAN_SUMMARIES` | `on` | Initial default for automatic background session summaries; set to `off` to start with them disabled (manual summarizing stays available). Overridden by **Settings → Summaries & memory** once saved |
 | `AGENTVAN_SUMMARY_MODEL` | `haiku` | Initial model for summaries and proposal extraction, and the Claude Code fallback when the Settings model is left blank. Overridden by the CLI/model chosen in **Settings** once saved |
 | `AGENTVAN_EXTRACTION` | `on` | Initial default for automatic memory proposal extraction from summaries; set to `off` to start with it disabled. Overridden by **Settings** once saved |
 | `AGENTVAN_WEB_DIST` | `apps/web/dist` | Path to the built web panel assets served by the daemon |

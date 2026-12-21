@@ -12,10 +12,19 @@ import {
 } from '@agentvan/shared';
 import { useEffect, useRef, useState } from 'react';
 import { api } from '../api.ts';
-import { useStore } from '../store.ts';
+import { type SettingsTab, useStore } from '../store.ts';
+import { Icon } from './Icon.tsx';
 import { MobilePanel } from './MobilePanel.tsx';
 import { IntegrationAccounts } from './IntegrationAccounts.tsx';
 import { AGENTS, DISPLAY_MODES, MODES, PROFILES } from './Launcher.tsx';
+
+const tabs: ReadonlyArray<{ id: SettingsTab; label: string }> = [
+  { id: 'sessions', label: 'Sessions' },
+  { id: 'summaries', label: 'Summaries & memory' },
+  { id: 'activity', label: 'Activity' },
+  { id: 'integrations', label: 'Integrations' },
+  { id: 'mobile', label: 'Mobile approvals' },
+];
 
 const field = 'w-full rounded-md border border-border bg-bg px-2.5 py-1.5 text-[13px] text-text';
 const labelClass = 'mb-1 block text-xs font-medium text-muted';
@@ -52,10 +61,12 @@ function geminiKeyStatus(settings: SettingsDTO | null): string {
 }
 
 /** Dialog opened by the settings button at the bottom left. Choices are saved to the daemon immediately. */
-export function SettingsDialog() {
-  const close = () => useStore.getState().setSettingsOpen(false);
+export function SettingsDialog({ tab }: { tab: SettingsTab }) {
+  const setTab = useStore((s) => s.setSettingsTab);
+  const close = () => setTab(null);
   const storeSettings = useStore((s) => s.settings);
   const dialogRef = useRef<HTMLDialogElement>(null);
+  const selectedTabRef = useRef<HTMLButtonElement>(null);
   const [settings, setSettings] = useState<SettingsDTO | null>(storeSettings);
   const [agentStatuses, setAgentStatuses] = useState<AgentStatusDTO[] | null>(null);
   const [windowInput, setWindowInput] = useState(() =>
@@ -83,6 +94,10 @@ export function SettingsDialog() {
       (err: unknown) => setError(err instanceof Error ? err.message : 'Could not read settings.'),
     );
   }, []);
+
+  useEffect(() => {
+    selectedTabRef.current?.focus();
+  }, [tab]);
 
   const update = async (change: SettingsUpdateRequest) => {
     if (!settings) return;
@@ -165,6 +180,15 @@ export function SettingsDialog() {
     agentStatuses?.find((a) => a.kind === settings.summaryProvider)?.installed === false;
   const anySummarizerInstalled = agentStatuses ? agentStatuses.some((a) => a.installed) : true;
 
+  // Keep forms, phone pairing and account authorization alive across tab changes.
+  const panel = (id: SettingsTab) => ({
+    id: `settings-panel-${id}`,
+    role: 'tabpanel',
+    'aria-labelledby': `settings-tab-${id}`,
+    hidden: tab !== id,
+    className: 'min-h-0 flex-1 space-y-5 overflow-y-auto p-4 sm:p-6',
+  });
+
   return (
     <dialog
       ref={dialogRef}
@@ -172,413 +196,464 @@ export function SettingsDialog() {
       onClick={(e) => {
         if (e.target === dialogRef.current) close(); // click on the backdrop
       }}
-      className="m-auto max-h-[calc(100dvh-32px)] w-[min(440px,calc(100vw-32px))] overflow-auto rounded-xl border border-border bg-panel p-0 text-text shadow-2xl backdrop:bg-black/50"
+      aria-labelledby="settings-title"
+      className="m-auto h-[min(580px,calc(100dvh-32px))] w-[min(800px,calc(100vw-32px))] overflow-hidden rounded-xl border border-border bg-panel p-0 text-text shadow-2xl backdrop:bg-black/50"
     >
-      <div className="flex flex-col gap-3.5 p-5">
-        <h2 className="text-[15px] font-semibold">Settings</h2>
+      <div className="flex h-full flex-col">
+        <header className="flex shrink-0 items-center justify-between px-4 pt-4 sm:px-6">
+          <h2 id="settings-title" className="text-base font-semibold">Settings</h2>
+          <button
+            type="button"
+            aria-label="Close"
+            onClick={close}
+            className="-mr-2 flex size-8 items-center justify-center rounded-md text-faint hover:bg-raised hover:text-text"
+          >
+            <Icon name="close" size={16} />
+          </button>
+        </header>
+        <div
+          role="tablist"
+          aria-label="Settings"
+          className="tab-strip flex shrink-0 gap-4 overflow-x-auto border-b border-border px-4 sm:gap-6 sm:px-6"
+        >
+          {tabs.map(({ id, label }, index) => (
+            <button
+              key={id}
+              id={`settings-tab-${id}`}
+              type="button"
+              role="tab"
+              aria-selected={tab === id}
+              aria-controls={`settings-panel-${id}`}
+              tabIndex={tab === id ? 0 : -1}
+              ref={tab === id ? selectedTabRef : null}
+              onClick={() => setTab(id)}
+              onKeyDown={(e) => {
+                let next: number;
+                switch (e.key) {
+                  case 'ArrowRight': next = (index + 1) % tabs.length; break;
+                  case 'ArrowLeft': next = (index + tabs.length - 1) % tabs.length; break;
+                  case 'Home': next = 0; break;
+                  case 'End': next = tabs.length - 1; break;
+                  default: return;
+                }
+                e.preventDefault();
+                setTab(tabs[next]!.id);
+              }}
+              className="shrink-0 border-b-2 border-transparent py-3 text-[13px] font-medium text-muted hover:text-text focus-visible:-outline-offset-2 aria-selected:border-accent aria-selected:text-accent"
+            >
+              {label}
+            </button>
+          ))}
+        </div>
 
-        <fieldset>
-          <legend className="mb-1.5 text-[13px] font-medium">New session defaults</legend>
-          <div className="grid grid-cols-2 gap-3">
-            <SettingSelect
-              id="settings-launch-surface"
-              label="Open new sessions in"
-              value={settings?.launchSurface}
-              disabled={!settings?.launchSurface || saving}
-              options={[{ value: 'chat', label: 'Chat' }, { value: 'terminal', label: 'Terminal' }]}
-              onChange={(value) => void update({ launchSurface: value as SettingsDTO['launchSurface'] })}
-            />
-            <SettingSelect
-              id="settings-launch-agent"
-              label="Agent"
-              value={settings?.launchAgent}
-              disabled={!settings || saving}
-              options={AGENTS}
-              onChange={(value) => void update({ launchAgent: value as SettingsDTO['launchAgent'] })}
-            />
-            <SettingSelect
-              id="settings-launch-mode"
-              label="Permission mode"
-              value={settings?.launchPermissionMode}
-              disabled={!settings || saving}
-              options={MODES[settings?.launchAgent ?? 'claude-code']}
-              onChange={(value) =>
-                void update({ launchPermissionMode: value as SettingsDTO['launchPermissionMode'] })
-              }
-            />
-            <SettingSelect
-              id="settings-launch-model"
-              label="Claude Code model"
-              value={settings?.launchModel}
-              disabled={!settings || saving}
-              options={[...MODEL_CHOICES, { value: '', label: 'CLI default' }]}
-              onChange={(value) => void update({ launchModel: value })}
-            />
-            <SettingSelect
-              id="settings-launch-effort"
-              label="Claude Code effort"
-              value={settings?.launchEffort}
-              disabled={!settings || saving}
-              options={[...EFFORT_CHOICES, { value: '', label: 'CLI default' }]}
-              onChange={(value) => void update({ launchEffort: value })}
-            />
-            <SettingSelect
-              id="settings-launch-profile"
-              label="Claude Code load profile"
-              value={settings?.launchProfile}
-              disabled={!settings || saving}
-              options={PROFILES.map((p) => ({ value: p.value, label: `${p.label} (~${p.tokens} tokens)` }))}
-              onChange={(value) => void update({ launchProfile: value as SettingsDTO['launchProfile'] })}
-            />
-            <SettingSelect
-              id="settings-launch-codex-display"
-              label="Codex display"
-              value={settings?.launchCodexDisplayMode}
-              disabled={!settings || saving}
-              options={DISPLAY_MODES}
-              onChange={(value) =>
-                void update({ launchCodexDisplayMode: value as SettingsDTO['launchCodexDisplayMode'] })
-              }
-            />
-          </div>
-          <p className="mt-1.5 text-[11.5px] leading-snug text-faint">
-            Chat uses the selected agent and Claude Code model. Gemini and agents without Chat support open in Terminal.
-            Permission mode, effort, load profile and Codex display apply to Terminal only.
-            {settings && (
-              <> {PROFILES.find((p) => p.value === settings.launchProfile)?.hint}</>
-            )}
-          </p>
-        </fieldset>
-
-        <fieldset>
-          <legend className="mb-1.5 text-[13px] font-medium">Session summaries &amp; memory extraction</legend>
-          <div className="flex flex-col gap-2">
-            <label className="flex items-center gap-2 text-[13px]">
-              <input
-                type="checkbox"
-                checked={settings?.summaryAuto ?? true}
-                disabled={!settings || saving}
-                onChange={(e) => void update({ summaryAuto: e.target.checked })}
-                className="size-3.5 shrink-0 accent-accent disabled:opacity-60"
-              />
-              Automatically summarize ended and idle sessions
-            </label>
-            <label className="flex items-center gap-2 text-[13px]">
-              <input
-                type="checkbox"
-                checked={settings?.memoryAutoExtract ?? true}
-                disabled={!settings || saving}
-                onChange={(e) => void update({ memoryAutoExtract: e.target.checked })}
-                className="size-3.5 shrink-0 accent-accent disabled:opacity-60"
-              />
-              Extract memory proposals from session summaries
-            </label>
-          </div>
-
-          <div className="mt-2.5 grid grid-cols-2 gap-3">
-            <SettingSelect
-              id="settings-summary-provider"
-              label="Summarizer CLI"
-              value={settings?.summaryProvider}
-              disabled={!settings || saving}
-              options={summaryProviderOptions}
-              onChange={(value) => void update({ summaryProvider: value as SummaryProvider })}
-            />
-            {settings?.summaryProvider === 'claude-code' ? (
+        <div {...panel('sessions')}>
+          <fieldset className="min-w-0">
+            <legend className="mb-3 text-[13px] font-semibold">New session defaults</legend>
+            <div className="grid gap-3 sm:grid-cols-2">
               <SettingSelect
-                id="settings-summary-model"
-                label="Summarizer model"
-                value={settings.summaryModel}
-                disabled={saving}
-                options={[{ value: '', label: 'Default (Haiku)' }, ...MODEL_CHOICES]}
-                onChange={(value) => void update({ summaryModel: value })}
+                id="settings-launch-surface"
+                label="Open new sessions in"
+                value={settings?.launchSurface}
+                disabled={!settings?.launchSurface || saving}
+                options={[{ value: 'chat', label: 'Chat' }, { value: 'terminal', label: 'Terminal' }]}
+                onChange={(value) => void update({ launchSurface: value as SettingsDTO['launchSurface'] })}
               />
-            ) : (
-              <div>
-                <label htmlFor="settings-summary-model" className={labelClass}>
-                  Summarizer model
-                </label>
-                <div className="flex gap-1.5">
-                  <input
-                    id="settings-summary-model"
-                    type="text"
-                    value={summaryModelInput}
-                    disabled={!settings || saving}
-                    onChange={(e) => setSummaryModelInput(e.target.value)}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter') {
-                        e.preventDefault();
-                        void commitSummaryModel();
-                      }
-                    }}
-                    onBlur={() => void commitSummaryModel()}
-                    placeholder="Provider default"
-                    className={`${field} min-w-0 flex-1 font-mono text-xs disabled:opacity-60`}
-                  />
-                  {summaryModelDirty && (
-                    <button
-                      type="button"
-                      disabled={saving}
-                      onClick={() => void commitSummaryModel()}
-                      className="shrink-0 rounded-md border border-border bg-raised px-2 py-1 text-xs font-medium text-text hover:bg-hover disabled:opacity-50"
-                    >
-                      Save
-                    </button>
-                  )}
-                </div>
-              </div>
-            )}
-          </div>
+              <SettingSelect
+                id="settings-launch-agent"
+                label="Agent"
+                value={settings?.launchAgent}
+                disabled={!settings || saving}
+                options={AGENTS}
+                onChange={(value) => void update({ launchAgent: value as SettingsDTO['launchAgent'] })}
+              />
+              <SettingSelect
+                id="settings-launch-mode"
+                label="Permission mode"
+                value={settings?.launchPermissionMode}
+                disabled={!settings || saving}
+                options={MODES[settings?.launchAgent ?? 'claude-code']}
+                onChange={(value) =>
+                  void update({ launchPermissionMode: value as SettingsDTO['launchPermissionMode'] })
+                }
+              />
+              <SettingSelect
+                id="settings-launch-codex-display"
+                label="Codex display"
+                value={settings?.launchCodexDisplayMode}
+                disabled={!settings || saving}
+                options={DISPLAY_MODES}
+                onChange={(value) =>
+                  void update({ launchCodexDisplayMode: value as SettingsDTO['launchCodexDisplayMode'] })
+                }
+              />
+            </div>
+            <p className="mt-1.5 text-[11.5px] leading-snug text-faint">
+              Chat uses the selected agent and Claude Code model. Gemini and agents without Chat support open in Terminal.
+              Permission mode, effort, load profile and Codex display apply to Terminal only.
+            </p>
+          </fieldset>
 
-          <div className="mt-2.5">
-            <label htmlFor="settings-summary-idle" className={labelClass}>
-              Summarize idle sessions after
+          <fieldset className="min-w-0">
+            <legend className="mb-3 text-[13px] font-semibold">Claude Code</legend>
+            <div className="grid gap-3 sm:grid-cols-3">
+              <SettingSelect
+                id="settings-launch-model"
+                label="Model"
+                value={settings?.launchModel}
+                disabled={!settings || saving}
+                options={[...MODEL_CHOICES, { value: '', label: 'CLI default' }]}
+                onChange={(value) => void update({ launchModel: value })}
+              />
+              <SettingSelect
+                id="settings-launch-effort"
+                label="Effort"
+                value={settings?.launchEffort}
+                disabled={!settings || saving}
+                options={[...EFFORT_CHOICES, { value: '', label: 'CLI default' }]}
+                onChange={(value) => void update({ launchEffort: value })}
+              />
+              <SettingSelect
+                id="settings-launch-profile"
+                label="Load profile"
+                value={settings?.launchProfile}
+                disabled={!settings || saving}
+                options={PROFILES.map((p) => ({ value: p.value, label: `${p.label} (~${p.tokens} tokens)` }))}
+                onChange={(value) => void update({ launchProfile: value as SettingsDTO['launchProfile'] })}
+              />
+            </div>
+            <p className="mt-1.5 text-[11.5px] leading-snug text-faint">
+              {PROFILES.find((p) => p.value === settings?.launchProfile)?.hint}
+            </p>
+          </fieldset>
+        </div>
+
+        <div {...panel('summaries')}>
+          <fieldset className="min-w-0">
+            <legend className="mb-3 text-[13px] font-semibold">Session summaries &amp; memory extraction</legend>
+            <div className="flex flex-col gap-2">
+              <label className="flex items-center gap-2 text-[13px]">
+                <input
+                  type="checkbox"
+                  checked={settings?.summaryAuto ?? true}
+                  disabled={!settings || saving}
+                  onChange={(e) => void update({ summaryAuto: e.target.checked })}
+                  className="size-3.5 shrink-0 accent-accent disabled:opacity-60"
+                />
+                Automatically summarize ended and idle sessions
+              </label>
+              <label className="flex items-center gap-2 text-[13px]">
+                <input
+                  type="checkbox"
+                  checked={settings?.memoryAutoExtract ?? true}
+                  disabled={!settings || saving}
+                  onChange={(e) => void update({ memoryAutoExtract: e.target.checked })}
+                  className="size-3.5 shrink-0 accent-accent disabled:opacity-60"
+                />
+                Extract memory proposals from session summaries
+              </label>
+            </div>
+
+            <div className="mt-2.5 grid gap-3 sm:grid-cols-2">
+              <SettingSelect
+                id="settings-summary-provider"
+                label="Summarizer CLI"
+                value={settings?.summaryProvider}
+                disabled={!settings || saving}
+                options={summaryProviderOptions}
+                onChange={(value) => void update({ summaryProvider: value as SummaryProvider })}
+              />
+              {settings?.summaryProvider === 'claude-code' ? (
+                <SettingSelect
+                  id="settings-summary-model"
+                  label="Summarizer model"
+                  value={settings.summaryModel}
+                  disabled={saving}
+                  options={[{ value: '', label: 'Default (Haiku)' }, ...MODEL_CHOICES]}
+                  onChange={(value) => void update({ summaryModel: value })}
+                />
+              ) : (
+                <div>
+                  <label htmlFor="settings-summary-model" className={labelClass}>
+                    Summarizer model
+                  </label>
+                  <div className="flex gap-1.5">
+                    <input
+                      id="settings-summary-model"
+                      type="text"
+                      value={summaryModelInput}
+                      disabled={!settings || saving}
+                      onChange={(e) => setSummaryModelInput(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') {
+                          e.preventDefault();
+                          void commitSummaryModel();
+                        }
+                      }}
+                      onBlur={() => void commitSummaryModel()}
+                      placeholder="Provider default"
+                      className={`${field} min-w-0 flex-1 font-mono text-xs disabled:opacity-60`}
+                    />
+                    {summaryModelDirty && (
+                      <button
+                        type="button"
+                        disabled={saving}
+                        onClick={() => void commitSummaryModel()}
+                        className="shrink-0 rounded-md border border-border bg-raised px-2 py-1 text-xs font-medium text-text hover:bg-hover disabled:opacity-50"
+                      >
+                        Save
+                      </button>
+                    )}
+                  </div>
+                </div>
+              )}
+            </div>
+
+            <div className="mt-2.5">
+              <label htmlFor="settings-summary-idle" className={labelClass}>
+                Summarize idle sessions after
+              </label>
+              <div className="flex items-center gap-2">
+                <input
+                  id="settings-summary-idle"
+                  type="number"
+                  min={MIN_SUMMARY_IDLE_MINUTES}
+                  max={MAX_SUMMARY_IDLE_MINUTES}
+                  step={1}
+                  value={summaryIdleInput}
+                  disabled={!settings || saving || !settings.summaryAuto}
+                  onChange={(e) => {
+                    setSummaryIdleInput(e.target.value);
+                    if (error) setError(null);
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      void commitSummaryIdle();
+                    }
+                  }}
+                  onBlur={() => void commitSummaryIdle()}
+                  className={`${field} min-w-0 max-w-24 tabular-nums disabled:opacity-60`}
+                />
+                <span className="text-xs text-muted">minutes</span>
+                <button
+                  type="button"
+                  disabled={!settings || saving || !settings.summaryAuto || !summaryIdleDirty || parsedSummaryIdle === null}
+                  onClick={() => void commitSummaryIdle()}
+                  className="shrink-0 rounded-md border border-border bg-raised px-3 py-1.5 text-xs font-medium text-text hover:bg-hover disabled:opacity-50"
+                >
+                  Save
+                </button>
+              </div>
+            </div>
+
+            {(selectedProviderMissing || !anySummarizerInstalled) && (
+              <p role="alert" className="mt-2 text-[11.5px] leading-snug text-attention">
+                {selectedProviderMissing
+                  ? 'The selected summarizer CLI is not detected on PATH. Switch to Auto or an installed CLI.'
+                  : 'No supported coding agent CLI (claude, codex, gemini, or agy) was detected on PATH.'}
+              </p>
+            )}
+            <p className="mt-1.5 text-[11.5px] leading-snug text-faint">
+              Works with any installed CLI (Claude Code, Codex, Gemini CLI, or Antigravity). Manual summarization stays
+              available even when automatic summarization is turned off.
+            </p>
+          </fieldset>
+
+          <fieldset className="min-w-0">
+            <legend className="mb-3 text-[13px] font-semibold">"New session from summary"</legend>
+            <div className="grid gap-3 sm:grid-cols-2">
+              <div>
+                <label htmlFor="settings-handoff-model" className={labelClass}>
+                  Claude model
+                </label>
+                <select
+                  id="settings-handoff-model"
+                  value={settings?.handoffModel ?? ''}
+                  disabled={!settings || saving}
+                  onChange={(e) => void update({ handoffModel: e.target.value })}
+                  className={`${field} disabled:opacity-60`}
+                >
+                  {!settings && <option value="">Loading…</option>}
+                  {MODEL_CHOICES.map((m) => (
+                    <option key={m.value} value={m.value}>
+                      {m.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label htmlFor="settings-handoff-effort" className={labelClass}>
+                  Effort
+                </label>
+                <select
+                  id="settings-handoff-effort"
+                  value={settings?.handoffEffort ?? ''}
+                  disabled={!settings || saving}
+                  onChange={(e) => void update({ handoffEffort: e.target.value })}
+                  className={`${field} disabled:opacity-60`}
+                >
+                  {!settings && <option value="">Loading…</option>}
+                  {EFFORT_CHOICES.map((m) => (
+                    <option key={m.value} value={m.value}>
+                      {m.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
+            <p className="mt-1.5 text-[11.5px] leading-snug text-faint">
+              Used when Claude Code is selected (or first available under Auto) to write the handoff summary. When another
+              summarizer CLI is active, its configured summarizer model is used instead.
+            </p>
+          </fieldset>
+
+          <fieldset className="min-w-0">
+            <legend className="mb-3 text-[13px] font-semibold">Memory</legend>
+            <label className="flex items-center gap-2 text-[13px]">
+              <input
+                type="checkbox"
+                checked={settings?.memoryRequireApproval ?? true}
+                disabled={!settings || saving}
+                onChange={(e) => void update({ memoryRequireApproval: e.target.checked })}
+                className="size-3.5 shrink-0 accent-accent disabled:opacity-60"
+              />
+              Require approval before applying memory changes
+            </label>
+            <p className="mt-1.5 text-[11.5px] leading-snug text-faint">
+              When enabled, additions, edits and deletions from agents and session extraction wait in the review queue.
+              When disabled, they apply to active memory immediately; deleted entries are archived and can still be
+              restored.
+            </p>
+          </fieldset>
+        </div>
+
+        <div {...panel('activity')}>
+          <fieldset className="min-w-0">
+            <legend className="mb-3 text-[13px] font-semibold">Notifications</legend>
+            <div className="flex flex-col gap-1.5">
+              {(
+                [
+                  ['notifyAttention', 'When a session asks for permission, asks a question or fails'],
+                  ['notifyDone', 'When a session finishes its task'],
+                ] as const
+              ).map(([key, label]) => (
+                <label key={key} className="flex items-center gap-2 text-[13px]">
+                  <input
+                    type="checkbox"
+                    checked={settings?.[key] ?? false}
+                    disabled={!settings || saving}
+                    onChange={(e) => void update({ [key]: e.target.checked })}
+                    className="size-3.5 shrink-0 accent-accent disabled:opacity-60"
+                  />
+                  {label}
+                </label>
+              ))}
+            </div>
+            <p className="mt-1.5 text-[11.5px] leading-snug text-faint">
+              Not shown for the session you are looking at. When no panel is open, or the browser has not been allowed to
+              notify, desktop notifications come from the daemon instead.
+            </p>
+          </fieldset>
+
+          <fieldset className="min-w-0">
+            <legend className="mb-3 text-[13px] font-semibold">Active tabs</legend>
+            <label htmlFor="settings-active-tab-window" className={labelClass}>
+              Include recently active tabs
             </label>
             <div className="flex items-center gap-2">
               <input
-                id="settings-summary-idle"
+                id="settings-active-tab-window"
                 type="number"
-                min={MIN_SUMMARY_IDLE_MINUTES}
-                max={MAX_SUMMARY_IDLE_MINUTES}
+                min={MIN_ACTIVE_TAB_WINDOW_MINUTES}
+                max={MAX_ACTIVE_TAB_WINDOW_MINUTES}
                 step={1}
-                value={summaryIdleInput}
-                disabled={!settings || saving || !settings.summaryAuto}
+                value={windowInput}
+                disabled={!settings || saving}
                 onChange={(e) => {
-                  setSummaryIdleInput(e.target.value);
+                  setWindowInput(e.target.value);
                   if (error) setError(null);
                 }}
                 onKeyDown={(e) => {
                   if (e.key === 'Enter') {
                     e.preventDefault();
-                    void commitSummaryIdle();
+                    void commitWindow();
                   }
                 }}
-                onBlur={() => void commitSummaryIdle()}
-                className={`${field} w-24 tabular-nums disabled:opacity-60`}
+                onBlur={() => void commitWindow()}
+                className={`${field} min-w-0 max-w-24 tabular-nums disabled:opacity-60`}
               />
               <span className="text-xs text-muted">minutes</span>
               <button
                 type="button"
-                disabled={!settings || saving || !settings.summaryAuto || !summaryIdleDirty || parsedSummaryIdle === null}
-                onClick={() => void commitSummaryIdle()}
+                disabled={!settings || saving || !windowDirty || parsedWindow === null}
+                onClick={() => void commitWindow()}
                 className="shrink-0 rounded-md border border-border bg-raised px-3 py-1.5 text-xs font-medium text-text hover:bg-hover disabled:opacity-50"
               >
                 Save
               </button>
             </div>
-          </div>
-
-          {(selectedProviderMissing || !anySummarizerInstalled) && (
-            <p role="alert" className="mt-2 text-[11.5px] leading-snug text-attention">
-              {selectedProviderMissing
-                ? 'The selected summarizer CLI is not detected on PATH. Switch to Auto or an installed CLI.'
-                : 'No supported coding agent CLI (claude, codex, gemini, or agy) was detected on PATH.'}
+            <p className="mt-1.5 text-[11.5px] leading-snug text-faint">
+              The "Active tabs" filter shows currently working sessions as well as finished sessions active within this
+              window. Set to 0 to show only currently working sessions.
             </p>
-          )}
-          <p className="mt-1.5 text-[11.5px] leading-snug text-faint">
-            Works with any installed CLI (Claude Code, Codex, Gemini CLI, or Antigravity). Manual summarization stays
-            available even when automatic summarization is turned off.
-          </p>
-        </fieldset>
+          </fieldset>
+        </div>
 
-        <fieldset>
-          <legend className="mb-1.5 text-[13px] font-medium">"New session from summary"</legend>
-          <div className="grid grid-cols-2 gap-3">
-            <div>
-              <label htmlFor="settings-handoff-model" className={labelClass}>
-                Claude model
-              </label>
-              <select
-                id="settings-handoff-model"
-                value={settings?.handoffModel ?? ''}
+        <div {...panel('integrations')}>
+          <fieldset className="min-w-0">
+            <legend className="mb-3 text-[13px] font-semibold">Google Gemini API</legend>
+            <label htmlFor="settings-gemini-api-key" className={labelClass}>
+              API key
+            </label>
+            <div className="flex gap-2">
+              <input
+                id="settings-gemini-api-key"
+                type="password"
+                autoComplete="off"
+                value={geminiKeyInput}
                 disabled={!settings || saving}
-                onChange={(e) => void update({ handoffModel: e.target.value })}
-                className={`${field} disabled:opacity-60`}
-              >
-                {!settings && <option value="">Loading…</option>}
-                {MODEL_CHOICES.map((m) => (
-                  <option key={m.value} value={m.value}>
-                    {m.label}
-                  </option>
-                ))}
-              </select>
-            </div>
-            <div>
-              <label htmlFor="settings-handoff-effort" className={labelClass}>
-                Effort
-              </label>
-              <select
-                id="settings-handoff-effort"
-                value={settings?.handoffEffort ?? ''}
-                disabled={!settings || saving}
-                onChange={(e) => void update({ handoffEffort: e.target.value })}
-                className={`${field} disabled:opacity-60`}
-              >
-                {!settings && <option value="">Loading…</option>}
-                {EFFORT_CHOICES.map((m) => (
-                  <option key={m.value} value={m.value}>
-                    {m.label}
-                  </option>
-                ))}
-              </select>
-            </div>
-          </div>
-          <p className="mt-1.5 text-[11.5px] leading-snug text-faint">
-            Used when Claude Code is selected (or first available under Auto) to write the handoff summary. When another
-            summarizer CLI is active, its configured summarizer model is used instead.
-          </p>
-        </fieldset>
-
-        <fieldset>
-          <legend className="mb-1.5 text-[13px] font-medium">Notifications</legend>
-          <div className="flex flex-col gap-1.5">
-            {(
-              [
-                ['notifyAttention', 'When a session asks for permission, asks a question or fails'],
-                ['notifyDone', 'When a session finishes its task'],
-              ] as const
-            ).map(([key, label]) => (
-              <label key={key} className="flex items-center gap-2 text-[13px]">
-                <input
-                  type="checkbox"
-                  checked={settings?.[key] ?? false}
-                  disabled={!settings || saving}
-                  onChange={(e) => void update({ [key]: e.target.checked })}
-                  className="size-3.5 shrink-0 accent-accent disabled:opacity-60"
-                />
-                {label}
-              </label>
-            ))}
-          </div>
-          <p className="mt-1.5 text-[11.5px] leading-snug text-faint">
-            Not shown for the session you are looking at. When no panel is open, or the browser has not been allowed to
-            notify, desktop notifications come from the daemon instead.
-          </p>
-        </fieldset>
-
-        <fieldset>
-          <legend className="mb-1.5 text-[13px] font-medium">Memory</legend>
-          <label className="flex items-center gap-2 text-[13px]">
-            <input
-              type="checkbox"
-              checked={settings?.memoryRequireApproval ?? true}
-              disabled={!settings || saving}
-              onChange={(e) => void update({ memoryRequireApproval: e.target.checked })}
-              className="size-3.5 shrink-0 accent-accent disabled:opacity-60"
-            />
-            Require approval before applying memory changes
-          </label>
-          <p className="mt-1.5 text-[11.5px] leading-snug text-faint">
-            When enabled, additions, edits and deletions from agents and session extraction wait in the review queue.
-            When disabled, they apply to active memory immediately; deleted entries are archived and can still be
-            restored.
-          </p>
-        </fieldset>
-
-        <fieldset>
-          <legend className="mb-1.5 text-[13px] font-medium">Active tabs</legend>
-          <label htmlFor="settings-active-tab-window" className={labelClass}>
-            Include recently active tabs
-          </label>
-          <div className="flex items-center gap-2">
-            <input
-              id="settings-active-tab-window"
-              type="number"
-              min={MIN_ACTIVE_TAB_WINDOW_MINUTES}
-              max={MAX_ACTIVE_TAB_WINDOW_MINUTES}
-              step={1}
-              value={windowInput}
-              disabled={!settings || saving}
-              onChange={(e) => {
-                setWindowInput(e.target.value);
-                if (error) setError(null);
-              }}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter') {
-                  e.preventDefault();
-                  void commitWindow();
-                }
-              }}
-              onBlur={() => void commitWindow()}
-              className={`${field} w-24 tabular-nums disabled:opacity-60`}
-            />
-            <span className="text-xs text-muted">minutes</span>
-            <button
-              type="button"
-              disabled={!settings || saving || !windowDirty || parsedWindow === null}
-              onClick={() => void commitWindow()}
-              className="shrink-0 rounded-md border border-border bg-raised px-3 py-1.5 text-xs font-medium text-text hover:bg-hover disabled:opacity-50"
-            >
-              Save
-            </button>
-          </div>
-          <p className="mt-1.5 text-[11.5px] leading-snug text-faint">
-            The "Active tabs" filter shows currently working sessions as well as finished sessions active within this
-            window. Set to 0 to show only currently working sessions.
-          </p>
-        </fieldset>
-
-        <fieldset>
-          <legend className="mb-1.5 text-[13px] font-medium">Google Gemini API</legend>
-          <label htmlFor="settings-gemini-api-key" className={labelClass}>
-            API key
-          </label>
-          <div className="flex gap-2">
-            <input
-              id="settings-gemini-api-key"
-              type="password"
-              autoComplete="off"
-              value={geminiKeyInput}
-              disabled={!settings || saving}
-              onChange={(e) => setGeminiKeyInput(e.target.value)}
-              placeholder={settings?.geminiApiKeyMasked ? 'Enter new key to replace…' : 'AIza…'}
-              className={`${field} min-w-0 flex-1 font-mono text-xs disabled:opacity-60`}
-            />
-            <button
-              type="button"
-              disabled={!settings || saving || !geminiKeyInput.trim()}
-              onClick={() => void update({ geminiApiKey: geminiKeyInput.trim() })}
-              className="shrink-0 rounded-md border border-border bg-raised px-3 py-1.5 text-xs font-medium text-text hover:bg-hover disabled:opacity-50"
-            >
-              Save
-            </button>
-            {settings?.geminiApiKeySource === 'settings' && (
+                onChange={(e) => setGeminiKeyInput(e.target.value)}
+                placeholder={settings?.geminiApiKeyMasked ? 'Enter new key to replace…' : 'AIza…'}
+                className={`${field} min-w-0 flex-1 font-mono text-xs disabled:opacity-60`}
+              />
               <button
                 type="button"
-                disabled={saving}
-                onClick={() => void update({ geminiApiKey: '' })}
-                className="shrink-0 rounded-md border border-border px-2.5 py-1.5 text-xs text-muted hover:bg-raised hover:text-error disabled:opacity-50"
+                disabled={!settings || saving || !geminiKeyInput.trim()}
+                onClick={() => void update({ geminiApiKey: geminiKeyInput.trim() })}
+                className="shrink-0 rounded-md border border-border bg-raised px-3 py-1.5 text-xs font-medium text-text hover:bg-hover disabled:opacity-50"
               >
-                Clear
+                Save
               </button>
-            )}
-          </div>
-          <p className="mt-1.5 text-[11.5px] leading-snug text-muted">{geminiKeyStatus(settings)}</p>
-          <p className="mt-1 text-[11.5px] leading-snug text-faint">
-            Passed as <code className="font-mono">GEMINI_API_KEY</code> when launching Google Gemini CLI sessions. Saved
-            locally in AgentVan and never exposed back in plain text.
-          </p>
-        </fieldset>
+              {settings?.geminiApiKeySource === 'settings' && (
+                <button
+                  type="button"
+                  disabled={saving}
+                  onClick={() => void update({ geminiApiKey: '' })}
+                  className="shrink-0 rounded-md border border-border px-2.5 py-1.5 text-xs text-muted hover:bg-raised hover:text-error disabled:opacity-50"
+                >
+                  Clear
+                </button>
+              )}
+            </div>
+            <p className="mt-1.5 text-[11.5px] leading-snug text-muted">{geminiKeyStatus(settings)}</p>
+            <p className="mt-1 text-[11.5px] leading-snug text-faint">
+              Passed as <code className="font-mono">GEMINI_API_KEY</code> when launching Google Gemini CLI sessions. Saved
+              locally in AgentVan and never exposed back in plain text.
+            </p>
+          </fieldset>
 
-        <MobilePanel />
-        <IntegrationAccounts />
+          <IntegrationAccounts />
+        </div>
+
+        <div {...panel('mobile')}>
+          <MobilePanel />
+        </div>
 
         {error && (
-          <p role="alert" className="text-xs text-error">
+          <p role="alert" className="shrink-0 border-t border-border px-4 py-3 text-xs text-error sm:px-6">
             {error}
           </p>
         )}
-
-        <div className="flex justify-end pt-1">
-          <button
-            type="button"
-            onClick={close}
-            autoFocus
-            className="rounded-md bg-accent px-3.5 py-1.5 text-xs font-semibold text-accent-text hover:opacity-90"
-          >
-            Close
-          </button>
-        </div>
       </div>
     </dialog>
   );

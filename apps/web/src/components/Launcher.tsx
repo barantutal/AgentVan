@@ -132,7 +132,7 @@ const effortLabel = (value: string) => EFFORT_CHOICES.find((e) => e.value === va
 export function Launcher({ preset }: { preset: LauncherPreset }) {
   const close = useStore((s) => s.closeLauncher);
   const openOrchestrator = useStore((s) => s.openOrchestrator);
-  const setSettingsOpen = useStore((s) => s.setSettingsOpen);
+  const setSettingsTab = useStore((s) => s.setSettingsTab);
   const storeSettings = useStore((s) => s.settings);
   const tabGroups = useStore((s) => s.tabGroups);
   const { handoff } = preset;
@@ -750,7 +750,7 @@ export function Launcher({ preset }: { preset: LauncherPreset }) {
               type="button"
               onClick={() => {
                 close();
-                setSettingsOpen(true);
+                setSettingsTab('integrations');
               }}
               className="font-medium text-accent hover:underline"
             >
