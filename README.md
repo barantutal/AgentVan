@@ -313,10 +313,23 @@ Mobile access starts disabled. Use the installed web app on your phone while Age
 
 1. In **Settings → Mobile approvals**, copy the command for your computer. Check that the HTTPS port is free with `tailscale serve status`. With the default AgentVan port, run `tailscale serve --bg --https=8443 http://127.0.0.1:4778`. Use [Tailscale Serve](https://tailscale.com/docs/features/tailscale-serve) with HTTPS, never Funnel. Restrict access to your devices in Tailscale.
 2. Paste the resulting private URL (such as `https://mac.example.ts.net:8443`) into Settings, click **Enable**, then **Pair phone**. Keep the QR and code private. Each code expires after five minutes or five failed attempts.
-3. Scan the QR. On iPhone, use Safari → Share → Add to Home Screen, open the installed app and enter the code shown on the computer. On Android, open the link in Chrome and optionally install it. Tap **Pair this device**, **Enable notifications**, then **Send test notification**. Notifications are optional. Browser push services deliver generic alerts with opaque IDs.
+3. Scan the QR. On iPhone, use Safari → Share → Add to Home Screen, open the installed app and enter the code shown on the computer. On Android, open the link in Chrome and optionally install it. Tap **Pair this device**. Under **More**, tap **Enable notifications**, then **Send test notification**. Notifications are optional. Browser push services deliver generic alerts with opaque IDs.
 4. Launch or resume a fresh tab in AgentVan to load the hooks. Keep the CLI's usual hook trust and approval checks enabled. For Claude Code and Codex, review the tool, directory and full input on the phone before tapping **Approve once** or **Reject**.
 
-**Chat sharing.** Under the paired device, open **Chats** and allow an exact project folder to share its chats. **Allow Continue** enables messages, stop, answers and eligible file decisions for shared chats. See [phone controls and restrictions](docs/18-chat-mobile.md#share-an-existing-chat-with-a-phone).
+**Chats** opens first on the phone. Use **Sessions** for CLI tabs, **Review** for changes and runs, and **More** for device status, usage and notifications. **Needs you** on either Chats or Sessions brings pending chat and terminal decisions together.
+
+**Chat sharing.** Under the paired device on desktop, open **Chats** and allow an exact project folder to share its past and future chats. **Allow Continue** enables messages, stop, answers and eligible file decisions for shared chats.
+
+**Start a new chat.** Enable **Allow Continue** for the phone and **Allow new chats** beside the shared folder on desktop. On the phone, select **Chats → + New chat**, choose the project, Claude Code or Codex, and a model. Enter a message and tap **Start chat**. The conversation also appears on desktop. Expand **Activity** to see tool names. Tap a chat notification to review a pending question or edit. See [phone controls and restrictions](docs/18-chat-mobile.md#share-an-existing-chat-with-a-phone).
+
+<details>
+<summary>Preview Chats on a phone</summary>
+
+<img src="docs/assets/mobile-chats.png" width="260" alt="Chats with one pending question, a working agent and recent conversations">
+<img src="docs/assets/mobile-new-chat.png" width="260" alt="New chat with project, agent, model and first message">
+<img src="docs/assets/mobile-chat-question.png" width="260" alt="A Codex conversation with a pending question and two choices">
+
+</details>
 
 **Gemini and Antigravity tool reviews.** In desktop **Settings → Mobile approvals**, enable **Review Gemini and Antigravity tool calls on paired phones**. This is off by default and applies to all paired phones. It pauses supported commands and file changes for up to two minutes before the CLI checks its normal permissions, including in auto mode. Read the directory and full arguments before deciding.
 
@@ -349,7 +362,7 @@ On timeout, disconnect or release, the hook returns no decision. A CLI that woul
 
 </details>
 
-**Check battery and usage.** On the phone’s **Sessions** screen, expand **Usage limits** to see the latest reported percentages, reset times in your local time zone and laptop charging status. Any paired phone can see these details. Battery readings refresh about every 30 seconds while the phone is connected. The panel hides battery information when macOS or Linux reports no usable laptop battery.
+**Check battery and usage.** On the phone’s **More** screen, expand **Usage limits** to see the latest reported percentages, reset times in your local time zone and laptop charging status. Any paired phone can see these details. Battery readings refresh about every 30 seconds while the phone is connected. The panel hides battery information when macOS or Linux reports no usable laptop battery.
 
 - Codex limits come from new usage records in AgentVan sessions. Claude Code reports its five-hour and weekly windows through its [status line](https://code.claude.com/docs/en/statusline). Launch or resume Claude Code in AgentVan after pairing. This requires `/usr/bin/jq` and `/usr/bin/curl`. AgentVan skips this integration if a user or project status line is already configured.
 - These are snapshots. Check the report time, especially after switching accounts or using another device. Expired windows disappear until the CLI reports again. AgentVan makes no additional provider requests. Gemini and Antigravity limits are unavailable.
@@ -378,7 +391,7 @@ On timeout, disconnect or release, the hook returns no decision. A CLI that woul
 
 **Start a new task.** In desktop **Settings → Mobile approvals**, expand **New tasks** under a trusted phone. Choose a project from recent sessions and click **Allow**. Repeat for each project you want to use. Each phone starts with an empty list. Continue and New tasks are independent.
 
-1. On the phone, tap **+ New task**. If you just changed access, tap **Refresh choices** or reopen the form.
+1. On the phone, tap **Sessions → + New task**. If you just changed access, tap **Refresh choices** or reopen the form.
 2. Choose a project and an installed agent, enter a prompt of up to 4,000 characters and tap **Start task**. AgentVan opens a desktop tab and shows the session on the phone when it connects. Check the desktop for sign-in, project trust or hook review if it takes a while.
 3. Codex starts with workspace write and approval on request. It can edit files and run commands inside the sandbox. Claude Code, Gemini CLI and Antigravity start in manual mode. Continue supports all four CLIs. Enable Google tool reviews separately to review supported calls. Some permissions still require the desktop.
 

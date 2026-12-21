@@ -7,7 +7,7 @@ import type { TurnResult } from '../sessions.ts';
 import { WAIT_SECONDS } from './approvals.ts';
 
 export const LIFETIME = 90 * 86400;
-type Project = { id: string; path: string; directory: string };
+type Project = { id: string; path: string; directory: string; create?: boolean };
 type Device = {
   id: string;
   name: string;
@@ -209,6 +209,15 @@ export class Devices {
     return true;
   }
 
+  setChatCreation(id: string, project: string, create: boolean) {
+    const device = this.active.find(d => d.id === id);
+    if (!device?.chatProjects?.some(p => p.id === project && available(p))) return false;
+    // Rotate the grant so disabling and re-enabling cannot revive a stale form.
+    const chatProjects = device.chatProjects.map(p => p.id === project ? { ...p, id: randomUUID(), create } : p);
+    this.save({ ...this.data!, devices: this.active.map(d => d.id === id ? { ...d, chatProjects } : d) });
+    return true;
+  }
+
   removeProject(id: string, project: string, scope: 'projects' | 'reviews' | 'chatProjects' = 'projects') {
     this.save({
       ...this.data!,
@@ -241,6 +250,14 @@ export class Devices {
         void this.send(device, { watch: watch.key, result }).catch(() =>
           console.warn('[mobile] Push delivery failed.'),
         );
+    }
+  }
+
+  notifyChat(chat: string, cwd: string, question: boolean) {
+    if (!this.routing) return;
+    for (const device of this.active) {
+      if (device.push && device.canContinue && device.chatProjects?.some(p => p.path === cwd && available(p)))
+        void this.send(device, { chat, question }).catch(() => console.warn('[mobile] Push delivery failed.'));
     }
   }
 

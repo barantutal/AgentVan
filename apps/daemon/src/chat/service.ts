@@ -121,6 +121,20 @@ export class ChatService {
     return () => { this.events.off(id, send); };
   }
 
+  onRequest(listener: (chat: ChatSummary, request: ChatRequest) => void) {
+    this.events.on('request', listener);
+    return () => { this.events.off('request', listener); };
+  }
+
+  // Unlike the desktop subscription, only expose the in-progress turn to the caller.
+  followTurn(id: string, listener: (frame: Extract<ChatFrame, { type: 'turn' }>) => void) {
+    const live = this.live.get(id);
+    if (!live) return;
+    listener({ type: 'turn', chat: live.chat, turn: live.turn });
+    this.events.on(id, listener);
+    return () => { this.events.off(id, listener); };
+  }
+
   pending(id: string) {
     return this.live.get(id)?.pending?.request;
   }
@@ -197,7 +211,9 @@ export class ChatService {
       if (live.pending) return this.finish(live, 'Multiple simultaneous requests are unsupported. No approval was sent.');
       live.pending = event;
       this.deadline(live, 10 * 60_000);
-      return this.publish(live, 'approval');
+      this.publish(live, 'approval');
+      this.events.emit('request', live.chat, event.request);
+      return;
     }
     if (event.type === 'cancel') {
       if (event.id !== live.pending?.request.id) return;
@@ -257,11 +273,12 @@ export class ChatService {
     return { turnId: chat.turnId, prompt: handoffPrompt(messages, null, status) };
   }
 
-  async submit(cmd: ChatCommand) {
+  async submit(cmd: ChatCommand, authorized?: () => boolean) {
     if (cmd?.action !== 'create') return this.command(cmd);
     // Take the baseline before launching the agent. Git is optional.
     const cwd = projectDirectory(cmd.cwd);
     const tree = await checkout(cwd).catch(() => undefined);
+    if (authorized && !authorized()) throw new ChatError(stale);
     return this.command({ ...cmd, cwd }, tree);
   }
 

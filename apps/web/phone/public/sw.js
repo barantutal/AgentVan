@@ -7,28 +7,28 @@ const outcomes = {
 
 self.addEventListener('install', (event) => event.waitUntil(self.skipWaiting()));
 self.addEventListener('push', (event) => {
-  const { id, question, watch, result } = event.data?.json() ?? {};
+  const { id, question, watch, result, chat } = event.data?.json() ?? {};
   event.waitUntil(
     self.registration.showNotification('AgentVan', {
       body: watch
         ? outcomes[result]
         : question
           ? 'An agent has a question.'
-          : id
+          : id || chat
             ? 'An agent is waiting for permission.'
             : 'Test notification received.',
       icon: '/icon-192.png',
-      tag: watch || id,
-      data: { id, watch },
+      tag: chat || watch || id,
+      data: { id, watch, chat },
     }),
   );
 });
 
 self.addEventListener('notificationclick', (event) => {
   event.notification.close();
-  const { id, watch } = event.notification.data;
-  const selection = watch ? { watch } : id ? { request: id } : {};
-  const target = id || watch ? '/#' + new URLSearchParams(selection) : '/';
+  const { id, watch, chat } = event.notification.data;
+  const selection = chat ? { chat } : watch ? { watch } : id ? { request: id } : {};
+  const target = chat || id || watch ? '/#' + new URLSearchParams(selection) : '/';
   event.waitUntil(
     (async () => {
       const windows = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });

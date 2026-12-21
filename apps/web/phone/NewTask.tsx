@@ -1,9 +1,23 @@
 import { useEffect, useState } from 'react';
-import type { PhoneTaskOptions } from '@agentvan/shared';
+import type { PhoneChatOptions, PhoneTaskOptions } from '@agentvan/shared';
 import { agents, api, PhoneError } from './api.ts';
 
-export function NewTask({ offline, started }: { offline: boolean; started: (terminalId: string) => void }) {
-  const [options, setOptions] = useState<PhoneTaskOptions>();
+export function NewTask({
+  offline,
+  started,
+  chat = false,
+}: {
+  offline: boolean;
+  started: (id: string) => void | Promise<void>;
+  chat?: boolean;
+}) {
+  const base = chat ? '/api/chats' : '/api/tasks';
+  const [options, setOptions] = useState<{
+    ticket: string;
+    projects: PhoneTaskOptions['projects'];
+    agents: { agent: string; models: { label: string; value: string }[] }[];
+  }>();
+  const [model, setModel] = useState('');
   const [project, setProject] = useState('');
   const [agent, setAgent] = useState('');
   const [prompt, setPrompt] = useState('');
@@ -16,7 +30,13 @@ export function NewTask({ offline, started }: { offline: boolean; started: (term
     let active = true;
     setBusy(true);
     setError('');
-    api<PhoneTaskOptions>('/api/tasks/options')
+    const load = chat
+      ? api<PhoneChatOptions>(base + '/options')
+      : api<PhoneTaskOptions>(base + '/options').then((result) => ({
+          ...result,
+          agents: result.agents.map((agent) => ({ agent, models: [] })),
+        }));
+    load
       .then(
         (result) => {
           if (!active) return;
@@ -24,12 +44,13 @@ export function NewTask({ offline, started }: { offline: boolean; started: (term
           setProject((id) =>
             result.projects.some((p) => p.id === id) ? id : result.projects.length === 1 ? result.projects[0]!.id : '',
           );
-          setAgent((kind) => result.agents.find((a) => a === kind) ?? result.agents[0] ?? '');
+          setAgent((kind) => result.agents.find((a) => a.agent === kind)?.agent ?? result.agents[0]?.agent ?? '');
+          setModel('');
           setStale(false);
         },
         () => {
           if (active) {
-            setError('Could not load task options.');
+            setError('Could not load projects and agents.');
             setStale(true);
           }
         },
@@ -40,24 +61,24 @@ export function NewTask({ offline, started }: { offline: boolean; started: (term
     return () => {
       active = false;
     };
-  }, [reload]);
+  }, [reload, chat, base]);
 
   async function start() {
     if (!options || busy || stale || offline) return;
     setBusy(true);
     setError('');
     try {
-      const result = await api<{ terminalId: string }>('/api/tasks', 'POST', {
-        ticket: options.ticket,
-        project,
-        agent,
-        prompt,
-      });
-      started(result.terminalId);
+      const body = { ticket: options.ticket, project, agent, prompt };
+      const id = chat
+        ? (await api<{ id: string }>(base, 'POST', { ...body, model })).id
+        : (await api<{ terminalId: string }>(base, 'POST', body)).terminalId;
+      await started(id);
     } catch (e) {
       setStale(!(e instanceof PhoneError && e.status === 400));
       setError(
-        e instanceof PhoneError ? e.message : 'Launch unconfirmed. Check Sessions before starting another task.',
+        e instanceof PhoneError
+          ? e.message
+          : 'Launch unconfirmed. Check ' + (chat ? 'Chats' : 'Sessions') + ' before retrying.',
       );
       setBusy(false);
     }
@@ -66,11 +87,16 @@ export function NewTask({ offline, started }: { offline: boolean; started: (term
   const ready = !!options?.projects.length && !!options.agents.length;
   return (
     <>
-      <h1>New task</h1>
+      <h1>{chat ? 'New chat' : 'New task'}</h1>
       {!options ? (
         busy && <p>Loading projects and agents…</p>
       ) : !options.projects.length ? (
-        <p>On desktop, open Settings → Mobile approvals. Under this phone, expand New tasks and allow a project.</p>
+        <p>
+          On desktop, open Settings → Mobile approvals. Under this phone,{' '}
+          {chat
+            ? 'enable Allow Continue, open Chats, share a project and select Allow new chats for that folder.'
+            : 'expand New tasks and allow a project.'}
+        </p>
       ) : !options.agents.length ? (
         <p>No supported agents found. Install and sign in to an agent on desktop first.</p>
       ) : (
@@ -85,15 +111,38 @@ export function NewTask({ offline, started }: { offline: boolean; started: (term
             ))}
           </select>
           <label htmlFor="agent">Agent</label>
-          <select id="agent" disabled={busy || stale} value={agent} onChange={(e) => setAgent(e.target.value)}>
-            {options.agents.map((kind) => (
+          <select
+            id="agent"
+            disabled={busy || stale}
+            value={agent}
+            onChange={(e) => {
+              setAgent(e.target.value);
+              setModel('');
+            }}
+          >
+            {options.agents.map(({ agent: kind }) => (
               <option key={kind} value={kind}>
                 {agents[kind]}
               </option>
             ))}
           </select>
+          {chat && (
+            <label>
+              Model
+              <select value={model} disabled={busy || stale} onChange={(e) => setModel(e.target.value)}>
+                <option value="">Agent default</option>
+                {options.agents
+                  .find((a) => a.agent === agent)
+                  ?.models.map((m) => (
+                    <option key={m.value} value={m.value}>
+                      {m.label}
+                    </option>
+                  ))}
+              </select>
+            </label>
+          )}
           <div className="actions">
-            <label htmlFor="prompt">Task</label>
+            <label htmlFor="prompt">{chat ? 'Message' : 'Task'}</label>
             <span>{prompt.length} / 4000</span>
           </div>
           <textarea
@@ -106,18 +155,19 @@ export function NewTask({ offline, started }: { offline: boolean; started: (term
             placeholder="What should the agent work on?"
           />
           <p>
-            {agent === 'codex'
-              ? 'Codex can edit files and run commands in the workspace. It requests approval as needed.'
-              : 'Opens a new desktop tab with manual permissions.'}
-            {!['claude-code', 'codex'].includes(agent) &&
-              ' Some approvals may require the desktop.'}
+            {chat
+              ? 'Starts a conversation on your computer. Review proposed edits here or on desktop.'
+              : agent === 'codex'
+                ? 'Codex can edit files and run commands in the workspace. It requests approval as needed.'
+                : 'Opens a new desktop tab with manual permissions.'}
+            {!['claude-code', 'codex'].includes(agent) && ' Some approvals may require the desktop.'}
           </p>
         </div>
       )}
       {error && <aside role="alert">{error}</aside>}
       {ready && !stale ? (
         <button className="primary" disabled={offline || busy || !project || !agent || !prompt.trim()} onClick={start}>
-          {busy ? 'Starting…' : 'Start task'}
+          {busy ? 'Starting…' : chat ? 'Start chat' : 'Start task'}
         </button>
       ) : (
         (options || error) && (

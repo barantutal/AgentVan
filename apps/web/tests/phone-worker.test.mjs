@@ -39,6 +39,8 @@ test('phone push preserves approvals and opens the followed session in a new or 
     await work;
   };
   for (const [payload, expected, body] of [
+    [{ chat: 'x' }, 'chat=x', /permission/],
+    [{ chat: 'y', question: true }, 'chat=y', /question/],
     [{ id: 'a' }, 'request=a', /permission/],
     [{ id: 'b', question: true }, 'request=b', /question/],
     [{ watch: 'c', result: 'done' }, 'watch=c', /finished/],

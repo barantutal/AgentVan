@@ -564,3 +564,200 @@ article small {
 .conversation article:last-child {
   margin-bottom: 0;
 }
+
+/* Phone navigation */
+.home {
+  padding-bottom: calc(104px + env(safe-area-inset-bottom));
+}
+.battery {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--muted);
+}
+nav {
+  position: fixed;
+  inset: auto 0 0;
+  margin: auto;
+  max-width: 620px;
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  padding: 6px 4px calc(6px + env(safe-area-inset-bottom));
+  border-top: 1px solid var(--edge);
+  background: #101319;
+}
+nav button {
+  position: relative;
+  border: 0;
+  background: none;
+  color: var(--muted);
+  font-size: 12px;
+  padding: 6px 0;
+}
+nav svg {
+  display: block;
+  margin: auto auto 4px;
+}
+nav [aria-current] {
+  color: var(--lime);
+}
+nav b {
+  position: absolute;
+  top: 2px;
+  left: calc(50% + 9px);
+  font-size: 11px;
+  min-width: 17px;
+  padding: 0 4px;
+  color: #281c0c;
+  background: #ffd18a;
+  border-radius: 12px;
+}
+.empty {
+  border-block: 1px solid var(--edge);
+  padding-bottom: 6px;
+}
+.needs small {
+  color: #ffd18a;
+}
+.needs .row {
+  border-color: #4c3b23;
+}
+.chat-row .ready, .chat-row .stopped {
+  color: var(--muted);
+  font-weight: 400;
+}
+.chat-row .working::before {
+  content: '● ';
+}
+
+/* Keep the composer accessible while the transcript scrolls. */
+.thread {
+  height: 100dvh;
+  display: flex;
+  flex-direction: column;
+  padding-bottom: calc(12px + env(safe-area-inset-bottom));
+}
+.thread > * {
+  flex-shrink: 0;
+}
+.thread > aside[role="status"] {
+  padding: 8px 12px;
+  margin: 0 0 6px;
+}
+.thread .back {
+  align-self: flex-start;
+  margin: -6px 0 0;
+  color: var(--lime);
+}
+.thread-title {
+  color: var(--muted);
+  font-size: 13px;
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--edge);
+}
+.thread h1 {
+  color: #f1f3f7;
+  font-size: 22px;
+  margin: 0 0 4px;
+}
+.thread .conversation {
+  flex: 1 1 auto;
+  min-height: 112px;
+  max-height: none;
+  padding: 8px 2px 16px;
+}
+.thread article {
+  border: none;
+  padding: 0;
+}
+.thread article.user {
+  margin-left: auto;
+  width: fit-content;
+  max-width: 92%;
+  padding: 12px 16px;
+  background: #212631;
+  border-radius: 16px 16px 4px 16px;
+}
+.thread .assistant small {
+  color: var(--lime);
+}
+.thread .decision {
+  flex: 0 0 auto;
+  border-top: 1px solid var(--edge);
+}
+.decision section, .chat-controls .compose, .chat-controls .stop {
+  margin-top: 0;
+}
+.chat-controls .compose {
+  padding-top: 4px;
+}
+.chat-controls .compose textarea {
+  resize: none;
+}
+.chat-controls .compose button {
+  min-height: 44px;
+  padding-block: 8px;
+}
+.activity {
+  margin-top: -8px;
+  margin-bottom: 16px;
+  font-size: 13px;
+}
+.activity summary {
+  border-top: 0;
+  padding: 10px 0;
+}
+.activity ol {
+  padding-left: 24px;
+  margin-bottom: 2px;
+}
+.markdown {
+  white-space: normal;
+}
+.markdown p, .markdown blockquote {
+  color: inherit;
+  white-space: pre-wrap;
+  margin: 0;
+}
+.markdown .font-semibold {
+  font-weight: 650;
+}
+.markdown .flex {
+  display: flex;
+  gap: 8px;
+}
+.markdown .flex-col {
+  flex-direction: column;
+}
+.markdown code {
+  font-size: 14px;
+  background: #181c23;
+  border-radius: 4px;
+  padding-inline: 3px;
+}
+.markdown a {
+  color: #a9c5ff;
+}
+.markdown .overflow-x-auto {
+  overflow-x: auto;
+  white-space: pre;
+  margin: 0;
+}
+.markdown blockquote {
+  padding-left: 12px;
+  border-left: 3px solid var(--edge);
+  color: var(--muted);
+}
+.markdown hr {
+  border: 0;
+  border-top: 1px solid var(--edge);
+  width: 100%;
+}
+.markdown table {
+  border-collapse: collapse;
+  font-size: 14px;
+}
+.markdown th, .markdown td {
+  padding: 6px 10px;
+  text-align: left;
+  border: 1px solid var(--edge);
+}

@@ -120,16 +120,20 @@ function Review({
   const left = Math.max(0, Math.ceil((request.expires - now - skew) / 1000));
   return (
     <>
-      <aside>{left ? `${request.preTool ? 'CLI resumes' : 'Returns to desktop'} in ${left}s` : 'Request expired'}</aside>
+      <aside>
+        {left ? `${request.preTool ? 'CLI resumes' : 'Returns to desktop'} in ${left}s` : 'Request expired'}
+      </aside>
       {request.preTool && !request.questions && (
         <p>
           {agent === 'gemini'
             ? 'Gemini checks its own permissions next and may still ask on desktop.'
-            : 'Approval applies to this call only. Explicit Antigravity permission rules still apply.'}
-          {' '}If time runs out, the CLI uses its normal permissions.
+            : 'Approval applies to this call only. Explicit Antigravity permission rules still apply.'}{' '}
+          If time runs out, the CLI uses its normal permissions.
         </p>
       )}
-      {request.preTool && request.questions && <p>Your answers go to the agent as feedback in place of the desktop dialog.</p>}
+      {request.preTool && request.questions && (
+        <p>Your answers go to the agent as feedback in place of the desktop dialog.</p>
+      )}
       {request.questions ? (
         <AnswerQuestions questions={request.questions} disabled={!left || disabled} send={answer} />
       ) : (
@@ -151,7 +155,15 @@ function Review({
   );
 }
 
+const icons = {
+  Chats: 'M21 11.5a9 9 0 0 1-13 8L3 21l1.5-5A9 9 0 1 1 21 11.5ZM8 10h8m-8 4h5',
+  Sessions: 'M3 5h18v14H3zM7 9l3 3-3 3m6 0h4',
+  Review: 'M14 3H5v18h14V8l-5-5Zm0 0v5h5M8 14l3 3 5-6',
+  More: 'M5 11a1 1 0 1 0 0 2 1 1 0 0 0 0-2Zm7 0a1 1 0 1 0 0 2 1 1 0 0 0 0-2Zm7 0a1 1 0 1 0 0 2 1 1 0 0 0 0-2Z',
+};
+type Tab = keyof typeof icons;
 type Selection =
+  | { newChat: true }
   | { chat: string }
   | { request: string }
   | { session: string }
@@ -165,12 +177,15 @@ function App() {
   const [offline, setOffline] = useState(false);
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState('');
+  const [tab, setTab] = useState<Tab>(fragment.has('request') || fragment.has('watch') ? 'Sessions' : 'Chats');
   const [selection, select] = useState<Selection | null>(
-    fragment.has('request')
-      ? { request: fragment.get('request')! }
-      : fragment.has('watch')
-        ? { watch: fragment.get('watch')! }
-        : null,
+    fragment.has('chat')
+      ? { chat: fragment.get('chat')! }
+      : fragment.has('request')
+        ? { request: fragment.get('request')! }
+        : fragment.has('watch')
+          ? { watch: fragment.get('watch')! }
+          : null,
   );
   const version = useRef(0);
   const skew = useRef(0);
@@ -206,8 +221,15 @@ function App() {
       if (!document.hidden) void refresh();
     };
     const open = (event: MessageEvent) => {
-      if (event.data?.request || event.data?.watch) {
-        select(event.data.watch ? { watch: event.data.watch } : { request: event.data.request });
+      if (event.data?.chat || event.data?.request || event.data?.watch) {
+        setTab(event.data.chat ? 'Chats' : 'Sessions');
+        select(
+          event.data.chat
+            ? { chat: event.data.chat }
+            : event.data.watch
+              ? { watch: event.data.watch }
+              : { request: event.data.request },
+        );
         window.scrollTo(0, 0);
         setNotice('');
         void refresh();
@@ -261,11 +283,20 @@ function App() {
     if ((watch || launch) && session) select({ session: session.id });
   }, [watch, launch, session]);
   const pending = data?.approvals ?? [];
-  const chat = selection && 'chat' in selection ? data?.chats?.find(c => c.id === selection.chat) : undefined;
+  const chat = selection && 'chat' in selection ? data?.chats?.find((c) => c.id === selection.chat) : undefined;
   const sessions =
     data?.sessions
       .filter((s) => !pending.some((a) => a.sessionId === s.id))
       .sort((a, b) => b.updated.localeCompare(a.updated)) ?? [];
+
+  const chats = data?.chats ?? [];
+  const recent = chats.filter((c) => c.action !== 'decide');
+  const decisions = chats.filter((c) => c.action === 'decide');
+  function openChat(id: string) {
+    select({ chat: id });
+    setNotice('');
+    window.scrollTo(0, 0);
+  }
 
   function row(s: PhoneSession, a?: PhoneApproval) {
     return (
@@ -295,12 +326,19 @@ function App() {
   }
 
   return (
-    <main>
-      <header>
-        <img src="/icon-192.png" alt="" width="36" height="36" />
-        AgentVan
-        <span className={offline ? 'error' : 'waiting'}>{offline ? 'Offline' : paired ? '● Connected' : ''}</span>
-      </header>
+    <main className={chat ? 'thread' : !selection && data ? 'home' : undefined}>
+      {!chat && (
+        <header>
+          <img src="/icon-192.png" alt="" width="36" height="36" />
+          AgentVan
+          <span className={offline ? 'error' : 'waiting'}>{offline ? 'Offline' : paired ? '● Connected' : ''}</span>
+          {!offline && data?.battery && (
+            <b className="battery">
+              {data.battery.percent}%{data.battery.state === 'charging' && ' ⚡'}
+            </b>
+          )}
+        </header>
+      )}
       {offline && (
         <aside>
           Check Tailscale and make sure your computer is awake. <button onClick={refresh}>Retry</button>
@@ -321,11 +359,32 @@ function App() {
               setNotice('');
             }}
           >
-            {'review' in selection && selection.from ? '‹ Back to session' : '‹ All sessions'}
+            {'review' in selection && selection.from ? '‹ Back to session' : '‹ ' + tab}
           </button>
-          {'chat' in selection ? (
-            chat ? <ChatDetail key={chat.id + chat.grant + chat.turnId} chat={chat} now={data.now} disabled={busy || offline}
-              act={(work, notice) => act(work, notice, true)} /> : <p>Chat no longer shared with this phone.</p>
+          {'newChat' in selection ? (
+            <NewTask
+              chat
+              offline={offline}
+              started={async (id) => {
+                await refresh();
+                select((current) => (current && 'newChat' in current ? { chat: id } : current));
+                window.scrollTo(0, 0);
+              }}
+            />
+          ) : 'chat' in selection ? (
+            chat ? (
+              <ChatDetail
+                key={chat.id + chat.grant + chat.turnId}
+                chat={chat}
+                now={data.now}
+                refresh={refresh}
+                canContinue={data.canContinue}
+                disabled={busy || offline}
+                act={(work, notice) => act(work, notice, true)}
+              />
+            ) : (
+              <p>Chat no longer shared with this phone.</p>
+            )
           ) : 'review' in selection ? (
             <ProjectReview projects={data.reviews} initial={selection.project} />
           ) : 'compose' in selection ? (
@@ -394,8 +453,11 @@ function App() {
                   decide={(decision) =>
                     act(
                       () => api('/api/approvals/' + request.id, 'POST', { decision }),
-                      decision === 'deny' ? 'Rejection sent.' :
-                        request.preTool && session.agent === 'gemini' ? 'Passed to Gemini for permission checks.' : 'Approval sent.',
+                      decision === 'deny'
+                        ? 'Rejection sent.'
+                        : request.preTool && session.agent === 'gemini'
+                          ? 'Passed to Gemini for permission checks.'
+                          : 'Approval sent.',
                     )
                   }
                 />
@@ -447,77 +509,122 @@ function App() {
         </>
       ) : (
         <>
-          <div className="actions session-heading">
-            <h1>Sessions</h1>
-            <button
-              className="primary"
-              disabled={offline || busy}
-              onClick={() => {
-                setNotice('');
-                select({ compose: true });
-                window.scrollTo(0, 0);
-              }}
-            >
-              + New task
-            </button>
-          </div>
-          {pending.length > 0 && (
-            <section>
-              <small>Needs you · {pending.length}</small>
-              {pending.map((a) => {
-                const s = data.sessions.find((s) => s.id === a.sessionId);
-                return s && row(s, a);
-              })}
-            </section>
+          {tab === 'Review' ? (
+            <ProjectReview projects={data.reviews} />
+          ) : tab === 'More' ? (
+            <>
+              <h1>More</h1>
+              {!offline && <HostStatus battery={data.battery} usage={data.usage} now={data.now} />}
+              <footer>
+                <small>Notifications</small>
+                {data.subscribed && canPush && (
+                  <button
+                    disabled={busy || offline}
+                    onClick={() => act(() => api('/api/push/test', 'POST'), 'Test sent. Check your notifications.')}
+                  >
+                    Send test notification
+                  </button>
+                )}
+                {canPush ? (
+                  <button
+                    disabled={busy || offline}
+                    onClick={() =>
+                      act(() => push(data), data.subscribed ? 'Notifications off.' : 'Notifications enabled.')
+                    }
+                  >
+                    {data.subscribed ? 'Turn off notifications' : 'Enable notifications'}
+                  </button>
+                ) : (
+                  <p>Add AgentVan to your Home Screen and open it there to use notifications on supported devices.</p>
+                )}
+              </footer>
+            </>
+          ) : (
+            <>
+              <div className="actions session-heading">
+                <h1>{tab}</h1>
+                <button
+                  className="primary"
+                  disabled={offline || busy}
+                  onClick={() => {
+                    setNotice('');
+                    select(tab === 'Chats' ? { newChat: true } : { compose: true });
+                    window.scrollTo(0, 0);
+                  }}
+                >
+                  {tab === 'Chats' ? '+ New chat' : '+ New task'}
+                </button>
+              </div>
+              {pending.length + decisions.length > 0 && (
+                <section className="needs">
+                  <small>Needs you · {pending.length + decisions.length}</small>
+                  <ChatList chats={decisions} open={openChat} now={data.now} />
+                  {pending.map((a) => {
+                    const s = data.sessions.find((s) => s.id === a.sessionId);
+                    return s && row(s, a);
+                  })}
+                </section>
+              )}
+              {tab === 'Chats' ? (
+                chats.length ? (
+                  recent.length > 0 && (
+                    <section>
+                      <small>Recent chats</small>
+                      <ChatList chats={recent} open={openChat} now={data.now} />
+                    </section>
+                  )
+                ) : (
+                  <section className="empty">
+                    <h2>No shared chats yet</h2>
+                    <p>
+                      On your computer, go to Settings → Mobile approvals. Choose this phone and share a folder under
+                      Chats.
+                    </p>
+                    <p>To start a chat here, enable Allow Continue and Allow new chats for that folder.</p>
+                  </section>
+                )
+              ) : sessions.length ? (
+                <section>
+                  <small>Open on desktop · {sessions.length}</small>
+                  {sessions.map((s) => row(s))}
+                </section>
+              ) : (
+                !data.sessions.length && <p>No open sessions. Start a new task here or open an agent on desktop.</p>
+              )}
+            </>
           )}
-          <ChatList chats={data.chats ?? []} open={id => {
-            select({ chat: id });
-            setNotice('');
-            window.scrollTo(0, 0);
-          }} />
-          {!offline && <HostStatus battery={data.battery} usage={data.usage} now={data.now} />}
-          <button
-            className="row review-link"
-            disabled={offline}
-            onClick={() => {
-              select({ review: true });
-              setNotice('');
-              window.scrollTo(0, 0);
-            }}
-          >
-            <span className="name">
-              <strong>Review</strong>
-              <span>Git changes and orchestration runs</span>
-            </span>
-            <span aria-hidden>›</span>
-          </button>
-          {sessions.length > 0 && (
-            <section>
-              <small>Open on desktop · {sessions.length}</small>
-              {sessions.map((s) => row(s))}
-            </section>
-          )}
-          {!data.sessions.length && !data.chats?.length && <p>No open sessions. Start a new task here or open an agent on desktop.</p>}
-          <footer>
-            {data.subscribed && canPush && (
-              <button
-                disabled={busy || offline}
-                onClick={() => act(() => api('/api/push/test', 'POST'), 'Test sent. Check your notifications.')}
-              >
-                Send test notification
-              </button>
-            )}
-            {canPush ? (
-              <button
-                disabled={busy || offline}
-                onClick={() => act(() => push(data), data.subscribed ? 'Notifications off.' : 'Notifications enabled.')}
-              >
-                {data.subscribed ? 'Turn off notifications' : 'Enable notifications'}
-              </button>
-            ) : (
-              <p>Add AgentVan to your Home Screen and open it there to use notifications on supported devices.</p>
-            )}
-          </footer>
+          <nav aria-label="Main">
+            {(Object.keys(icons) as Tab[]).map((name) => {
+              const count = name === 'Chats' ? decisions.length : name === 'Sessions' ? pending.length : 0;
+              return (
+                <button
+                  key={name}
+                  aria-current={tab === name ? 'page' : undefined}
+                  onClick={() => {
+                    setTab(name);
+                    setNotice('');
+                    window.scrollTo(0, 0);
+                  }}
+                >
+                  <svg
+                    aria-hidden="true"
+                    width="23"
+                    height="23"
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="1.8"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                  >
+                    <path d={icons[name]} />
+                  </svg>
+                  {name}
+                  {count > 0 && <b>{count}</b>}
+                </button>
+              );
+            })}
+          </nav>
         </>
       )}
     </main>
