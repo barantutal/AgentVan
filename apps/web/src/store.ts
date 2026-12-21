@@ -37,7 +37,7 @@ export interface Find {
  * memory entry. An empty memory id is the overview screen.
  */
 export type Pane =
-  | { kind: 'chat'; id: string; draftKey?: string; sourceId?: string; useSummary?: boolean }
+  | { kind: 'chat'; id: string; draftKey?: string; cwd?: string; sourceId?: string; useSummary?: boolean }
   | { kind: 'terminal'; id: string }
   | { kind: 'session'; id: string; find?: Find; view?: 'context' }
   /** Project settings; the id is the project directory */
@@ -57,8 +57,8 @@ export function currentView({ active, tabFilter, selectedTabGroupId }: Pick<Stat
 }
 
 /** A new key also resets the composer when replacing an unsent draft. */
-export function newChatPane(): Pane {
-  return { kind: 'chat', id: '', draftKey: crypto.randomUUID() };
+export function newChatPane(cwd?: string): Pane {
+  return { kind: 'chat', id: '', draftKey: crypto.randomUUID(), cwd };
 }
 
 export interface TabGroup {

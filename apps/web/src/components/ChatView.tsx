@@ -1,11 +1,11 @@
 import { codexAgentsEnabled, type ChatToolProfile, type SessionChatPreview, type ChatAgent, type ChatAnswer, type ChatCommand, type ChatPermission, type ChatFrame, type ChatRequest, type ChatSummary, type ChatTurn } from '@agentvan/shared';
 import { memo, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { api, ApiError, wsUrl } from '../api.ts';
-import { activityLabel, groupActivity, toolTitle } from '../chatActivity.ts';
+import { activityLabel, chatStatusLabel, groupActivity, toolTitle } from '../chatActivity.ts';
 import { chatDefaults } from '../newSession.ts';
 import { agents, chatAgentLabel, chatEffort, effortChoices, effortLabel, useAgentModels } from '../chatModels.ts';
 import { EarlierMessages, OriginalSession, SourceEditor, type SessionDraft } from './SessionChat.tsx';
-import { projectLabels, relativeTime, sessionTitle } from '../format.ts';
+import { sessionTitle } from '../format.ts';
 import { newChatPane, useStore } from '../store.ts';
 import { AttachButton, CheckoutPicker, ChatTools, DraftFiles, PermissionPicker, useAttachments } from './ChatComposer.tsx';
 import { ChatPanel, ChatShell, type ChatTab } from './ChatWorkspace.tsx';
@@ -18,55 +18,10 @@ import { ChatQuestions, type QuestionDraft } from './ChatQuestions.tsx';
 import { Item } from './TranscriptView.tsx';
 
 
-const labels = { working: 'Working', approval: 'Needs you', stopping: 'Stopping', stopped: 'Stopped', error: 'Interrupted', ready: 'Ready' };
+const column = 'mx-auto w-full max-w-[clamp(48rem,76cqi,76rem)] px-3 @min-[560px]/chat:px-5';
 const button = 'rounded-lg border border-border bg-panel px-3 py-2 text-xs font-medium hover:bg-raised disabled:opacity-50';
 const primary = 'rounded-lg bg-accent px-3 py-2 text-xs font-semibold text-accent-text hover:opacity-90 disabled:opacity-50';
 const open = (id: string) => useStore.getState().activate(id ? { kind: 'chat', id } : newChatPane());
-
-export function ChatList() {
-  const chats = useStore(s => s.chats);
-  const active = useStore(s => s.active);
-  const ordered = Object.values(chats).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
-  const pending = ordered.filter(c => c.status === 'approval');
-  const projects = projectLabels(ordered.filter(c => c.status !== 'approval').map(c => c.cwd));
-  return (
-    <div className="min-h-0 flex-1 overflow-y-auto px-3">
-      <button onClick={() => open('')} className="mb-4 flex w-full items-center gap-2 rounded-lg bg-lime px-3 py-2 text-[13px] font-semibold text-ink hover:opacity-90">
-        <Icon name="plus" size={16} /> New chat
-      </button>
-      {!ordered.length && <p className="px-2 text-xs leading-relaxed text-muted">Your chats will appear here, grouped by project.</p>}
-      {pending.length > 0 && (
-        <section className="mb-4">
-          <h3 className="mb-1 px-2 text-xs font-semibold text-attention">Needs you · {pending.length}</h3>
-          {pending.map(c => (
-            <button key={c.id} onClick={() => open(c.id)} aria-current={active?.id === c.id}
-              className="block w-full rounded-lg px-3 py-2 text-left hover:bg-raised aria-[current=true]:bg-hover">
-              <span className="block truncate text-xs text-attention">{chatAgentLabel(c.agent ?? 'claude-code')} · {c.cwd.split('/').pop()}</span>
-              <span className="block truncate text-[13px]">{c.title}</span>
-            </button>
-          ))}
-        </section>
-      )}
-      {[...projects].map(([cwd, name]) => (
-        <section key={cwd} className="mb-4">
-          <h3 className="mb-1 flex items-center gap-2 px-2 py-1 text-xs font-medium text-muted" title={cwd}>
-            <Icon name="folder" size={14} /><span className="truncate">{name}</span>
-          </h3>
-          {ordered.filter(c => c.cwd === cwd && c.status !== 'approval').map(c => (
-            <button key={c.id} onClick={() => open(c.id)} title={c.title} aria-current={active?.id === c.id}
-              className="block w-full rounded-lg px-3 py-2 text-left hover:bg-raised aria-[current=true]:bg-hover">
-              <span className="block truncate text-[13px]">{c.title}</span>
-              <span className="mt-1 flex justify-between text-[11px] text-faint">
-                <span className={c.status === 'error' ? 'text-error' : c.status === 'working' ? 'text-accent' : ''}>{chatAgentLabel(c.agent ?? 'claude-code')} · {labels[c.status]}</span>
-                {relativeTime(c.updatedAt)}
-              </span>
-            </button>
-          ))}
-        </section>
-      ))}
-    </div>
-  );
-}
 
 interface Conversation { chat: ChatSummary; turns: ChatTurn[]; pending?: ChatRequest; pendingCount?: number }
 function useConversation(id: string) {
@@ -282,10 +237,10 @@ export function SessionChat({ id, useSummary }: { id: string; useSummary?: boole
   </main>;
 }
 
-export function ChatView({ id, origin }: { id: string; origin?: SessionDraft }) {
+export function ChatView({ id, origin, initialCwd }: { id: string; origin?: SessionDraft; initialCwd?: string }) {
   const { data, online, missing } = useConversation(id);
   const connected = useStore(s => s.connected);
-  const [cwd, setCwd] = useState(origin?.preview.cwd ?? '');
+  const [cwd, setCwd] = useState(origin?.preview.cwd ?? initialCwd ?? '');
   const [summarizing, setSummarizing] = useState(false);
   const [summary, setSummary] = useState(origin?.preview.prompt ?? '');
   const [preferSummary, setPreferSummary] = useState(origin?.useSummary ?? false);
@@ -423,6 +378,9 @@ export function ChatView({ id, origin }: { id: string; origin?: SessionDraft }) 
         <header className="flex h-12 shrink-0 items-center gap-2 border-b border-border px-4">
           <Icon name="chat" size={16} className="shrink-0 text-muted" />
           <h1 className="truncate text-sm font-semibold" title={chat?.title}>{origin ? sessionTitle(origin.session) : chat?.title ?? label}</h1>
+          {chat?.archived && <span title="Sending a message restores this chat" className="flex items-center gap-1 rounded-md bg-raised px-2 py-1 text-xs text-muted">
+            <Icon name="archive" size={14} /><span className="hidden @min-[540px]/chat:inline">Archived</span>
+          </span>}
           {origin && <div className="ml-auto"><OriginalSession id={origin.session.id} /></div>}
           {!id && !origin && <button className="ml-auto flex items-center gap-2 rounded-lg px-3 py-2 text-xs font-medium hover:bg-raised"
             title={draft.files.length ? 'Remove attachments to open a terminal' : 'Review terminal settings before starting'}
@@ -452,17 +410,17 @@ export function ChatView({ id, origin }: { id: string; origin?: SessionDraft }) 
             const el = e.currentTarget;
             pinned.current = el.scrollHeight - el.scrollTop - el.clientHeight < 56;
           }} className="min-h-0 flex-1 overflow-y-auto">
-            <div className="mx-auto max-w-3xl space-y-6 px-5 py-6">
+            <div className={column + ' space-y-6 py-6 @min-[900px]/chat:space-y-8'}>
               {origin && <EarlierMessages messages={origin.preview.messages} />}
               {data?.turns.map(turn => <Turn key={turn.id} turn={turn} />)}
               {id && <div role="status" className="flex items-center gap-2 px-3 text-xs text-muted">
                 {running && <span className="size-2 animate-pulse rounded-full bg-accent" />}
-                {missing ? 'Chat unavailable. Start a new chat.' : !online ? 'Connecting…' : chat && labels[chat.status]}
+                {missing ? 'Chat unavailable. Start a new chat.' : !online ? 'Connecting…' : chat?.archived ? 'Sending a message will restore this chat.' : chat && chatStatusLabel[chat.status]}
               </div>}
             </div>
           </div>
         ) : (
-          <div className="mx-auto flex w-full max-w-3xl flex-1 flex-col justify-end px-5 pb-5 pt-8">
+          <div className={column + ' flex flex-1 flex-col justify-end pb-5 pt-8'}>
             <div className="mb-3 flex items-center gap-2 text-sm font-semibold text-accent"><AgentLogo agent={agent} size={22} /> {label}</div>
             <h2 className="text-2xl font-semibold tracking-tight">What are we working on?</h2>
             <p className="mt-2 text-[13px] text-muted">{['auto', 'full', 'accept-edits'].includes(permission) ? 'Choose a trusted project and review the permission mode below.' :
@@ -475,7 +433,7 @@ export function ChatView({ id, origin }: { id: string; origin?: SessionDraft }) 
             </div>
           </div>
         )}
-        <div className={'mx-auto w-full max-w-3xl px-5 pb-5 ' + (id || origin ? 'pt-2' : 'flex-1')}>
+        <div className={column + ' pb-5 ' + (id || origin ? 'pt-2' : 'flex-1')}>
           {origin && <SourceEditor origin={origin} fork={fork} target={label} disabled={locked} onBusy={setSummarizing}
             toggle={canFork ? () => setPreferSummary(!preferSummary) : undefined} text={summary} change={setSummary} />}
           {message.length > 64000 && <p role="alert" className="mb-2 text-xs text-error">Shorten the summary or message to 64,000 characters combined.</p>}
@@ -514,7 +472,7 @@ export function ChatView({ id, origin }: { id: string; origin?: SessionDraft }) 
           {error && <div role="alert" className="mb-2 text-xs text-error">{error}
             {retry && <button disabled={disabled} className={button} onClick={() => void command(retry)}>Retry</button>}
           </div>}
-          <div className={'relative rounded-2xl border bg-bg p-3 shadow-sm focus-within:border-accent/70 ' + (dragging ? 'border-accent' : 'border-border')}
+          <div className={'relative rounded-2xl border bg-bg p-3 shadow-sm transition-colors focus-within:border-accent/70 focus-within:ring-3 focus-within:ring-accent/10 @min-[900px]/chat:p-4 ' + (dragging ? 'border-accent' : 'border-border')}
             onDragOver={e => {
               if (e.dataTransfer.types.includes('Files')) { e.preventDefault(); setDragging(!locked); }
             }}

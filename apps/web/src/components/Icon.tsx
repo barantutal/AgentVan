@@ -14,6 +14,8 @@ export type IconName =
   | 'sliders'
   | 'more'
   | 'trash'
+  | 'archive'
+  | 'restore'
   | 'plus'
   | 'search'
   | 'switch'
@@ -42,6 +44,8 @@ export type IconName =
   | 'help';
 
 const ICON_PATHS: Record<IconName, ReactNode> = {
+  archive: <><rect x="3" y="4" width="18" height="4" rx="1" /><path d="M5 8v11a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V8M10 12h4" /></>,
+  restore: <path d="M3 11a9 9 0 1 1 2.6 7.4M3 5v6h6M12 7v5l3 2" />,
   bolt: <path d="M13 2 4 14h7l-1 8 9-12h-7z" />,
   paperclip: <path d="m20 11-8.7 8.7a5.7 5.7 0 0 1-8-8L12.2 3a4 4 0 0 1 5.6 5.6L9 17.3a2.2 2.2 0 0 1-3-3.2l8-8" />,
   branch: <><circle cx="6" cy="18" r="3" /><circle cx="18" cy="6" r="3" /><path d="M6 3v12M18 9c0 5-3 9-9 9" /></>,

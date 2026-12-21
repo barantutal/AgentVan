@@ -1,7 +1,7 @@
 import { chatCheckouts, ReviewError } from './chat/changes.ts';
 import { ChatError, type ChatService } from './chat/service.ts';
 import { sessionSource } from './chat/source.ts';
-import type { ChatCommand, ChatPreferenceRequest, SessionChatPreview } from '@agentvan/shared';
+import type { ChatArchiveRequest, ChatCommand, ChatPreferenceRequest, SessionChatPreview } from '@agentvan/shared';
 import type { Devices } from './mobile/devices.ts';
 import { setupMobile } from './mobile/server.ts';
 import type { MemoryReviews } from './memory-review.ts';
@@ -328,6 +328,17 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
     if (!deps.chats) return reply.code(503).send({ error: 'Chat is unavailable.' });
     try { return deps.chats.preferences(req.body); }
     catch (err) {
+      if (err instanceof ChatError) return reply.code(409).send({ error: err.message });
+      throw err;
+    }
+  });
+
+  app.post<{ Body: ChatArchiveRequest }>('/api/chats/archive', async (req, reply) => {
+    if (!deps.chats) return reply.code(503).send({ error: 'Chat is unavailable.' });
+    try {
+      deps.chats.setArchived(req.body);
+      return { ok: true };
+    } catch (err) {
       if (err instanceof ChatError) return reply.code(409).send({ error: err.message });
       throw err;
     }
