@@ -4,28 +4,34 @@ const record = (value: unknown): value is Record<string, unknown> =>
   !!value && typeof value === 'object' && !Array.isArray(value);
 const text = (value: unknown): value is string => typeof value === 'string' && !!value.trim();
 
-// Claude identifies answers by question text, so ambiguous or unsupported forms stay on desktop.
-export function parseQuestions(input: unknown): PhoneQuestion[] | undefined {
+// The phone identifies answers by question text, so ambiguous or unsupported forms stay on desktop.
+export function parseQuestions(input: unknown, agent = 'claude-code'): PhoneQuestion[] | undefined {
   if (!record(input) || !Array.isArray(input.questions) || !input.questions.length || input.questions.length > 4)
     return;
   const questions: PhoneQuestion[] = [];
   for (const q of input.questions) {
-    if (
-      !record(q) ||
-      !text(q.question) ||
-      !Array.isArray(q.options) ||
-      q.options.length < 2 ||
-      q.options.length > 4 ||
-      questions.some((previous) => previous.question === q.question)
-    )
-      return;
+    if (!record(q) || !text(q.question) || questions.some((previous) => previous.question === q.question)) return;
+    if (agent === 'gemini' && (q.type === 'text' || q.type === 'yesno')) {
+      if (q.multiSelect || (q.options !== undefined && (!Array.isArray(q.options) || q.options.length))) return;
+      questions.push({
+        question: q.question,
+        multiSelect: false,
+        options: q.type === 'text' ? [] : [{ label: 'Yes' }, { label: 'No' }],
+      });
+      continue;
+    }
+    if (agent === 'gemini' && q.type !== undefined && q.type !== 'choice') return;
+    if (!Array.isArray(q.options) || q.options.length < 2 || q.options.length > 4) return;
     const options: PhoneQuestion['options'] = [];
-    for (const option of q.options) {
+    for (const raw of q.options) {
+      const option = agent === 'antigravity' && text(raw) ? { label: raw } : raw;
       if (!record(option) || !text(option.label) || options.some((o) => o.label === option.label) || option.preview)
         return;
       options.push({ label: option.label, description: text(option.description) ? option.description : undefined });
     }
-    questions.push({ question: q.question, multiSelect: q.multiSelect === true, options });
+    const multiSelect = agent === 'antigravity' ? q.is_multi_select : q.multiSelect;
+    if (multiSelect !== undefined && typeof multiSelect !== 'boolean') return;
+    questions.push({ question: q.question, multiSelect: multiSelect === true, options });
   }
   return questions;
 }

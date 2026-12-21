@@ -97,12 +97,14 @@ async function push(state: PhoneState) {
 }
 
 function Review({
+  agent,
   request,
   skew,
   disabled,
   decide,
   answer,
 }: {
+  agent: string;
   request: PhoneApproval;
   skew: number;
   disabled: boolean;
@@ -117,7 +119,16 @@ function Review({
   const left = Math.max(0, Math.ceil((request.expires - now - skew) / 1000));
   return (
     <>
-      <aside>{left ? `Returns to desktop in ${left}s` : 'Request expired'}</aside>
+      <aside>{left ? `${request.preTool ? 'CLI resumes' : 'Returns to desktop'} in ${left}s` : 'Request expired'}</aside>
+      {request.preTool && !request.questions && (
+        <p>
+          {agent === 'gemini'
+            ? 'Gemini checks its own permissions next and may still ask on desktop.'
+            : 'Approval applies to this call only. Explicit Antigravity permission rules still apply.'}
+          {' '}If time runs out, the CLI uses its normal permissions.
+        </p>
+      )}
+      {request.preTool && request.questions && <p>Your answers go to the agent as feedback in place of the desktop dialog.</p>}
       {request.questions ? (
         <AnswerQuestions questions={request.questions} disabled={!left || disabled} send={answer} />
       ) : (
@@ -130,7 +141,7 @@ function Review({
               Reject
             </button>
             <button className="primary" disabled={!left || disabled} onClick={() => decide('allow')}>
-              Approve once
+              {request.preTool && agent === 'gemini' ? 'Pass to Gemini' : 'Approve once'}
             </button>
           </div>
         </>
@@ -367,6 +378,7 @@ function App() {
               {request ? (
                 <Review
                   key={request.id}
+                  agent={session.agent}
                   request={request}
                   skew={skew.current}
                   disabled={busy || offline}
@@ -376,7 +388,8 @@ function App() {
                   decide={(decision) =>
                     act(
                       () => api('/api/approvals/' + request.id, 'POST', { decision }),
-                      decision === 'allow' ? 'Approval sent.' : 'Rejection sent.',
+                      decision === 'deny' ? 'Rejection sent.' :
+                        request.preTool && session.agent === 'gemini' ? 'Passed to Gemini for permission checks.' : 'Approval sent.',
                     )
                   }
                 />

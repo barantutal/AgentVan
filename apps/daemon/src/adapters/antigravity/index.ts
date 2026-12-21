@@ -7,6 +7,8 @@ import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import type { AgentEvent, AgentModelChoice, TranscriptItem } from '@agentvan/shared';
 import Database from 'better-sqlite3';
+import { googlePermissionHook } from '../../mobile/approvals.ts';
+import { googleMatcher } from '../../mobile/google.ts';
 import { readNewLines } from '../../tail.ts';
 import { defaultBinDirs, findBin } from '../../util.ts';
 import { emptySummary, type AgentAdapter, type InstallContext, type LaunchSpec, type TranscriptSummary } from '../types.ts';
@@ -351,6 +353,10 @@ export function writeAntigravityPlugin(pluginDir: string, port: number): void {
     agentvan: {
       SessionStart: [handler],
       PreInvocation: [handler],
+      PreToolUse: [{
+        matcher: googleMatcher('antigravity'),
+        hooks: [googlePermissionHook(`"http://127.0.0.1:\${AGENTVAN_PORT:-${port}}/hooks/antigravity"`)],
+      }],
       PostToolUse: [{ matcher: '*', hooks: [handler] }],
       Stop: [handler],
     },

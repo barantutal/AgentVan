@@ -22,6 +22,7 @@ type Device = {
 type Settings = {
   origin: string;
   routing: boolean;
+  googleReviews?: boolean;
   keys: ReturnType<typeof generateVAPIDKeys>;
   devices: Device[];
 };
@@ -117,6 +118,14 @@ export class Devices {
   get routing() {
     return !!this.data?.routing;
   }
+  get googleReviews() {
+    return this.data?.googleReviews === true;
+  }
+
+  setGoogleReviews(enabled: boolean) {
+    this.save({ ...this.data!, googleReviews: enabled });
+  }
+
   get active() {
     return this.data?.devices.filter((d) => d.paired + LIFETIME * 1000 > Date.now()) ?? [];
   }

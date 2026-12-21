@@ -110,7 +110,7 @@ export function NewTask({ offline, started }: { offline: boolean; started: (term
               ? 'Codex can edit files and run commands in the workspace. It requests approval as needed.'
               : 'Opens a new desktop tab with manual permissions.'}
             {!['claude-code', 'codex'].includes(agent) &&
-              ' Approvals for this agent require the desktop.'}
+              ' Some approvals may require the desktop.'}
           </p>
         </div>
       )}

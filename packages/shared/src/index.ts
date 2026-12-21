@@ -1210,6 +1210,7 @@ export interface PhoneApproval {
   tool: string;
   cwd: string;
   input: string;
+  preTool?: boolean;
   questions?: PhoneQuestion[];
   expires: number;
 }
@@ -1281,6 +1282,7 @@ export interface MobileSettings {
   port: number;
   running: boolean;
   routing: boolean;
+  googleReviews: boolean;
   devices: {
     id: string;
     name: string;

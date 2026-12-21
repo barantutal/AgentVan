@@ -3,26 +3,36 @@ import type { ServerResponse } from 'node:http';
 import type { EventEnvelope, PhoneApproval } from '@agentvan/shared';
 import type { Store } from '../store.ts';
 import type { SessionService } from '../sessions.ts';
+import { googleDecision, googleReview } from './google.ts';
 import { parseQuestions, questionAnswers } from './questions.ts';
 
 export const WAIT_SECONDS = 120;
 
 // Only permission hooks opt into a blocking response. Old, fire-and-forget hooks still work.
-export function permissionHook(url: string) {
+export function permissionHook(url: string, decision: '1' | 'google' = '1') {
   return {
     type: 'command',
     timeout: WAIT_SECONDS + 10,
     command:
       `curl -fs --noproxy '*' --connect-timeout 2 -m ${WAIT_SECONDS + 5} -X POST ` +
-      `-H 'content-type: application/json' -H 'X-AgentVan-Decision: 1' ` +
+      `-H 'content-type: application/json' -H 'X-AgentVan-Decision: ${decision}' ` +
       `-H "X-AgentVan-Terminal: \${AGENTVAN_TERMINAL_ID:-}" --data-binary @- ${url} || true`,
   };
 }
 
+export function googlePermissionHook(url: string) {
+  const hook = permissionHook(url, 'google');
+  return {
+    ...hook,
+    command: `if [ -n "\${AGENTVAN_TERMINAL_ID:-}" ]; then ${hook.command}; else printf '{}'; fi`,
+  };
+}
+
 type Decision = 'allow' | 'deny';
-type Result = Decision | { behavior: 'allow'; updatedInput: object };
+type Result = Decision | { behavior: 'allow'; updatedInput: { answers: Record<string, string> } };
 interface Pending {
   original: object;
+  googleSince?: string;
   request: PhoneApproval;
   terminal: string;
   response: ServerResponse;
@@ -38,13 +48,14 @@ export class Approvals {
     private sessions: SessionService,
     private notify: (id: string, question: boolean) => void,
     private questionsEnabled: () => boolean = () => false,
+    private googleEnabled: () => boolean = () => false,
   ) {
     store.on('change', (event) => {
       if (event.type === 'session' || event.type === 'terminal') this.prune();
     });
   }
 
-  private current(terminal: string, session: string, question: boolean) {
+  private current(terminal: string, session: string, question: boolean, since?: string) {
     const t = this.store.getTerminal(terminal);
     const row = this.store.getSession(session);
     return (
@@ -54,16 +65,18 @@ export class Approvals {
       row?.terminalId === terminal &&
       t.agentKind === row.agentKind &&
       row.status === 'needs_permission' &&
+      (!since || row.attention?.since === since) &&
       row.attention?.reason === (question ? 'question' : 'permission')
     );
   }
 
   private prune() {
-    for (const { request, response, terminal, finish } of this.pending.values()) {
+    for (const { request, response, terminal, finish, googleSince } of this.pending.values()) {
       if (
         response.destroyed ||
         request.expires <= Date.now() ||
-        !this.current(terminal, request.sessionId, !!request.questions) ||
+        !this.current(terminal, request.sessionId, !!request.questions, googleSince) ||
+        (googleSince && !request.questions && !this.googleEnabled()) ||
         (request.questions && !this.questionsEnabled())
       )
         finish();
@@ -83,7 +96,8 @@ export class Approvals {
     this.prune();
     const p = this.pending.get(id);
     if (!p || p.request.questions) return false;
-    return this.resolve(p, decision);
+    p.finish(decision);
+    return true;
   }
 
   answer(id: string, values: unknown) {
@@ -92,13 +106,7 @@ export class Approvals {
     if (!p?.request.questions) return false;
     const answers = questionAnswers(p.request.questions, values);
     if (!answers) return false;
-    return this.resolve(p, { behavior: 'allow', updatedInput: { ...p.original, answers } });
-  }
-
-  private resolve(p: Pending, decision: Result) {
-    p.finish(decision);
-    if (![...this.pending.values()].some((other) => other.terminal === p.terminal))
-      this.sessions.userAnswered(p.terminal);
+    p.finish({ behavior: 'allow', updatedInput: { ...p.original, answers } });
     return true;
   }
 
@@ -132,19 +140,55 @@ export class Approvals {
       (!('command' in input) || typeof input.command !== 'string' || !input.command.trim())
     )
       return;
+    return this.enqueue(env, input, response, event.tool, question);
+  }
+
+  async reviewGoogle(agent: string, terminal: string | undefined, body: unknown, response: ServerResponse) {
+    const review = googleReview(agent, terminal, body);
+    if (!review || response.destroyed || this.pending.size >= 30) return {};
+    const { session, env, input, question, tool } = review;
+    if (!(question ? this.questionsEnabled() : this.googleEnabled())) return {};
+    // Pre-tool events must never attach an old session to a reused tab. Only a
+    // lifecycle hook may establish the session and start the turn.
+    const t = this.store.getTerminal(review.terminal);
+    const row = this.store.getSession(session);
+    if (
+      !t || t.closedAt || t.agentKind !== agent || t.currentSessionId !== session ||
+      row?.terminalId !== t.id || row.agentKind !== agent || row.origin !== 'panel' || !row.hookSeen
+    ) return {};
+    // A parallel batch of calls shares one attention state, but each has its own
+    // short-lived request and a separate HTTP response.
+    const batch = [...this.pending.values()].find(
+      (p) => p.googleSince && p.terminal === t.id && p.request.sessionId === session && !!p.request.questions === question,
+    );
+    if (row.status !== 'working' && !batch) return {};
+    const result = await this.enqueue(env, input, response, tool, question, batch?.googleSince ?? env.at);
+    return googleDecision(agent, result);
+  }
+
+  private enqueue(
+    env: EventEnvelope, input: object, response: ServerResponse, tool: string, question: boolean, googleSince?: string,
+  ) {
+    const terminalId = env.terminalId!;
+    const sessionId = env.session.agentSessionId;
     // Never authorize a truncated preview. Make direction-changing control characters visible.
     const preview = JSON.stringify(input, null, 2).replace(
       /[\u202a-\u202e\u2066-\u2069]/g,
       (char) => '\\u' + char.charCodeAt(0).toString(16),
     );
     if (preview.length > 32000) return;
-    const questions = question ? parseQuestions(input) : undefined;
+    const questions = question ? parseQuestions(input, env.session.agentKind) : undefined;
     if (question && !questions) return;
+    if (googleSince) {
+      if (this.store.getSession(sessionId)?.status === 'working') this.sessions.handleEvent(env);
+      if (!this.current(terminalId, sessionId, question, googleSince)) return;
+    }
     const id = randomUUID();
     const request: PhoneApproval = {
       id,
       sessionId,
-      tool: event.tool,
+      tool,
+      ...(googleSince ? { preTool: true } : {}),
       cwd: env.cwd ?? this.store.getTerminal(terminalId)!.cwd,
       input: questions ? '' : preview,
       questions,
@@ -157,10 +201,19 @@ export class Approvals {
         clearTimeout(timer);
         response.off('close', cancel);
         this.pending.delete(id);
+        // A released pre-tool hook continues to the CLI's normal checks. Do not
+        // clear a newer turn, a real permission prompt, or a parallel review.
+        if (
+          (decision || googleSince) &&
+          ![...this.pending.values()].some((p) => p.terminal === terminalId) &&
+          this.current(terminalId, sessionId, question, googleSince)
+        ) {
+          this.sessions.userAnswered(terminalId);
+        }
         resolve(decision);
       };
       response.once('close', cancel);
-      this.pending.set(id, { original: input, terminal: terminalId, request, response, finish });
+      this.pending.set(id, { original: input, googleSince, terminal: terminalId, request, response, finish });
       this.notify(id, question);
     });
   }
