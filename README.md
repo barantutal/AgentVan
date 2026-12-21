@@ -188,14 +188,14 @@ Run `npm run desktop:preview` to try this checkout alongside a running installat
 
 **New session** opens Chat by default for supported agents. **Sessions → New CLI session** opens the terminal launcher directly. To change the default, use **Settings → New session defaults → Open new sessions in**. Existing chats, terminals and outstanding approvals stay in place.
 
-Open **Chats → New chat** to start a conversation at any time. Choose a project, Claude Code or Codex, and a model. The agent and model stay with the conversation. Press **Enter** to send and **Shift + Enter** for another line. Chat uses local CLI accounts. Codex requires a ChatGPT login. Gemini and Antigravity open the interactive terminal launcher. Antigravity chats created by earlier versions remain readable but cannot be continued in Chat; continue in an Antigravity terminal session instead.
+Open **Chats** for a blank conversation. Choose a folder from **Recent**, browse or type a path, then select Claude Code or Codex and a model. The agent and model stay with the conversation. Press **Enter** to send and **Shift + Enter** for another line. Chat uses local CLI accounts. Codex requires a ChatGPT login. Gemini and Antigravity open the interactive terminal launcher. Antigravity chats created by earlier versions remain readable but cannot be continued in Chat; continue in an Antigravity terminal session instead.
 
-- **Current checkout** shows the selected branch and other existing Git worktrees. Choosing a worktree changes the project folder for this new chat. Existing chats stay in their original folders.
+- **Current checkout** shows the selected branch and other existing Git worktrees. It refreshes on window focus and every five seconds while the page is visible. Choosing a worktree changes the project folder for this new chat. Existing chats stay in their original folders.
 - **Attach files** accepts files from the picker, clipboard or drag and drop on desktop and web. Attach up to four PNG, JPEG, WebP or UTF-8 text files per message, with a combined limit of 4 MiB and a text limit of 128 KiB. Remove files before using the terminal launcher. File contents go to the selected provider when you send.
 - **Ask before edits** keeps one-time edit reviews. **Read only** removes Claude's editing tools and blocks edit approvals for Claude and Codex. Permission changes apply on the next message and persist for follow-ups.
 - **Fable** uses Claude Code's `fable` model alias. Access depends on the local Claude account.
 
-**Continue a session in Chat.** Select an agent terminal or History entry, then click **Chats** at the top of the rail or **Continue in chat** in the header. Existing chats reopen directly. For eligible Claude Code and Codex sessions, review recent messages and send a follow-up to create an independent copy with native history in the same folder. The original session remains available. **Reopen last chat** returns to a previous continuation.
+**Continue a session in Chat.** Select an agent terminal or History entry, then click **Continue in chat** in the header. Existing chats reopen directly. For eligible Claude Code and Codex sessions, review recent messages and send a follow-up to create an independent copy with native history in the same folder. The original session remains available. **Reopen last chat** returns to a previous continuation.
 
 **Use summary instead** prepares editable context from local records. This is also the fallback for other agents, a change of provider, or unavailable history. **Use AI summary** can run the configured summarizer and consume quota. Check the selected provider and edit the draft before sending. A session that is still working can change files in the shared project.
 
@@ -272,7 +272,7 @@ Click the switcher icon next to the grid button to search open agent sessions by
 
 | Action | macOS Desktop | Browser & Linux |
 | --- | --- | --- |
-| New session (shell in Terminals) | `Cmd+T` | `Ctrl+T` when available |
+| New CLI session in Sessions, new chat in Chats, new shell in Terminals | `Cmd+T` | `Ctrl+T` when available |
 | Next / previous visible session | `Ctrl+Tab` / `Ctrl+Shift+Tab` | `Ctrl+Shift+→` / `Ctrl+Shift+←` |
 | Open recent sessions | `Cmd+E` | `Ctrl+Shift+Space` |
 | Jump to next session waiting on you | `Cmd+Shift+J` | `Ctrl+Shift+↓` |

@@ -1,10 +1,12 @@
 import assert from 'node:assert/strict';
 import os from 'node:os';
 import { test } from 'node:test';
+import { isActiveTab } from '@agentvan/shared';
+import { emptySummary } from './adapters/types.ts';
 import type { AgentAdapter, LaunchOptions } from './adapters/types.ts';
 import { openDb } from './db.ts';
 import { SessionService } from './sessions.ts';
-import { Store } from './store.ts';
+import { Store, toSessionDTO } from './store.ts';
 import { TerminalManager } from './terminals.ts';
 import type { Tmux } from './tmux.ts';
 
@@ -91,7 +93,40 @@ test('after the tmux server is lost, open terminals start again under the same i
   assert.equal(launches[0]?.permissionMode, 'acceptEdits');
   assert.equal(store.getTerminal('taaaaaaaa')?.closedAt, null);
   assert.ok(store.getTerminal('tbbbbbbbb')?.closedAt);
-  assert.equal(store.getSession(SID)?.status, 'starting');
+  assert.equal(store.getSession(SID)?.status, 'unknown');
+  assert.equal(store.getSession(SID)?.lastActivityAt, store.getTerminal('taaaaaaaa')?.createdAt);
+});
+
+test('restoring idle tabs preserves activity through resume hooks and metadata until the next turn', async () => {
+  const { store, sessions, tmux, terminals } = fixture();
+  const terminalId = 'taaaaaaaa';
+  seedOpen(store, terminalId, SID);
+  const before = new Date(Date.now() - 60 * 60_000).toISOString();
+  const env = {
+    session: { agentKind: 'claude-code', agentSessionId: SID }, terminalId, cwd: os.tmpdir(),
+    transcriptPath: null, raw: null,
+  };
+  sessions.handleEvent({ ...env, at: before, event: { kind: 'turn.ended' } });
+  const transcript = { sessionId: SID, agentKind: 'claude-code', transcriptPath: '/test', offset: 1, fileModifiedAt: before };
+  const summary = { ...emptySummary(), messageCount: 2, lastActivityAt: before };
+  sessions.applyTranscript({ ...transcript, summary });
+  tmux.sessions = null;
+  const live = await terminals.reconcile({ restoreAfter: 1 });
+  const session = () => toSessionDTO(store.getSession(SID)!);
+  assert.equal(isActiveTab(session(), 15), false);
+  sessions.markStaleAfterRestart(live);
+  const at = new Date().toISOString();
+  sessions.handleEvent({ ...env, at, event: { kind: 'session.started', source: 'resume' } });
+  sessions.handleEvent({ ...env, at, event: { kind: 'attention.needed', reason: 'idle' } });
+  sessions.applyTranscript({ ...transcript, offset: 2, summary: { ...summary, lastActivityAt: at } });
+  assert.equal(session().lastActivityAt, before);
+  assert.equal(isActiveTab(session(), 15), false);
+  assert.equal(isActiveTab(session(), 120), true);
+  sessions.handleEvent({ ...env, at, event: { kind: 'turn.started' } });
+  assert.equal(isActiveTab(session(), 0), true);
+  sessions.handleEvent({ ...env, at, event: { kind: 'turn.ended' } });
+  assert.equal(session().lastActivityAt, at);
+  assert.equal(isActiveTab(session(), 15), true);
 });
 
 test('a missing session while the server runs means the terminal closed; it is not restored', async () => {

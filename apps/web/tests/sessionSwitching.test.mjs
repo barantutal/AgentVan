@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { stepSession, switchShortcut, updateRecent, waitingSessions } from '../src/sessionSwitching.ts';
+import { activeAgentTabs, stepSession, switchShortcut, updateRecent, waitingSessions } from '../src/sessionSwitching.ts';
 
 const agents = ['a', 'b', 'c', 'd'].map((id) => ({ id, currentSessionId: 's-' + id }));
 
@@ -51,4 +51,17 @@ test('browser tab shortcuts, terminal Ctrl+E and composition remain untouched', 
   assert.equal(switchShortcut({ metaKey: true, key: 'e' }, true), 'recent');
   assert.equal(switchShortcut({ metaKey: true, shiftKey: true, key: 'J' }, true), 'waiting');
   assert.equal(switchShortcut({ ...shift, key: ' ', isComposing: true }, false), undefined);
+});
+
+test('Active restores the first matching tab and excludes old or hidden idle sessions', () => {
+  const now = Date.now();
+  const sessions = {
+    's-a': { status: 'unknown', lastActivityAt: new Date(now - 3600000).toISOString() },
+    's-b': { status: 'waiting', lastActivityAt: new Date(now - 60000).toISOString() },
+    's-c': { status: 'waiting', lastActivityAt: new Date(now).toISOString() },
+    's-d': { status: 'working', lastActivityAt: null },
+  };
+  const hidden = new Set(['c', 'd']);
+  assert.deepEqual(activeAgentTabs(agents, sessions, hidden, 15, now), [agents[1], agents[3]]);
+  assert.deepEqual(activeAgentTabs(agents, sessions, hidden, 0, now), [agents[3]]);
 });

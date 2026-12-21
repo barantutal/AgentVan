@@ -90,12 +90,28 @@ export function CheckoutPicker({ cwd, change, browse, disabled }: {
   useEffect(() => {
     if (!cwd) return;
     let live = true;
-    const timer = setTimeout(() => {
-      void api.chatCheckouts(cwd).then(choices => {
+    let pending = false;
+    // Git can switch branches inside the same folder, including from the chat shell.
+    async function refresh() {
+      if (document.hidden || pending) return;
+      pending = true;
+      try {
+        const choices = await api.chatCheckouts(cwd);
         if (live) setResult({ folder: cwd, choices });
-      }, () => {});
-    }, 300);
-    return () => { live = false; clearTimeout(timer); };
+      } catch { /* Keep the last checkout during a temporary disconnect. */ }
+      finally { pending = false; }
+    }
+    const debounce = setTimeout(refresh, 300);
+    const poll = setInterval(refresh, 5000);
+    window.addEventListener('focus', refresh);
+    document.addEventListener('visibilitychange', refresh);
+    return () => {
+      live = false;
+      clearTimeout(debounce);
+      clearInterval(poll);
+      window.removeEventListener('focus', refresh);
+      document.removeEventListener('visibilitychange', refresh);
+    };
   }, [cwd]);
   const choices = result?.folder === cwd ? result.choices : [];
   const current = choices.find(c => c.current);

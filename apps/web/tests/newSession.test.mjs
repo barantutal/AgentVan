@@ -31,7 +31,7 @@ test('a terminal default only affects generic launches and keeps explicit chat a
   assert.deepEqual(chatDefaults(terminal, ['codex']), { agent: 'codex', model: '' });
 });
 
-test('switching to Chats opens the existing writer or previews a selected CLI session', () => {
+test('Continue in chat opens the existing writer or previews a selected CLI session', () => {
   const session = { id: 'native', cwd: '/project' };
   assert.deepEqual(sessionChatPane(session, { local: { id: 'local', sessionId: 'native' } }), { kind: 'chat', id: 'local' });
   assert.deepEqual(sessionChatPane(session, { native: { id: 'native' } }), { kind: 'chat', id: 'native' });

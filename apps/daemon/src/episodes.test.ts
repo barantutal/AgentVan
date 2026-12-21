@@ -187,6 +187,7 @@ function fixture(config: SummaryConfig = CONFIG) {
       attention: null,
       hookSeen: false,
       lastEventAt: null,
+      lastActivityAt: over.summary?.lastActivityAt ?? at,
       endedAt: at,
       transcriptPath: file,
       transcriptOffset: 0,

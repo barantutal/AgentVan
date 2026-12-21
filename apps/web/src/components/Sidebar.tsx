@@ -5,7 +5,7 @@ import { type RefObject, useEffect, useId, useMemo, useRef, useState } from 'rea
 import { api } from '../api.ts';
 import { IS_MAC, formatCost, projectLabels, relativeTime, sessionTitle, statusLabel, statusTone } from '../format.ts';
 import { enableNotifications, notificationState } from '../notifications.ts';
-import { currentSession, orderedAgentTerminals, type Pane, type RailView, useStore } from '../store.ts';
+import { currentSession, currentView, orderedAgentTerminals, type Pane, type RailView, useStore } from '../store.ts';
 import { setThemePref, type ThemePref, useThemePref } from '../theme.ts';
 import { Highlight } from './Highlight.tsx';
 import { ResizablePanel } from './ResizablePanel.tsx';
@@ -1040,9 +1040,7 @@ function Rail({ view }: { view: RailView }) {
 }
 
 export function Sidebar() {
-  const active = useStore((s) => s.active);
-  const tabFilter = useStore((s) => s.tabFilter);
-  const selectedTabGroupId = useStore((s) => s.selectedTabGroupId);
+  const railView = useStore(currentView);
   const connected = useStore((s) => s.connected);
   const loadSleep = useStore((s) => s.loadSleep);
   const sidebarOpen = useStore((s) => s.sidebarOpen);
@@ -1068,14 +1066,6 @@ export function Sidebar() {
   );
   const orchCount = useStore((s) => Object.keys(s.orchestrationRuns).length);
 
-  const railView: RailView = active?.kind === 'chat' ? 'chat' :
-    active?.kind === 'memory'
-      ? 'memory'
-      : active?.kind === 'orchestration'
-        ? 'orchestration'
-        : tabFilter === 'terminals' && !selectedTabGroupId
-          ? 'terminals'
-          : 'sessions';
   const sidebarView: 'sessions' | 'orchestration' | 'memory' | 'chat' = railView === 'chat' ? 'chat' :
     railView === 'memory' ? 'memory' : railView === 'orchestration' ? 'orchestration' : 'sessions';
 

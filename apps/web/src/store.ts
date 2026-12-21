@@ -1,4 +1,5 @@
 import {
+  DEFAULT_ACTIVE_TAB_WINDOW_MINUTES,
   isShellTerminal,
   type ChatAgent,
   type ChatSummary,
@@ -20,7 +21,8 @@ import {
 } from '@agentvan/shared';
 import { create } from 'zustand';
 import { ApiError, api, wsUrl } from './api.ts';
-import { newChatAgent, sessionChatPane } from './newSession.ts';
+import { activeAgentTabs } from './sessionSwitching.ts';
+import { newChatAgent } from './newSession.ts';
 import { notificationState, showNotification } from './notifications.ts';
 
 /** Search match to highlight in the transcript */
@@ -35,7 +37,7 @@ export interface Find {
  * memory entry. An empty memory id is the overview screen.
  */
 export type Pane =
-  | { kind: 'chat'; id: string; sourceId?: string; useSummary?: boolean }
+  | { kind: 'chat'; id: string; draftKey?: string; sourceId?: string; useSummary?: boolean }
   | { kind: 'terminal'; id: string }
   | { kind: 'session'; id: string; find?: Find; view?: 'context' }
   /** Project settings; the id is the project directory */
@@ -47,6 +49,16 @@ export type Pane =
 export type AgentTabFilter = 'all' | 'active' | 'pinned' | 'hidden';
 export type TabFilter = AgentTabFilter | 'terminals';
 export type RailView = 'chat' | 'sessions' | 'terminals' | 'orchestration' | 'memory';
+
+export function currentView({ active, tabFilter, selectedTabGroupId }: Pick<State, 'active' | 'tabFilter' | 'selectedTabGroupId'>): RailView {
+  if (active?.kind === 'chat' || active?.kind === 'memory' || active?.kind === 'orchestration') return active.kind;
+  return tabFilter === 'terminals' && !selectedTabGroupId ? 'terminals' : 'sessions';
+}
+
+/** A new key also resets the composer when replacing an unsent draft. */
+export function newChatPane(): Pane {
+  return { kind: 'chat', id: '', draftKey: crypto.randomUUID() };
+}
 
 export interface TabGroup {
   id: string;
@@ -178,7 +190,7 @@ const CHAT_KEY = 'agentvan.chat';
 function restoredChat(): Pane | null {
   try {
     const id = sessionStorage.getItem(CHAT_KEY);
-    if (id?.startsWith('session:')) return { kind: 'chat', id: '', sourceId: id.slice(8) };
+    if (id?.startsWith('session:')) return newChatPane(); // Older builds stored unsent continuations.
     if (id !== null) return { kind: 'chat', id };
   } catch { /* Storage is optional. */ }
   return null;
@@ -540,26 +552,14 @@ export const useStore = create<State>((set, get) => ({
   showSidebar(view) {
     const state = get();
     const { active, stash, sidebarOpen, setSidebarOpen, orchestrationRuns } = state;
-    const currentView: RailView = active?.kind === 'chat' ? 'chat' :
-      active?.kind === 'memory'
-        ? 'memory'
-        : active?.kind === 'orchestration'
-          ? 'orchestration'
-          : state.tabFilter === 'terminals' && !state.selectedTabGroupId
-            ? 'terminals'
-            : 'sessions';
-    if (view === currentView) {
+    const previousView = currentView(state);
+    if (view === previousView) {
       if (view !== 'terminals') setSidebarOpen(!sidebarOpen);
       return;
     }
     if (view === 'chat') {
       setSidebarOpen(true);
-      const selected = active?.kind === 'terminal' ? state.terminals[active.id]?.currentSessionId
-        : active?.kind === 'session' ? active.id : null;
-      const session = selected && !state.removedHistory.has(selected) ? state.sessions[selected] : undefined;
-      const next = session ? sessionChatPane(session, state.chats)
-        : stash?.kind === 'chat' ? stash : { kind: 'chat' as const, id: '' };
-      set({ active: next, stash: active?.kind === 'terminal' ? active : null });
+      set({ active: newChatPane(), stash: active?.kind === 'terminal' ? active : null });
       return;
     }
     if (view === 'terminals') {
@@ -595,7 +595,7 @@ export const useStore = create<State>((set, get) => ({
       return;
     }
     // Returning to Sessions (agent view)
-    if (currentView === 'memory' || currentView === 'orchestration') setSidebarOpen(true);
+    if (previousView === 'memory' || previousView === 'orchestration') setSidebarOpen(true);
     const nextFilter: AgentTabFilter = state.tabFilter === 'terminals' ? state.lastAgentTabFilter : state.tabFilter;
     if (nextFilter !== state.tabFilter) persistTabFilter(nextFilter);
     const nextState = { ...state, tabFilter: nextFilter };
@@ -603,7 +603,7 @@ export const useStore = create<State>((set, get) => ({
     const preferred = state.lastAgentTerminalId ? agents.find((t) => t.id === state.lastAgentTerminalId) : undefined;
     const first = preferred ? ({ kind: 'terminal', id: preferred.id } as const) : firstVisibleTerminalPane(nextState);
     // The terminal left behind may have closed or belong to another view.
-    const back = currentView !== 'terminals' && stash?.kind !== 'chat' && isCompatibleStash(stash, nextState) ? stash : null;
+    const back = previousView !== 'terminals' && stash?.kind !== 'chat' && isCompatibleStash(stash, nextState) ? stash : null;
     set({ tabFilter: nextFilter, active: back ?? first, stash: null });
   },
   openOrchestrator(preset = {}) {
@@ -685,7 +685,7 @@ export const useStore = create<State>((set, get) => ({
   newSession() {
     const state = get();
     if (newChatAgent(state.settings, state.chatAgents)) {
-      state.activate({ kind: 'chat', id: '' });
+      state.activate(newChatPane());
     } else {
       state.openLauncher();
     }
@@ -801,12 +801,17 @@ function firstTerminalPane(terminals: TerminalDTO[], group?: TabGroup, hiddenTab
 }
 
 function firstVisibleTerminalPane(
-  state: Pick<State, 'terminals' | 'tabOrder' | 'tabFilter' | 'tabGroups' | 'selectedTabGroupId' | 'hiddenTabs'>,
+  state: Pick<State, 'terminals' | 'tabOrder' | 'tabFilter' | 'tabGroups' | 'selectedTabGroupId' | 'hiddenTabs' | 'sessions' | 'settings'>,
 ): Pane | null {
   const group = selectedTabGroup(state);
-  if (group) return firstTerminalPane(orderedAgentTerminals(state.terminals, state.tabOrder), group, state.hiddenTabs);
-  if (state.tabFilter === 'terminals') return firstTerminalPane(orderedShellTerminals(state.terminals, state.tabOrder));
-  return firstTerminalPane(orderedAgentTerminals(state.terminals, state.tabOrder));
+  if (!group && state.tabFilter === 'terminals') return firstTerminalPane(orderedShellTerminals(state.terminals, state.tabOrder));
+  const agents = orderedAgentTerminals(state.terminals, state.tabOrder);
+  if (group) return firstTerminalPane(agents, group, state.hiddenTabs);
+  if (state.tabFilter === 'active') {
+    const minutes = state.settings?.activeTabWindowMinutes ?? DEFAULT_ACTIVE_TAB_WINDOW_MINUTES;
+    return firstTerminalPane(activeAgentTabs(agents, state.sessions, new Set(state.hiddenTabs), minutes, Date.now()));
+  }
+  return firstTerminalPane(agents);
 }
 
 function isCompatibleStash(
@@ -864,6 +869,8 @@ function applyHistoryRemoval(sessionIds: string[]) {
 function applySnapshot(snapshot: StateSnapshot) {
   useStore.setState((state) => {
     const terminals = index(snapshot.terminals);
+    const sessions = index(snapshot.sessions);
+    const settings = snapshot.settings ?? state.settings;
     const tabOrder = reconcileTabOrder(terminals, state.tabOrder);
     const removedHistory = mergeRemovedHistory(state.removedHistory, snapshot.removedHistory ?? []);
     const tabGroups = pruneTabGroups(terminals, state.tabGroups);
@@ -879,6 +886,8 @@ function applySnapshot(snapshot: StateSnapshot) {
     if (active?.kind === 'terminal' && !terminals[active.id]) active = null;
     if (!active) {
       active = firstVisibleTerminalPane({
+        sessions,
+        settings,
         terminals,
         tabOrder,
         tabFilter: state.tabFilter,
@@ -898,10 +907,10 @@ function applySnapshot(snapshot: StateSnapshot) {
     const lastShellTerminalId = lastShell && isShellTerminal(lastShell) ? lastShell.id : null;
     return {
       receivedSnapshot: true,
-      settings: snapshot.settings ?? state.settings,
+      settings,
       chats: index(snapshot.chats ?? []),
       chatAgents: snapshot.chatAgents,
-      sessions: index(snapshot.sessions),
+      sessions,
       removedHistory,
       terminals,
       tabOrder,
@@ -1026,7 +1035,7 @@ export function connect(): void {
   useStore.subscribe(({ active }, previous) => {
     if (previous.active === active) return;
     try {
-      if (active?.kind === 'chat') sessionStorage.setItem(CHAT_KEY, active.sourceId ? 'session:' + active.sourceId : active.id);
+      if (active?.kind === 'chat') sessionStorage.setItem(CHAT_KEY, active.id);
       else sessionStorage.removeItem(CHAT_KEY);
     } catch { /* Storage is optional. */ }
   });

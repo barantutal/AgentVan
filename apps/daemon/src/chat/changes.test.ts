@@ -86,5 +86,8 @@ test('checkout picker lists linked worktrees without changing the selected branc
   ]);
   assert.equal((await chatCheckouts(other))[0]?.branch, 'feature/example');
   assert.equal((await git(root, ['branch', '--show-current'])).trim(), 'main');
+  await git(root, ['switch', '-c', 'feature/changed']);
+  assert.equal((await chatCheckouts(subdir))[0]?.branch, 'feature/changed');
+  assert.equal((await chatCheckouts(other))[0]?.branch, 'feature/example');
   assert.deepEqual(await chatCheckouts(temp), []);
 });

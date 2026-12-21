@@ -12,12 +12,12 @@ The first snapshot supplies the saved preferences and detected chat agents toget
 
 | Action | Result |
 | --- | --- |
-| New session, session + or the application shortcut (Cmd+T / Ctrl+T) | Chat for available Claude Code and Codex providers. Terminal for Gemini, Antigravity, missing chat support or an older daemon. |
-| Sessions → New CLI session | Terminal launcher, even with Chat selected |
+| New session or session + | Chat for available Claude Code and Codex providers. Terminal for Gemini, Antigravity, missing chat support or an older daemon. |
+| Sessions → New CLI session or Cmd+T / Ctrl+T | Terminal launcher, even with Chat selected |
 | Open in terminal on a new chat | Review the folder, draft and agent in the launcher before starting a separate session |
-| Chats → New chat | Explicit composer, even with Terminal selected |
+| Open Chats, select New chat or press Cmd+T / Ctrl+T in Chats | Blank composer, even with Terminal selected |
 | Terminals → + or the shortcut in Terminals | Plain shell |
-| Sessions → Chats or Continue in chat | Preview the selected session. Send to fork Claude Code or Codex history where available, or review an editable handoff. |
+| Sessions → Continue in chat | Preview the selected session. Send to fork Claude Code or Codex history where available, or review an editable handoff. |
 | History → Open chat | Original chat with its own agent, model and turn history |
 | History → Go to terminal or Resume in panel | Existing terminal or native CLI resume |
 

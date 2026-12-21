@@ -24,6 +24,7 @@ function newRow(id: string, agentKind: AgentKind, at: string, over: Partial<Sess
     attention: null,
     hookSeen: false,
     lastEventAt: null,
+    lastActivityAt: at,
     endedAt: null,
     transcriptPath: null,
     transcriptOffset: 0,
@@ -60,18 +61,21 @@ export class SessionService {
 
   constructor(private readonly store: Store) {}
 
-  /** The panel launched a session; `starting` until the first event from the agent. */
-  registerLaunch(o: { sessionId: string; terminalId: string; agentKind: AgentKind; cwd: string; resumed: boolean }): void {
+  /** Only a user launch starts the Active window. A restored tmux tab keeps its previous activity. */
+  registerLaunch(o: { sessionId: string; terminalId: string; agentKind: AgentKind; cwd: string; resumed: boolean; restoreCreatedAt?: string }): void {
     const at = nowIso();
     this.codexTurns.delete(o.sessionId);
     const existing = this.store.getSession(o.sessionId);
-    const row = existing ?? newRow(o.sessionId, o.agentKind, at);
+    const row = existing ?? newRow(o.sessionId, o.agentKind, o.restoreCreatedAt ?? at);
     row.origin = 'panel';
     row.terminalId = o.terminalId;
     row.projectCwd ??= row.summary?.cwd || o.cwd;
     row.cwd = o.cwd;
-    row.status = 'starting';
-    row.unread = false;
+    row.status = o.restoreCreatedAt ? 'unknown' : 'starting';
+    if (!o.restoreCreatedAt) {
+      row.lastActivityAt = at;
+      row.unread = false;
+    }
     row.attention = null;
     row.endedAt = null;
     row.lastEventAt = at;
@@ -121,6 +125,10 @@ export class SessionService {
     }
 
     row.hookSeen = true;
+    // Keep the hook timestamp for ordering even if reconnecting the same CLI did no work.
+    const reconnect = env.event.kind === 'session.started' && row.terminalId && row.terminalId === env.terminalId;
+    const idle = env.event.kind === 'attention.needed' && env.event.reason === 'idle';
+    if (!reconnect && !idle && env.at > row.lastActivityAt) row.lastActivityAt = env.at;
     row.lastEventAt = env.at;
     row.projectCwd ??= row.summary?.cwd || env.cwd || null;
     if (env.cwd) row.cwd = env.cwd;
@@ -189,7 +197,14 @@ export class SessionService {
     const prev = statusOf(row);
     row.transcriptPath = o.transcriptPath;
     row.transcriptOffset = o.offset;
-    row.summary = o.summary;
+    // Resuming an idle CLI can append transcript metadata without a new conversation turn.
+    const previous = row.summary;
+    const next = o.summary;
+    const activity = row.origin !== 'panel' || next.messageCount > (previous?.messageCount ?? 0) ||
+      next.turn?.at !== previous?.turn?.at || next.lastInterruptAt !== (previous?.lastInterruptAt ?? null) ||
+      next.lastModelCallAt != null && next.lastModelCallAt !== previous?.lastModelCallAt;
+    if (activity && next.lastActivityAt && next.lastActivityAt > row.lastActivityAt) row.lastActivityAt = next.lastActivityAt;
+    row.summary = next;
     // Transcript metadata is authoritative, including for sessions discovered mid-turn.
     if (o.summary.cwd) row.projectCwd = o.summary.cwd;
     row.cwd ??= o.summary.cwd;

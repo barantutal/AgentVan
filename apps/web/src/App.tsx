@@ -18,10 +18,13 @@ import { TerminalPane } from './components/TerminalPane.tsx';
 import { ContextInspector } from './components/ContextInspector.tsx';
 import { ProjectConfigView } from './components/ProjectConfigView.tsx';
 import { TranscriptView } from './components/TranscriptView.tsx';
+import { activeAgentTabs } from './sessionSwitching.ts';
 import { IS_MAC, projectLabels, sessionTitle, statusTone } from './format.ts';
 import {
   connect,
   currentSession,
+  currentView,
+  newChatPane,
   orderedAgentTerminals,
   orderedShellTerminals,
   type AgentTabFilter,
@@ -330,15 +333,10 @@ function Workspace() {
   const pinnedSet = useMemo(() => new Set(pinnedTabs), [pinnedTabs]);
   const shownTabs = useMemo(() => agentTerminals.filter((terminal) => !hiddenSet.has(terminal.id)), [agentTerminals, hiddenSet]);
   const hiddenOpenTabs = useMemo(() => agentTerminals.filter((terminal) => hiddenSet.has(terminal.id)), [agentTerminals, hiddenSet]);
-  // Hidden tabs only count as active while their session is actually working, not within the recency window.
-  const isTabActive = useCallback(
-    (terminal: TerminalDTO) =>
-      hiddenSet.has(terminal.id)
-        ? isActiveTab(currentSession(terminal, sessions), 0, now)
-        : isActiveTab(currentSession(terminal, sessions), activeTabWindowMinutes, now, terminal.createdAt),
-    [hiddenSet, sessions, activeTabWindowMinutes, now],
+  const activeTabs = useMemo(
+    () => activeAgentTabs(agentTerminals, sessions, hiddenSet, activeTabWindowMinutes, now),
+    [agentTerminals, sessions, hiddenSet, activeTabWindowMinutes, now],
   );
-  const activeTabs = useMemo(() => agentTerminals.filter(isTabActive), [agentTerminals, isTabActive]);
   // Pinned tabs include hidden ones; a hidden tab still stays out of groups.
   const pinnedOpenTabs = useMemo(() => agentTerminals.filter((terminal) => pinnedSet.has(terminal.id)), [agentTerminals, pinnedSet]);
   const tabsByFilter = {
@@ -366,10 +364,9 @@ function Workspace() {
   const selectedGroup = tabGroups.find((group) => group.id === selectedTabGroupId);
   const isTerminalsTab = !selectedGroup && tabFilter === 'terminals';
   // Hidden tabs only appear under "Hidden tabs", never inside a group.
-  const groupTabs = selectedGroup
+  const visibleTabs = selectedGroup
     ? shownTabs.filter((terminal) => groupsByTerminal.get(terminal.id) === selectedGroup)
-    : agentTerminals;
-  const visibleTabs = selectedGroup ? groupTabs : tabsByFilter[tabFilter];
+    : tabsByFilter[tabFilter];
 
   const activeTerminal = active?.kind === 'terminal' ? terminals[active.id] : undefined;
   const activeSession = active?.kind === 'session' ? sessions[active.id] : undefined;
@@ -410,12 +407,12 @@ function Workspace() {
   const selectFilter = (filter: AgentTabFilter) => {
     setTabFilter(filter);
     const showingShell = Boolean(activeTerminal && isShellTerminal(activeTerminal));
-    if (!showingShell && !selectedGroup) return;
+    if (!showingShell && !selectedGroup && filter !== 'active' && tabFilter !== 'active') return;
     if (active && active.kind !== 'terminal' && !showingShell) return;
     const candidates = tabsByFilter[filter];
     if (!candidates.some((terminal) => terminal.id === active?.id)) {
       const preferred = lastAgentTerminalId ? candidates.find((t) => t.id === lastAgentTerminalId) : undefined;
-      const next = preferred ?? candidates[0] ?? agentTerminals[0];
+      const next = preferred ?? candidates[0] ?? (filter === 'active' ? undefined : agentTerminals[0]);
       activate(next ? { kind: 'terminal', id: next.id } : null);
     }
   };
@@ -424,8 +421,7 @@ function Workspace() {
     const next = mode === 'grid' ? 'tabs' : 'grid';
     setMode(next);
     if (next === 'grid' && active && active.kind !== 'terminal') {
-      const list = isTerminalsTab ? shellTerminals : agentTerminals;
-      const first = list[0];
+      const first = visibleTabs[0];
       if (first) activate({ kind: 'terminal', id: first.id });
     }
   };
@@ -478,9 +474,8 @@ function Workspace() {
             ? `No active sessions in the last ${activeTabWindowMinutes}m`
             : 'No active sessions';
 
-  const gridTabs = isTerminalsTab ? shellTerminals : groupTabs;
-  const gridTerminals = pinned ? gridTabs.filter((t) => t.id !== pinned.id) : gridTabs;
-  const showGrid = mode === 'grid' && gridTabs.length > 0 && !activeSession && activeMemory === null && !activeOrchestration;
+  const gridTerminals = pinned ? visibleTabs.filter((t) => t.id !== pinned.id) : visibleTabs;
+  const showGrid = mode === 'grid' && visibleTabs.length > 0 && !activeSession && activeMemory === null && !activeOrchestration;
 
   const clearDrag = () => {
     setDraggedId(null);
@@ -568,7 +563,7 @@ function Workspace() {
     <>
       <div className={inspector ? 'hidden' : 'flex min-w-0 flex-1'}>
         {chat.sourceId ? <SessionChat key={chat.sourceId} id={chat.sourceId} useSummary={chat.useSummary} />
-          : <ChatView key={chat.id} id={chat.id} />}
+          : <ChatView key={chat.draftKey ?? chat.id} id={chat.id} />}
       </div>
       {inspector && (
         <main className="flex min-w-0 flex-1 flex-col">
@@ -604,7 +599,7 @@ function Workspace() {
         )}
         {showGrid ? (
           <GridSummary
-            terminals={gridTabs}
+            terminals={visibleTabs}
             isShell={isTerminalsTab}
             onNewShell={isTerminalsTab ? openNewShell : undefined}
           />
@@ -656,7 +651,7 @@ function Workspace() {
               type="button"
               onClick={() => (isTerminalsTab ? openNewShell() : newSession())}
               aria-label={isTerminalsTab ? 'New terminal' : 'New session'}
-              title={isTerminalsTab ? `New terminal (${IS_MAC ? '⌘T' : 'Ctrl T'})` : `New session (${IS_MAC ? '⌘T' : 'Ctrl T'})`}
+              title={isTerminalsTab ? `New terminal (${IS_MAC ? '⌘T' : 'Ctrl T'})` : 'New session'}
               className="flex size-8 shrink-0 items-center justify-center rounded-[8px] text-muted transition-colors hover:bg-raised hover:text-text"
             >
               <Icon name="plus" size={15} />
@@ -746,6 +741,8 @@ function Workspace() {
                 />
               ))}
             </div>
+          ) : (mode === 'grid' || !activeTerminal) && !isTerminalsTab && !selectedGroup && agentTerminals.length > 0 && !visibleTabs.length ? (
+            <p className="m-auto p-4 text-sm text-muted">{emptyMessage}</p>
           ) : activeTerminal ? (
             <div className="flex min-h-0 flex-1 flex-col p-4">
               <TerminalPane
@@ -839,7 +836,7 @@ export function App() {
 
   useEffect(() => connect(), []);
 
-  // ⌘T / Ctrl+T opens a new shell terminal in the Terminals tab, or the preferred session view elsewhere;
+  // ⌘T / Ctrl+T starts a new item in the current view.
   // ⌘W / Ctrl+W asks to close the active terminal, a second press closes it;
   // ⌘B (macOS) or Ctrl+Shift+B (non-Mac) toggles the sidebar (leaving Ctrl+B free for tmux);
   // ⌘/ or Ctrl+/ toggles the keyboard shortcuts dialog.
@@ -873,10 +870,11 @@ export function App() {
       const state = useStore.getState();
       if (state.launcher || state.settingsOpen || state.shortcutsOpen || document.querySelector('dialog[open]')) return;
       if (key === 't') {
-        if (state.active?.kind !== 'chat' && state.tabFilter === 'terminals' && !state.selectedTabGroupId) {
-          state.openShellLauncher();
-        } else {
-          state.newSession();
+        switch (currentView(state)) {
+          case 'chat': state.activate(newChatPane()); break;
+          case 'sessions': state.openLauncher(); break;
+          case 'terminals': state.openShellLauncher(); break;
+          default: state.newSession();
         }
       } else {
         const panel = e.target instanceof Element ? e.target.closest<HTMLElement>('[data-side-terminal]') : null;

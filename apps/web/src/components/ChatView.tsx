@@ -1,4 +1,4 @@
-import { type SessionChatPreview, type ChatAgent, type ChatCommand, type ChatPermission, type ChatFrame, type ChatRequest, type ChatSummary, type ChatTurn, type ProjectDTO } from '@agentvan/shared';
+import { type SessionChatPreview, type ChatAgent, type ChatCommand, type ChatPermission, type ChatFrame, type ChatRequest, type ChatSummary, type ChatTurn } from '@agentvan/shared';
 import { memo, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { api, ApiError, wsUrl } from '../api.ts';
 import { activityLabel, groupActivity } from '../chatActivity.ts';
@@ -6,10 +6,12 @@ import { chatDefaults } from '../newSession.ts';
 import { agents, chatAgentLabel, chatEffort, effortChoices, effortLabel, useAgentModels } from '../chatModels.ts';
 import { EarlierMessages, OriginalSession, SourceEditor, type SessionDraft } from './SessionChat.tsx';
 import { projectLabels, relativeTime, sessionTitle } from '../format.ts';
-import { useStore } from '../store.ts';
+import { newChatPane, useStore } from '../store.ts';
 import { AttachButton, CheckoutPicker, DraftFiles, PermissionPicker, useAttachments } from './ChatComposer.tsx';
 import { ChatPanel, ChatShell, type ChatTab } from './ChatWorkspace.tsx';
 import { Icon } from './Icon.tsx';
+import { AgentLogo } from './AgentLogo.tsx';
+import { ProjectDirectory } from './ProjectDirectory.tsx';
 import { ModelPicker, type ModelChoice } from './ModelPicker.tsx';
 import { Item } from './TranscriptView.tsx';
 
@@ -17,7 +19,7 @@ import { Item } from './TranscriptView.tsx';
 const labels = { working: 'Working', approval: 'Needs you', stopping: 'Stopping', stopped: 'Stopped', error: 'Interrupted', ready: 'Ready' };
 const button = 'rounded-lg border border-border bg-panel px-3 py-2 text-xs font-medium hover:bg-raised disabled:opacity-50';
 const primary = 'rounded-lg bg-accent px-3 py-2 text-xs font-semibold text-accent-text hover:opacity-90 disabled:opacity-50';
-const open = (id: string) => useStore.getState().activate({ kind: 'chat', id });
+const open = (id: string) => useStore.getState().activate(id ? { kind: 'chat', id } : newChatPane());
 
 export function ChatList() {
   const chats = useStore(s => s.chats);
@@ -241,7 +243,7 @@ export function ChatView({ id, origin }: { id: string; origin?: SessionDraft }) 
   const [choice, setChoice] = useState<ModelChoice>({ model: initial.model, effort: '', fast: false });
   const [selected, setSelected] = useState<ChatAgent>(initial.agent);
   const installed = useStore(s => s.chatAgents);
-  const [projects, setProjects] = useState<ProjectDTO[]>([]);
+  const [picking, setPicking] = useState(false);
   const [text, setText] = useState('');
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
@@ -257,7 +259,7 @@ export function ChatView({ id, origin }: { id: string; origin?: SessionDraft }) 
   const chat = data?.chat;
   const pending = data?.pending;
   const permission = mode && mode.turnId === chat?.turnId ? mode.value : chat?.permission ?? 'ask';
-  const locked = busy || !!retry || draft.reading || summarizing;
+  const locked = busy || picking || !!retry || draft.reading || summarizing;
   const legacyAntigravity = chat?.agent === 'antigravity';
   const agent: ChatAgent = chat?.agent === 'antigravity' ? 'claude-code' : chat?.agent ?? selected;
   const label = chat ? chatAgentLabel(chat.agent) : agents[agent];
@@ -273,23 +275,24 @@ export function ChatView({ id, origin }: { id: string; origin?: SessionDraft }) 
   const running = chat && ['working', 'approval', 'stopping'].includes(chat.status);
   const disabled = busy || (id ? !online : !connected);
   const canSend = !legacyAntigravity && available(agent) && !missingSession && !disabled && !running && !locked && (!!message.trim() || !!draft.files.length) && message.length <= 64000 && !!(id || cwd.trim());
-  useEffect(() => {
-    if (!id && !origin) void api.projects().then(setProjects, () => {});
-  }, [id, origin]);
   useLayoutEffect(() => {
     const el = scroller.current;
     if (el && pinned.current) el.scrollTop = el.scrollHeight;
   }, [data, shell, tab]);
 
   async function pick() {
+    setPicking(true);
+    setError('');
     try {
       const choose = window.agentvanDesktop?.pickDirectory;
       const path = choose ? await choose(cwd || undefined) : (await api.pickDirectory(cwd || undefined)).path;
       if (path) setCwd(path);
     } catch { setError('Could not open the folder picker. Enter a project path.'); }
+    finally { setPicking(false); }
   }
 
   async function command(cmd: ChatCommand) {
+    const pane = useStore.getState().active;
     setBusy(true);
     setError('');
     try {
@@ -301,7 +304,7 @@ export function ChatView({ id, origin }: { id: string; origin?: SessionDraft }) 
         draft.clear();
         setMode(undefined);
         const active = useStore.getState().active;
-        if (cmd.action === 'create' && active?.kind === 'chat' && !active.id && active.sourceId === origin?.session.id) open(response.id);
+        if (cmd.action === 'create' && active === pane && active?.kind === 'chat' && !active.id && active.sourceId === origin?.session.id) open(response.id);
         else input.current?.focus();
       }
     } catch (e) {
@@ -371,16 +374,13 @@ export function ChatView({ id, origin }: { id: string; origin?: SessionDraft }) 
           </div>
         ) : (
           <div className="mx-auto flex w-full max-w-3xl flex-1 flex-col justify-end px-5 pb-5 pt-8">
-            <div className="mb-3 flex items-center gap-2 text-sm font-semibold text-accent"><Icon name="sessions" size={21} /> {label}</div>
+            <div className="mb-3 flex items-center gap-2 text-sm font-semibold text-accent"><AgentLogo agent={agent} size={22} /> {label}</div>
             <h2 className="text-2xl font-semibold tracking-tight">What are we working on?</h2>
             <p className="mt-2 text-[13px] text-muted">{permission === 'deny-edits' ? `Choose a project. ${label} can read files but cannot edit them.` :
               `Choose a project. ${label} can read its files and will ask before editing.`}</p>
-            <div className="mt-5 flex gap-2">
-              <input aria-label="Project folder" list="chat-projects" placeholder="Enter a project path or select a recent folder"
-                className="min-w-0 flex-1 rounded-lg border border-border bg-bg px-3 py-2 text-[13px] focus:border-accent focus:outline-none"
-                disabled={locked} value={cwd} onChange={e => setCwd(e.target.value)} />
-              <datalist id="chat-projects">{projects.map(p => <option key={p.path} value={p.path} />)}</datalist>
-              <button disabled={locked} onClick={() => void pick()} className={button + ' flex items-center gap-2'}><Icon name="folder" size={15} /> Browse</button>
+            <div className="mt-5">
+              <ProjectDirectory label="Project folder" cwd={cwd} change={path => { setError(''); setCwd(path); }}
+                browse={pick} picking={picking} disabled={locked} />
             </div>
           </div>
         )}
