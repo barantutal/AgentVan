@@ -1,14 +1,52 @@
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { createInterface } from 'node:readline';
-import type { ChatRequest } from '@agentvan/shared';
+import type { ChatRequest, ChatSummary, ChatToolProfile } from '@agentvan/shared';
 import type { ChatProvider } from '../../chat/service.ts';
 import { chatQuestions } from '../../chat/questions.ts';
 import { describeRequest } from './hooks.ts';
 
-export function chatRequest(id: string, tool: string, raw: unknown): ChatRequest | undefined {
-  if (!raw || typeof raw !== 'object' || JSON.stringify(raw).length > 150000) return;
+const core = ['Bash', 'WebFetch', 'WebSearch'];
+const agents = ['Agent', 'Task']; // The CLI can report Agent as Task on the wire.
+type Context = Pick<ChatSummary, 'cwd' | 'claudeProfile' | 'permission'>;
+
+function profile(chat: Context): ChatToolProfile {
+  return chat.permission === 'deny-edits' ? 'files' : chat.claudeProfile ?? 'files';
+}
+
+export function chatToolArgs(chat: Context): string[] {
+  const selected = profile(chat);
+  const browser = selected === 'lean' || selected === 'full';
+  const tools = ['Read', 'Glob', 'Grep', 'AskUserQuestion'];
+  if (chat.permission !== 'deny-edits') tools.push('Edit', 'Write');
+  if (selected !== 'files') tools.push(...core);
+  if (browser) tools.push('Agent', 'ToolSearch');
+  // --tools controls visibility. Force a prompt even for normally allowed shell commands.
+  const ask = [...core, ...agents, 'mcp__claude-in-chrome', 'mcp__*'];
+  return [
+    '--restricted', '--disable-slash-commands',
+    ...(selected === 'full' ? [] : ['--safe-mode', '--strict-mcp-config']),
+    browser ? '--chrome' : '--no-chrome',
+    '--tools', tools.join(','),
+    ...(selected === 'files' ? [] : ['--settings', JSON.stringify({ permissions: { ask } })]),
+  ];
+}
+
+function canReview(selected: ChatToolProfile, tool: string) {
+  if (selected === 'files') return false;
+  if (core.includes(tool)) return true;
+  if (selected === 'core') return false;
+  if (agents.includes(tool)) return true;
+  return /^mcp__.+__.+$/.test(tool) && (selected === 'full' || tool.startsWith('mcp__claude-in-chrome__'));
+}
+
+export function chatRequest(id: string, tool: string, raw: unknown, chat?: Context): ChatRequest | undefined {
+  if (typeof tool !== 'string' || !raw || typeof raw !== 'object' || Array.isArray(raw) || JSON.stringify(raw).length > 150000) return;
   const input = raw as Record<string, unknown>;
+  if (chat && canReview(profile(chat), tool)) {
+    if (tool === 'Bash' && (typeof input.command !== 'string' || !input.command.trim())) return;
+    return { id, tool: 'ClaudeTool', name: tool, cwd: chat.cwd, input };
+  }
   if (tool === 'AskUserQuestion') {
     const questions = chatQuestions(input.questions, 'claude');
     return questions ? { id, tool, questions } : undefined;
@@ -33,8 +71,7 @@ export function claudeChat(bin: string): ChatProvider {
     const child = spawn(bin, [
       '-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose',
       '--include-partial-messages', '--permission-prompt-tool', 'stdio', '--permission-mode', 'default',
-      '--safe-mode', '--restricted', '--strict-mcp-config', '--disable-slash-commands',
-      '--tools', chat.permission === 'deny-edits' ? 'Read,Glob,Grep,AskUserQuestion' : 'Read,Glob,Grep,Edit,Write,AskUserQuestion',
+      ...chatToolArgs(chat),
       ...(chat.model ? ['--model', chat.model] : []),
       ...(chat.effort ? ['--effort', chat.effort] : []),
       ...(fork ? ['--resume', fork, '--fork-session'] : []),
@@ -119,7 +156,7 @@ export function claudeChat(bin: string): ChatProvider {
         if (tool === 'Read' && typeof input?.file_path === 'string' && ownsImage?.(input.file_path)) {
           return respond({ behavior: 'allow', updatedInput: { file_path: input.file_path } });
         }
-        const request = chatRequest(id, tool, input);
+        const request = chatRequest(id, tool, input, chat);
         if (!request) {
           emit({ type: 'tool', name: 'Unsupported', detail: 'AgentVan blocked an unsupported or oversized request.' });
           return deny(true);

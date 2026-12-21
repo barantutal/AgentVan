@@ -2,13 +2,33 @@ import type { ChatImage } from '../../chat/attachments.ts';
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { createInterface } from 'node:readline';
-import type { ChatFileChange, ChatRequest, ChatSummary } from '@agentvan/shared';
+import { codexAgentsEnabled, type ChatFileChange, type ChatRequest, type ChatSummary } from '@agentvan/shared';
 import type { ChatEvent, ChatProvider } from '../../chat/service.ts';
 import { chatQuestions } from '../../chat/questions.ts';
-import { accessApproval, commandApproval } from './approvals.ts';
+import { accessApproval, commandApproval, mcpApproval, type McpInvocation } from './approvals.ts';
 
 type RpcId = number | string;
 type Send = (frame: object) => void;
+
+function toolProfile(chat: ChatSummary) {
+  return chat.permission === 'deny-edits' ? undefined : chat.codexProfile;
+}
+
+// App Server is started afresh for each turn. Keep discovery separate from sandbox
+// and review policy, including when resuming a thread that used a different profile.
+export function codexChatArgs(chat: ChatSummary) {
+  const profile = toolProfile(chat);
+  const agents = codexAgentsEnabled(profile);
+  const external = profile === 'full' ? '--enable' : '--disable';
+  return [
+    'app-server', '--stdio', '--disable', 'hooks',
+    external, 'plugins', external, 'apps', external, 'browser_use',
+    // The legacy multi_agent feature flag alone no longer hides spawn_agent.
+    '-c', 'agents.enabled=' + agents,
+    ...(agents ? ['--enable', 'multi_agent'] : ['--disable', 'multi_agent', '--disable', 'multi_agent_v2']),
+    '-c', profile ? 'web_search="live"' : 'web_search="disabled"', '-c', 'model_provider="openai"',
+  ];
+}
 
 function patch(raw: unknown): ChatFileChange[] | undefined {
   if (!Array.isArray(raw) || !raw.length || JSON.stringify(raw).length > 150000) return;
@@ -27,6 +47,7 @@ function patch(raw: unknown): ChatFileChange[] | undefined {
 export function codexProtocol(chat: ChatSummary, text: string, send: Send, emit: (event: ChatEvent) => void, images: ChatImage[] = []) {
   const fork = !chat.sessionId && chat.source?.mode === 'fork' ? chat.source.id : undefined;
   const full = chat.permission === 'full';
+  const externalTools = toolProfile(chat) === 'full';
   const auto = chat.permission === 'auto';
   const review = ['supervised', 'accept-edits', 'auto'].includes(chat.permission ?? '');
   const approvalPolicy = full ? 'never' : 'on-request';
@@ -42,6 +63,7 @@ export function codexProtocol(chat: ChatSummary, text: string, send: Send, emit:
   const streamed = new Set<string>();
   const accepted = new Map<string, ChatFileChange[]>();
   const changes = new Map<string, ChatFileChange[]>();
+  const mcpCalls = new Map<string, McpInvocation>();
   const call = (id: string, method: string, params: object) => send({ id, method, params });
   const reply = (id: RpcId, result: object) => send({ id, result });
   const input = (value: string) => [{ type: 'text', text: value, text_elements: [] }];
@@ -80,8 +102,13 @@ export function codexProtocol(chat: ChatSummary, text: string, send: Send, emit:
       if (result.account?.type !== 'chatgpt') return finish('Sign in to Codex with ChatGPT, then start a new chat.');
       call('config', 'config/read', { cwd: chat.cwd, includeLayers: false });
     } else if (id === 'config') {
-      // Disable the configured MCP servers for this thread only.
+      // Full inherits enabled servers and their native tool policies. Never enable disabled servers.
       const servers = Object.keys(result.config.mcp_servers ?? {});
+      // Replacing mcp_servers wholesale loses CLI-supplied transports on resume.
+      // Only build dotted keys from plain server IDs.
+      const disabled = servers.every(name => /^[\w-]+$/.test(name))
+        ? Object.fromEntries(servers.map(name => [`mcp_servers.${name}.enabled`, false]))
+        : { mcp_servers: Object.fromEntries(servers.map(name => [name, { enabled: false }])) };
       const policy = full ? 'Full access for this turn only.' : auto ? 'Codex automatic approval review.' :
         chat.permission === 'accept-edits' ? 'Project edits via apply_patch are automatically reviewed. Ask before elevated commands.' :
         chat.permission === 'deny-edits'
@@ -97,7 +124,7 @@ export function codexProtocol(chat: ChatSummary, text: string, send: Send, emit:
         developerInstructions: [result.config.developer_instructions, 'AgentVan Chat mode: ' + policy,
           'Use apply_patch for edits when permitted. A rejection can be automatic. Do not attribute it to the user, ask if a dialog appeared, or retry a blocked action. Explain the limitation. Question answers cannot grant permissions.'].filter(Boolean).join('\n'),
         config: {
-          mcp_servers: Object.fromEntries(servers.map(name => [name, { enabled: false }])),
+          ...(!externalTools && disabled),
           'features.request_permissions_tool': review,
         },
       });
@@ -125,12 +152,25 @@ export function codexProtocol(chat: ChatSummary, text: string, send: Send, emit:
   }
 
   function serverRequest(id: RpcId, method: string, p: any) {
+    if (method === 'mcpServer/elicitation/request' && p.turnId == null) {
+      return reply(id, { action: 'decline', content: null, _meta: null });
+    }
     if (!threadId || !turnId || p.threadId !== threadId || p.turnId !== turnId) {
       return finish('Received a request for another Codex turn.');
     }
     if (stopped) return;
     if ([...pending.values()].some(entry => entry.rpc === id)) return finish('Duplicate Codex request ID.');
-    if (method === 'item/fileChange/requestApproval') {
+    if (method === 'mcpServer/elicitation/request') {
+      const approval = externalTools && mcpApproval(chat.cwd, p, mcpCalls.values());
+      const decide = (allow: boolean) => reply(id, {
+        action: allow ? 'accept' : 'decline', content: allow ? {} : null, _meta: null,
+      });
+      if (approval && ![...pending.values()].some(entry => entry.item === approval.item)) {
+        return ask(approval.request, decide, id, approval.item);
+      }
+      decide(false);
+      emit({ type: 'tool', name: 'Unsupported', detail: 'AgentVan declined an unsupported or unverified MCP request.' });
+    } else if (method === 'item/fileChange/requestApproval') {
       const files = changes.get(p.itemId);
       if (files && p.grantRoot == null) {
         ask({ id: randomUUID(), tool: 'Patch', changes: files },
@@ -212,6 +252,22 @@ export function codexProtocol(chat: ChatSummary, text: string, send: Send, emit:
         if (files) changes.set(key, files);
         else changes.delete(key);
         if (method === 'item/started') emit({ type: 'tool', key, name: 'Patch', detail: '', files: files?.map(f => f.path) });
+      } else if ((method === 'item/started' || method === 'item/completed') &&
+          ['mcpToolCall', 'webSearch', 'collabAgentToolCall', 'subAgentActivity'].includes(item.type)) {
+        if (method === 'item/started') {
+          if (item.type === 'mcpToolCall') {
+            if (typeof item.id !== 'string' || !item.id || mcpCalls.has(item.id)) return finish('Unexpected Codex MCP call ID.');
+            mcpCalls.set(item.id, item);
+          }
+          const name = item.type === 'webSearch' ? 'WebSearch' : item.type === 'mcpToolCall' ? 'MCP' : 'Agent';
+          const detail = name === 'MCP' ? item.server + ' / ' + item.tool :
+            name === 'WebSearch' ? item.query : item.tool ?? item.kind;
+          emit({ type: 'tool', key: item.id, name, detail: String(detail ?? '').slice(0, 2000) });
+        } else {
+          mcpCalls.delete(item.id);
+          emit({ type: 'result', key: item.id, status: item.status === 'failed' || item.error ? 'Failed' :
+            item.status === 'interrupted' ? 'Stopped' : 'Completed' });
+        }
       } else if (method === 'item/started' && item.type === 'commandExecution') {
         const action = item.commandActions?.[0];
         const name = action?.type === 'read' ? 'Read' : action?.type === 'search' ? 'Grep' : action?.type === 'listFiles' ? 'Glob' : 'Command';
@@ -270,10 +326,7 @@ export function codexChat(bin: string): ChatProvider {
     for (const key of Object.keys(env)) {
       if (/^(AGENTVAN_|CODEX_(THREAD|SESSION|TOOL_CALL)_ID|OPENAI_API_KEY)/.test(key)) delete env[key];
     }
-    const child = spawn(bin, [
-      'app-server', '--stdio', '--disable', 'hooks', '--disable', 'plugins', '--disable', 'apps',
-      '--disable', 'multi_agent', '-c', 'web_search="disabled"', '-c', 'model_provider="openai"',
-    ], { cwd: chat.cwd, env, stdio: ['pipe', 'pipe', 'ignore'] });
+    const child = spawn(bin, codexChatArgs(chat), { cwd: chat.cwd, env, stdio: ['pipe', 'pipe', 'ignore'] });
     let closed = false;
     const lost = () => {
       if (!closed) emit({ type: 'end', error: 'Codex disconnected. Check your sign-in and review the project before continuing.' });

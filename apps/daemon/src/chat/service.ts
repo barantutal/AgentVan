@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { EventEmitter } from 'node:events';
 import {
+  codexAgentsEnabled,
   EFFORT_CHOICES, MODEL_CHOICES, type ChatAgent, type ChatChanges, type ChatFileInfo, type ChatPreferenceRequest, type ChatCommand, type ChatFrame, type ChatRequest,
   type ChatStatus, type ChatSummary, type ChatTurn, type TranscriptItem,
 } from '@agentvan/shared';
@@ -38,6 +39,7 @@ const background = (r: ChatRequest) => r.tool === 'AskUserQuestion' && r.blockin
 
 interface Live {
   chat: ChatSummary;
+  restartingCodex?: boolean;
   turn: ChatTurn;
   runtime?: ChatRuntime;
   project?: string;
@@ -205,7 +207,7 @@ export class ChatService {
       ? entry.request.questions.map((q, i) => ({ question: q.question, answer: answers?.[i]?.join(', '),
         ...(metadata?.[i]?.length && { attachments: metadata[i] }) })) : undefined;
     live.turn.items.push({ kind: 'marker', id: randomUUID(), at: now(), responses, phoneGrant: responses ? phoneGrant : undefined,
-      label: responses ? label : entry.request.tool + ' · ' + label });
+      label: responses ? label : (entry.request.tool === 'ClaudeTool' || entry.request.tool === 'CodexTool' ? entry.request.name : entry.request.tool) + ' · ' + label });
     if (!live.queue.length) this.deadline(live, 5 * 60_000);
     this.publish(live, live.queue.length ? 'approval' : 'working');
   }
@@ -227,7 +229,8 @@ export class ChatService {
     this.publish(live, error ? 'error' : stopped ? 'stopped' : 'ready');
     if (next) {
       try {
-        this.command({ action: 'send', id: live.chat.id, previous: live.turn.id, turnId: next.id, text: next.text },
+        this.command({ action: 'send', id: live.chat.id, previous: live.turn.id, turnId: next.id, text: next.text,
+          claudeProfile: live.chat.claudeProfile, codexProfile: live.chat.codexProfile },
           undefined, queued!.slice(1));
       } catch {
         live.turn.queued = queued;
@@ -247,9 +250,17 @@ export class ChatService {
     if (event.type === 'end') return this.finish(live, event.error);
     if (live.chat.status === 'stopping') return;
     if (event.type === 'session') {
-      if (event.id === live.chat.source?.id || !uuid.test(event.id) || (live.chat.sessionId && live.chat.sessionId !== event.id)) {
+      const mismatch = live.restartingCodex ? live.chat.sessionId === event.id :
+        live.chat.sessionId && live.chat.sessionId !== event.id;
+      if (event.id === live.chat.source?.id || !uuid.test(event.id) || mismatch) {
         this.finish(live, 'The agent returned a different session.');
         return;
+      }
+      if (live.restartingCodex) {
+        live.restartingCodex = false;
+        live.chat.codexProfile = live.turn.codexProfile;
+        live.turn.items.push({ kind: 'marker', id: randomUUID(), at: now(),
+          label: 'Subagents enabled · New Codex thread with conversation excerpts' });
       }
       live.chat.sessionId = event.id;
       return this.publish(live, 'working');
@@ -265,17 +276,19 @@ export class ChatService {
       const { tool, id } = event.request;
       if (live.queue.some(p => p.request.id === id)) return this.finish(live, 'Duplicate request ID.');
       const elevated = tool === 'Command' || tool === 'Permissions';
-      if (live.chat.permission === 'accept-edits' && event.request.tool !== 'Command' &&
-          event.request.tool !== 'Permissions' && event.request.tool !== 'AskUserQuestion' &&
+      if (live.chat.permission === 'accept-edits' &&
+          (event.request.tool === 'Edit' || event.request.tool === 'Write' || event.request.tool === 'Patch') &&
           filesInProject(live.chat.cwd, event.request)) {
         items.push({ ...base, kind: 'marker', label: tool + ' · Auto-approved project edit' });
         this.publish(live, live.queue.length ? 'approval' : 'working');
         event.answer(true);
         return;
       }
-      if ((live.chat.permission === 'deny-edits' && tool !== 'AskUserQuestion') ||
+      const invalidTool = (tool === 'CodexTool' && (live.chat.agent !== 'codex' || live.chat.codexProfile !== 'full')) ||
+        (tool === 'ClaudeTool' && (live.chat.agent !== 'claude-code' || !live.chat.claudeProfile));
+      if (invalidTool || (live.chat.permission === 'deny-edits' && tool !== 'AskUserQuestion') ||
           (elevated && (live.chat.agent !== 'codex' || !['supervised', 'accept-edits', 'auto', 'full'].includes(live.chat.permission ?? '')))) {
-        const hint = live.chat.permission === 'deny-edits' ? 'Read only' : 'choose Supervised for the next message';
+        const hint = invalidTool ? 'Tool unavailable in this profile' : live.chat.permission === 'deny-edits' ? 'Read only' : 'choose Supervised for the next message';
         const label = tool + ' · Blocked by AgentVan · ' + hint;
         const key = JSON.stringify({ ...event.request, id: undefined, reason: undefined });
         const previous = live.blocked.get(key);
@@ -369,13 +382,17 @@ export class ChatService {
     if (projectDirectory(chat.cwd) !== chat.cwd) throw new ChatError('The project folder has moved.');
     const status = await workspaceStatus(chat.cwd);
     if (this.get(id).turnId !== chat.turnId) throw new ChatError(stale);
+    return { turnId: chat.turnId, prompt: this.excerpts(id, status) };
+  }
+
+  private excerpts(id: string, status: string) {
     const rows = this.db.prepare<[string, string], string>(`
       SELECT data FROM chat_turns WHERE rowid = (SELECT min(rowid) FROM chat_turns WHERE chat_id = ?)
       OR rowid IN (SELECT rowid FROM chat_turns WHERE chat_id = ? ORDER BY rowid DESC LIMIT 5)
       ORDER BY rowid`).pluck().all(id, id);
     const messages = rows.flatMap(raw => (JSON.parse(raw) as ChatTurn).items)
       .filter(item => item.kind === 'user' || item.kind === 'assistant');
-    return { turnId: chat.turnId, prompt: handoffPrompt(messages, null, status) };
+    return handoffPrompt(messages, null, status);
   }
 
   async submit(cmd: ChatCommand, phone?: { authorized: () => boolean; grant: string }) {
@@ -456,7 +473,9 @@ export class ChatService {
         } else if (cmd.answers !== undefined || cmd.answer !== undefined) throw new ChatError(stale);
         // Older clients must never be able to approve new rights with a generic "allow".
         const tool = pending.request.tool;
-        const scope = tool === 'Permissions' ? 'turn' : tool === 'Command' ? 'once' : undefined;
+        const toolApproval = tool === 'ClaudeTool' || tool === 'CodexTool';
+        if (phoneGrant && toolApproval) throw new ChatError(stale);
+        const scope = tool === 'Permissions' ? 'turn' : tool === 'Command' || toolApproval ? 'once' : undefined;
         const saveRule = cmd.grant === 'project';
         if (saveRule) {
           const rule = projectRule(live.chat, live.project, pending.request);
@@ -498,6 +517,15 @@ export class ChatService {
     }
     const agent = cmd.action === 'create' ? cmd.agent ?? 'claude-code' : previous!.agent;
     if (agent !== 'claude-code' && agent !== 'codex') throw new ChatError('Unsupported chat agent.');
+    if (cmd.claudeProfile !== undefined && (agent !== 'claude-code' ||
+        !['files', 'core', 'lean', 'full'].includes(cmd.claudeProfile))) throw new ChatError('Invalid Claude tool profile.');
+    const { codexProfile } = cmd;
+    if (codexProfile !== undefined && (agent !== 'codex' || !['core', 'lean', 'full'].includes(codexProfile))) {
+      throw new ChatError('Invalid Codex tool profile.');
+    }
+    // Missing fields from older clients always launch the original tool set.
+    const claudeProfile = cmd.claudeProfile === 'files' ? undefined : cmd.claudeProfile;
+    if (phoneGrant && (claudeProfile || previous?.claudeProfile || codexProfile || previous?.codexProfile)) throw new ChatError(stale);
     if (cmd.permission && ['supervised', 'auto', 'full'].includes(cmd.permission) && agent !== 'codex') throw new ChatError('This mode requires Codex.');
     if (cmd.permission === 'full' && cmd.confirmFull !== true) throw new ChatError('Confirm full access for this turn.');
     // A retry may follow a lost HTTP response. Never launch the turn twice.
@@ -505,7 +533,8 @@ export class ChatService {
     if (owner) {
       if (cmd.action === 'send' && owner !== cmd.id) throw new ChatError(stale);
       const turn = this.readTurn(cmd.turnId);
-      if (JSON.stringify(turn.attachments ?? []) !== JSON.stringify(files.info) ||
+      if (turn.claudeProfile !== claudeProfile || turn.codexProfile !== codexProfile ||
+          JSON.stringify(turn.attachments ?? []) !== JSON.stringify(files.info) ||
           (cmd.permission && cmd.permission !== (turn.permission ?? 'ask'))) throw new ChatError(stale);
       const first = turn.items[0];
       if (first?.kind !== 'user' || first.text !== cmd.text) throw new ChatError(stale);
@@ -580,9 +609,17 @@ export class ChatService {
       chat.permission = cmd.permission ?? (chat.permission === 'full' ? 'supervised' : chat.permission ?? 'ask');
       chat.turnId = cmd.turnId;
     }
+    if (claudeProfile && chat.permission === 'deny-edits') throw new ChatError('Read only requires the Files profile.');
+    if (codexProfile && chat.permission === 'deny-edits') throw new ChatError('Read only requires the Local profile.');
+    chat.claudeProfile = claudeProfile;
+    // Codex persists a disabled multi_agent_version across resume and fork.
+    // Retain the original session and profile until the new thread is confirmed.
+    const restartingCodex = cmd.action === 'send' && codexAgentsEnabled(codexProfile) && !codexAgentsEnabled(chat.codexProfile);
+    const context = restartingCodex ? this.excerpts(chat.id, '') : '';
+    if (!restartingCodex) chat.codexProfile = codexProfile;
     const user: TranscriptItem = { kind: 'user', id: cmd.turnId, text: cmd.text, at: now() };
-    const live: Live = { chat, project: phoneGrant ? undefined : projectIdentity(chat.cwd, agent), uploads: new AnswerFiles(this.uploadRoot),
-      queue: [], tools: new Map(), blocked: new Map(), turn: { queued, id: cmd.turnId, items: [user], history, permission: chat.permission,
+    const live: Live = { chat, restartingCodex, project: phoneGrant ? undefined : projectIdentity(chat.cwd, agent), uploads: new AnswerFiles(this.uploadRoot),
+      queue: [], tools: new Map(), blocked: new Map(), turn: { queued, id: cmd.turnId, items: [user], history, permission: chat.permission, claudeProfile, codexProfile,
       attachments: files.info.length ? files.info : undefined } };
     this.publish(live, 'working');
     if (baseline) this.recordFiles(chat, baseline.files.map(f => path.join(baseline.root, f.path)), true);
@@ -590,7 +627,9 @@ export class ChatService {
     this.deadline(live, 60_000);
     try {
       const prompt = (cmd.text.trim() ? cmd.text : 'Review the attached files.') + files.context;
-      live.runtime = provider(chat, cmd.action === 'send', prompt, event => this.receive(live, event), files.images);
+      const launch = restartingCodex ? { ...chat, codexProfile, sessionId: undefined, source: undefined } : chat;
+      live.runtime = provider(launch, cmd.action === 'send' && !restartingCodex,
+        context ? context + '\n\nCurrent request\n' + prompt : prompt, event => this.receive(live, event), files.images);
       if (this.live.get(chat.id) !== live) live.runtime.close();
     } catch { this.finish(live, 'Could not start ' + label + '. Check the project and installation.'); }
     return chat;

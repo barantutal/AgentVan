@@ -11,9 +11,9 @@ import { ChatError, ChatService, type ChatEvent, type ChatProvider } from './ser
 
 function fixture(t: TestContext) {
   const db = openDb(':memory:');
-  const calls: { emit: (event: ChatEvent) => void; stopped: boolean; closed: boolean; resume: boolean }[] = [];
-  const provider: ChatProvider = (_, resume, _text, emit) => {
-    const call = { resume, emit, stopped: false, closed: false };
+  const calls: { emit: (event: ChatEvent) => void; stopped: boolean; closed: boolean; resume: boolean; text: string; sessionId?: string }[] = [];
+  const provider: ChatProvider = (chat, resume, text, emit) => {
+    const call = { resume, emit, text, sessionId: chat.sessionId, stopped: false, closed: false };
     calls.push(call);
     return { interrupt() { call.stopped = true; }, close() { call.closed = true; } };
   };
@@ -34,6 +34,107 @@ test('chat validates project, model, action and message before launch', t => {
     assert.throws(() => service.command({ ...create, ...change } as ChatCommand), ChatError);
   }
   assert.equal(calls.length, 0);
+});
+
+test('Claude tool approvals require an explicit one-time desktop decision even with Accept edits', t => {
+  const { calls, service, create, subscribe } = fixture(t);
+  const { id, turnId } = service.command({ ...create, claudeProfile: 'core', permission: 'accept-edits' });
+  const request = { id: 'bash', tool: 'ClaudeTool', name: 'Bash', cwd: create.cwd, input: { command: 'pwd' } } as const;
+  const answers: boolean[] = [];
+  calls[0]!.emit({ type: 'request', request, answer: allow => answers.push(allow) });
+  assert.deepEqual(subscribe(id).frames[0]?.pending, request);
+  const decide = { action: 'decide', id, turnId, requestId: request.id, allow: true } as const;
+  assert.throws(() => service.command(decide), ChatError);
+  assert.throws(() => service.command({ ...decide, grant: 'project' }), ChatError);
+  assert.throws(() => service.phoneCommand({ ...decide, grant: 'once' }, 'device'), ChatError);
+  assert.equal(answers.length, 0);
+  service.command({ ...decide, grant: 'once' });
+  assert.throws(() => service.command({ ...decide, grant: 'once' }), ChatError);
+  calls[0]!.emit({ type: 'request', request: { ...request, id: 'again' }, answer: allow => answers.push(allow) });
+  service.command({ ...decide, requestId: 'again', allow: false });
+  assert.deepEqual(answers, [true, false]);
+});
+
+test('Claude profiles are validated per turn, including retries, queued prompts and old clients', t => {
+  const { calls, service, create } = fixture(t);
+  const start = { ...create, claudeProfile: 'lean' } as const;
+  assert.throws(() => service.command({ ...start, agent: 'codex' }), ChatError);
+  assert.throws(() => service.command({ ...start, permission: 'deny-edits' }), ChatError);
+  assert.throws(() => service.command({ ...start, claudeProfile: 'bogus' } as unknown as ChatCommand), ChatError);
+  const { id, turnId } = service.command(start);
+  assert.equal(service.command(start).id, id);
+  assert.throws(() => service.command({ ...start, claudeProfile: 'full' }), ChatError);
+  const messageId = randomUUID();
+  service.command({ action: 'queue', id, turnId, messageId, text: 'next' });
+  calls[0]!.emit({ type: 'end' });
+  assert.equal(service.get(id).claudeProfile, 'lean');
+  calls[1]!.emit({ type: 'end' });
+  const next = { action: 'send', id, previous: messageId, turnId: randomUUID(), text: 'from old client' } as const;
+  assert.throws(() => service.phoneCommand(next, 'device'), ChatError);
+  assert.equal(service.command(next).claudeProfile, undefined);
+});
+
+test('Codex profiles stay on desktop, survive queueing and never imply Full access', t => {
+  const { calls, service, create } = fixture(t);
+  const start = { ...create, agent: 'codex', codexProfile: 'full' } as const;
+  assert.throws(() => service.command({ ...start, agent: 'claude-code' }), ChatError);
+  assert.throws(() => service.command({ ...start, permission: 'deny-edits' }), ChatError);
+  assert.throws(() => service.command({ ...start, codexProfile: 'invalid' } as unknown as ChatCommand), ChatError);
+  const { id, turnId, permission } = service.command(start);
+  assert.equal(permission, 'supervised');
+  assert.throws(() => service.command({ ...start, codexProfile: 'lean' }), ChatError);
+  calls[0]!.emit({ type: 'session', id: randomUUID() });
+  const request = { id: 'mcp', tool: 'CodexTool', name: 'fixture / ping', cwd: create.cwd, input: {} } as const;
+  const answers: boolean[] = [];
+  calls[0]!.emit({ type: 'request', request, answer: allow => answers.push(allow) });
+  const decide = { action: 'decide', id, turnId, requestId: 'mcp', allow: true, grant: 'once' } as const;
+  assert.throws(() => service.phoneCommand(decide, 'phone'), ChatError);
+  assert.throws(() => service.command({ ...decide, grant: 'project' }), ChatError);
+  assert.throws(() => service.command({ ...decide, grant: undefined }), ChatError);
+  service.command(decide);
+  assert.deepEqual(answers, [true]);
+  const messageId = randomUUID();
+  service.command({ action: 'queue', id, turnId, messageId, text: 'queued' });
+  calls[0]!.emit({ type: 'end' });
+  assert.equal(service.get(id).codexProfile, 'full');
+  calls[1]!.emit({ type: 'end' });
+  const next = { action: 'send', id, previous: messageId, turnId: randomUUID(), text: 'local' } as const;
+  assert.throws(() => service.phoneCommand(next, 'device'), ChatError);
+  assert.equal(service.command(next).codexProfile, undefined);
+  calls[2]!.emit({ type: 'request', request, answer: allow => answers.push(allow) });
+  assert.deepEqual(answers, [true, false]);
+});
+
+test('enabling Codex subagents starts a fresh thread with excerpts, retaining the chat and old thread on failure', t => {
+  const { calls, service, create, subscribe } = fixture(t);
+  const { id, turnId } = service.command({ ...create, agent: 'codex' });
+  const original = randomUUID();
+  calls[0]!.emit({ type: 'session', id: original });
+  calls[0]!.emit({ type: 'text', text: 'prior response' });
+  calls[0]!.emit({ type: 'end' });
+  const next = { action: 'send', id, previous: turnId, turnId: randomUUID(), text: 'enable agents', codexProfile: 'lean' } as const;
+  service.command(next);
+  assert.equal(calls[1]!.resume, false);
+  assert.equal(calls[1]!.sessionId, undefined);
+  assert.match(calls[1]!.text, /prior response/);
+  assert.match(calls[1]!.text, /Current request\nenable agents$/);
+  calls[1]!.emit({ type: 'end', error: 'startup failed' });
+  assert.equal(service.get(id).sessionId, original);
+  assert.equal(service.get(id).codexProfile, undefined);
+  const retry = { ...next, previous: next.turnId, turnId: randomUUID() };
+  service.command(retry);
+  assert.equal(calls[2]!.resume, false);
+  const fresh = randomUUID();
+  calls[2]!.emit({ type: 'session', id: fresh });
+  calls[2]!.emit({ type: 'end' });
+  assert.equal(service.get(id).sessionId, fresh);
+  assert.equal(service.get(id).codexProfile, 'lean');
+  const snapshot = subscribe(id).frames[0]!;
+  assert.equal(snapshot.type, 'snapshot');
+  assert.equal(snapshot.turns.length, 3);
+  assert.deepEqual(snapshot.turns.at(-1)?.items.map(item => item.kind), ['user', 'marker']);
+  service.command({ ...next, previous: retry.turnId, turnId: randomUUID(), codexProfile: 'full' });
+  assert.equal(calls[3]!.resume, true);
 });
 
 test('a dropped response, reconnect and concurrent clients never replay a prompt', t => {
