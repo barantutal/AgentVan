@@ -6,11 +6,46 @@ import AVFoundation
 import VisionKit
 import UserNotifications
 
+@MainActor
+private final class PushDelegate: NSObject, UIApplicationDelegate {
+    static weak var connection: Connection?
+    static var pendingRef: String?
+
+    func application(_ application: UIApplication,
+                     didFinishLaunchingWithOptions options: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
+        UNUserNotificationCenter.current().delegate = AlertPresenter.shared
+        return true
+    }
+
+    func application(_ application: UIApplication, didRegisterForRemoteNotificationsWithDeviceToken token: Data) {
+        Self.connection?.receivedToken(token)
+    }
+
+    func application(_ application: UIApplication, didFailToRegisterForRemoteNotificationsWithError error: Error) {
+        Self.connection?.registrationFailed()
+    }
+}
+
 private final class AlertPresenter: NSObject, UNUserNotificationCenterDelegate {
     static let shared = AlertPresenter()
     func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification,
                                 withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void) {
         completionHandler([.banner, .sound])
+    }
+
+    func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse,
+                                withCompletionHandler completionHandler: @escaping () -> Void) {
+        guard response.actionIdentifier == UNNotificationDefaultActionIdentifier,
+              let ref = response.notification.request.content.userInfo["ref"] as? String,
+              ref.range(of: "^[a-f0-9]{32}$", options: .regularExpression) != nil else {
+            completionHandler()
+            return
+        }
+        Task { @MainActor in
+            PushDelegate.pendingRef = ref
+            PushDelegate.connection?.retryIfNeeded(resumed: true)
+            completionHandler()
+        }
     }
 }
 
@@ -20,6 +55,7 @@ private struct Snapshot: Decodable {
         let sequence: Int
     }
     let alert: Alert?
+    let iosAlerts: Bool?
     struct Row: Decodable, Identifiable {
         let id: UUID
         let title: String
@@ -40,6 +76,12 @@ private final class Connection: NSObject, ObservableObject, WKNavigationDelegate
     @Published var voiceToken: String?
     @Published var needsComposer = false
     @Published var notificationDenied = false
+    @Published var pushError = false
+    @Published var pushBusy = false
+    @Published var pushEnabled = false
+    @Published var pushSupported = false
+    private var channel: String?
+    private var registration: Task<Void, Never>?
     @Published var paired = false
     @Published var alertsEnabled = UserDefaults.standard.bool(forKey: "foregroundAlerts")
     private var lastAlert = 0
@@ -58,6 +100,7 @@ private final class Connection: NSObject, ObservableObject, WKNavigationDelegate
         let config = WKWebViewConfiguration()
         if demo { config.websiteDataStore = .nonPersistent() }
         config.applicationNameForUserAgent = "AgentVanMobile/1 ForegroundAlerts/1"
+        if !demo && PushRelay.available { config.applicationNameForUserAgent? += " AgentVanAPNs/1" }
         web = WKWebView(frame: .zero, configuration: config)
         super.init()
         web.navigationDelegate = self
@@ -67,7 +110,14 @@ private final class Connection: NSObject, ObservableObject, WKNavigationDelegate
         } else if let saved = UserDefaults.standard.string(forKey: "server"), let url = mobileOrigin(saved) {
             connect(url)
         }
-        if !demo { UNUserNotificationCenter.current().delegate = AlertPresenter.shared }
+        if !demo {
+            PushDelegate.connection = self
+            if PushRelay.available, UserDefaults.standard.string(forKey: "pushServer") == origin?.absoluteString,
+               origin != nil, let saved = PushRelay.saved {
+                channel = saved
+                pushEnabled = true
+            }
+        }
     }
 
     func loadDemo() {
@@ -143,6 +193,100 @@ private final class Connection: NSObject, ObservableObject, WKNavigationDelegate
         if webView === web { unavailable() }
     }
 
+    func enablePush() async {
+        guard pushSupported, !pushBusy, paired, !isDemo, let origin else { return }
+        pushBusy = true
+        let granted = try? await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound])
+        guard paired, self.origin == origin else { pushBusy = false; return }
+        guard granted == true else { notificationDenied = true; pushBusy = false; return }
+        PushRelay.forget()
+        do {
+            channel = try PushRelay.create()
+            requestToken()
+        } catch { registrationFailed() }
+    }
+
+    private func requestToken() {
+        pushBusy = true
+        UIApplication.shared.registerForRemoteNotifications()
+        registration = Task {
+            try? await Task.sleep(for: .seconds(20))
+            if !Task.isCancelled { registrationFailed() }
+        }
+    }
+
+    func registrationFailed() {
+        guard pushBusy else { return }
+        registration?.cancel()
+        pushBusy = false
+        pushError = true
+        if !pushEnabled { clearPush() }
+    }
+
+    private func updateDesktop(_ channel: String?) async throws {
+        let ok = try await web.callAsyncJavaScript("""
+            if (location.origin !== new URL(expected).origin) return false
+            const options = { method: 'DELETE', redirect: 'error', signal: AbortSignal.timeout(8000) }
+            if (channel) Object.assign(options, { method: 'POST', headers: {'Content-Type':'application/json'},
+                body: JSON.stringify({channel}) })
+            const response = await fetch(channel ? '/api/push/ios' : '/api/push', options)
+            if (response.ok) window.dispatchEvent(new Event('agentvan-widget-sync'))
+            return response.ok
+            """, arguments: ["expected": origin?.absoluteString ?? "", "channel": channel ?? ""],
+            in: nil, contentWorld: .defaultClient)
+        guard ok as? Bool == true else { throw URLError(.badServerResponse) }
+    }
+
+    func receivedToken(_ token: Data) {
+        guard paired, let origin, let channel, pushSupported else { return }
+        registration?.cancel()
+        pushBusy = true
+        registration = Task {
+            do {
+                try await PushRelay.post(channel, token: token)
+                guard self.channel == channel, !Task.isCancelled else { return }
+                try await updateDesktop(channel)
+                guard self.channel == channel, !Task.isCancelled else { return }
+                UserDefaults.standard.set(origin.absoluteString, forKey: "pushServer")
+                pushEnabled = true
+                pushBusy = false
+            } catch {
+                if !Task.isCancelled { registrationFailed() }
+            }
+        }
+    }
+
+    private func clearPush() {
+        registration?.cancel()
+        registration = nil
+        PushDelegate.pendingRef = nil
+        pushSupported = false
+        pushEnabled = false
+        pushBusy = false
+        guard let channel else { return }
+        self.channel = nil
+        UserDefaults.standard.removeObject(forKey: "pushServer")
+        PushRelay.forget()
+        UIApplication.shared.unregisterForRemoteNotifications()
+        Task { try? await PushRelay.post(channel) }
+    }
+
+    func disablePush() async {
+        clearPush()
+        UNUserNotificationCenter.current().removeAllDeliveredNotifications()
+        pushBusy = true
+        defer { pushBusy = false }
+        do { try await updateDesktop(nil) } catch { pushError = true }
+    }
+
+    func checkPermission() async {
+        guard pushEnabled else { return }
+        let settings = await UNUserNotificationCenter.current().notificationSettings()
+        if settings.authorizationStatus == .denied && pushEnabled {
+            if paired { await disablePush() } else { clearPush() }
+        }
+    }
+
     func setAlerts(_ enabled: Bool) async {
         let center = UNUserNotificationCenter.current()
         if enabled {
@@ -161,7 +305,7 @@ private final class Connection: NSObject, ObservableObject, WKNavigationDelegate
     private func present(_ alert: Snapshot.Alert?) {
         guard let alert, alert.sequence > lastAlert else { return }
         lastAlert = alert.sequence
-        guard alertsEnabled, UIApplication.shared.applicationState == .active else { return }
+        guard alertsEnabled, !pushEnabled, UIApplication.shared.applicationState == .active else { return }
         let content = UNMutableNotificationContent()
         content.title = "AgentVan"
         content.sound = .default
@@ -178,6 +322,7 @@ private final class Connection: NSObject, ObservableObject, WKNavigationDelegate
     }
 
     private func clearPairing() {
+        clearPush()
         widgetRequest = nil
         paired = false
         lastAlert = 0
@@ -247,7 +392,7 @@ private final class Connection: NSObject, ObservableObject, WKNavigationDelegate
         let previous = ActivitySummary.latest
         if text == "null" {
             widgetRequest = nil
-            if paired || alertsEnabled { clearPairing() }
+            if paired || alertsEnabled || pushEnabled { clearPairing() }
             rows = []
             if previous != nil {
                 ActivitySummary.latest = nil
@@ -259,7 +404,15 @@ private final class Connection: NSObject, ObservableObject, WKNavigationDelegate
         let requested = widgetRequest != nil
         if let since = widgetRequest, state.updated < since { return }
         widgetRequest = nil
+        pushSupported = PushRelay.available && state.iosAlerts != nil
+        if !paired && pushEnabled && pushSupported { requestToken() }
         paired = true
+        if pushEnabled, let ref = PushDelegate.pendingRef {
+            PushDelegate.pendingRef = nil
+            showingChats = false
+            web.callAsyncJavaScript("window.dispatchEvent(new CustomEvent('agentvan-push', {detail:ref}))",
+                arguments: ["ref": ref], in: nil, in: .page, completionHandler: nil)
+        }
         present(state.alert)
         rows = state.rows
         if requested || previous?.waiting != state.waiting || previous?.working != state.working ||
@@ -346,6 +499,7 @@ private struct Home: View {
     @State private var query = ""
     @State private var confirm = false
     @State private var backgroundHelp = false
+    @State private var pushConsent = false
     @State private var manual = false
     @State private var scanning = false
     @State private var scanError = ""
@@ -422,9 +576,18 @@ private struct Home: View {
                             Menu {
                                 Text(connection.origin?.host ?? "")
                                 if connection.paired {
-                                    Toggle("Foreground alerts", isOn: Binding(get: { connection.alertsEnabled },
-                                        set: { value in Task { await connection.setAlerts(value) } }))
-                                    Button("Set up background alerts") { backgroundHelp = true }
+                                    if connection.pushSupported || connection.pushEnabled {
+                                        Toggle("Push notifications", isOn: Binding(get: { connection.pushEnabled },
+                                            set: { value in
+                                                if value { pushConsent = true }
+                                                else { Task { await connection.disablePush() } }
+                                            })).disabled(connection.pushBusy)
+                                    }
+                                    if !connection.pushEnabled {
+                                        Toggle("Foreground alerts", isOn: Binding(get: { connection.alertsEnabled },
+                                            set: { value in Task { await connection.setAlerts(value) } }))
+                                        Button("Set up background alerts") { backgroundHelp = true }
+                                    }
                                 }
                                 HelpLinks()
                                 Divider()
@@ -436,7 +599,16 @@ private struct Home: View {
                 .alert("Open an editable chat message first.", isPresented: $connection.needsComposer) {
                     Button("OK", role: .cancel) {}
                 }
-                .alert("Allow notifications in Settings to see foreground alerts.", isPresented: $connection.notificationDenied) {
+                .alert("Enable push notifications?", isPresented: $pushConsent) {
+                    Button("Enable") { Task { await connection.enablePush() } }
+                    Button("Cancel", role: .cancel) {}
+                } message: {
+                    Text("Your iPhone sends a device token to push.barantutal.com.tr. Your computer sends event types and random codes for delivery via Apple. Chat text, commands and project names stay private. Push replaces foreground alerts while enabled.")
+                }
+                .alert("Could not sync push notifications. Check your connection and try again.", isPresented: $connection.pushError) {
+                    Button("OK", role: .cancel) {}
+                }
+                .alert("Allow notifications in Settings to see alerts.", isPresented: $connection.notificationDenied) {
                     Button("OK", role: .cancel) {}
                 }
                 .alert("Background alerts on Home Screen", isPresented: $backgroundHelp) {
@@ -526,7 +698,10 @@ private struct Home: View {
             }
         }
         .task(id: phase) {
-            if phase == .active { connection.retryIfNeeded(resumed: true) }
+            if phase == .active {
+                await connection.checkPermission()
+                connection.retryIfNeeded(resumed: true)
+            }
             while phase == .active && !Task.isCancelled {
                 connection.retryIfNeeded(resumed: false)
                 await connection.refresh()
@@ -629,6 +804,7 @@ private struct VoiceInput: View {
 
 @main
 struct AgentVan: App {
+    @UIApplicationDelegateAdaptor(PushDelegate.self) private var pushDelegate
     @State private var demo = false
     var body: some Scene {
         WindowGroup {

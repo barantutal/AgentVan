@@ -1317,6 +1317,7 @@ export interface PhoneChatPage {
 export interface PhoneState {
   chats: PhoneChat[];
   sharedChatFolders?: number;
+  iosAlerts?: boolean;
   draftKeys?: Record<string, string>;
   canCreateChat?: boolean;
   battery?: HostBattery;

@@ -351,7 +351,7 @@ On timeout, disconnect or release, the hook returns no decision. A CLI that woul
 
 **While you're away.** The phone lists open agent tabs. **Conversation** starts with the latest 12 indexed messages. Scroll up inside it or tap **Load earlier messages** to read older pages. The phone shows up to 4,000 characters per message and marks shortened text. Plan reviews, unsupported dialogs, missing inputs and previews over 32,000 characters stay on the computer. A mobile response goes to the matching live hook. Other CLI policies may still block the action.
 
-**Follow a session.** Open a session and tap **Follow** or **Enable & follow**. This phone will receive an alert when the agent finishes a turn, reports a failure or stops mid-turn. An interrupt also counts as a stop. Tap the alert to open the session while its tab is still active. A finished turn can still require more work. Alerts depend on the agent's lifecycle signals and Web Push delivery.
+**Follow a session.** Open a session and tap **Follow** or **Enable & follow**. This phone will receive an alert when the agent finishes a turn, reports a failure or stops mid-turn. An interrupt also counts as a stop. Tap the alert to open the session while its tab is still active. A finished turn can still require more work. Alerts depend on the agent's lifecycle signals and Web Push or [iOS push delivery](20-mobile-apps.md#alerts).
 
 - Tap **Following** to stop alerts for that session. Following applies to the current session and tab on this phone. A new session in the same tab starts with alerts off.
 - **Turn off notifications** pauses all alerts on the phone, preserving follow choices. **Pause approvals** on desktop affects only approval and question routing.

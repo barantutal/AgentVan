@@ -29,7 +29,11 @@ Tap **Switch chat** to open a shared conversation. Widget counts reflect the las
 
 After pairing, open the network menu on iOS or the top **More** menu on Android. Choose **Foreground alerts** and grant notification permission. The app compares consecutive status updates while open. It displays a local notification for new decisions and questions or a shared chat finishing, stopping or failing. Multiple changes can produce one alert. Fast changes between refreshes can be missed. Alerts contain no project names, prompts, paths or commands. Disconnecting or losing pairing clears the preference.
 
-For alerts while the native app is closed, choose **Set up background alerts** in that menu. It opens the private server address in your browser without transferring the pairing code or cookie. On iPhone, use Safari to add the site to the Home Screen and open it from there before pairing. Pair with a fresh code, share the required folders, enable notifications under **More** and send a test. Follow individual chats for completion alerts. This uses Web Push. The native apps do not register with APNs or Firebase.
+**iOS push notifications.** Use an updated desktop and the production iOS app on a physical device. In the network menu choose **Push notifications**, confirm and grant permission. Under **More**, choose **Send test notification**. Follow a chat or session to receive results. The computer must be awake and online. Approval routing, Continue access and folder permissions still apply. Push replaces local foreground alerts while enabled. Turn it off in the same menu.
+
+The phone registers its APNs token with `push.barantutal.com.tr` and shares a random channel with the paired computer. The computer sends the channel, event type and a random reference. The relay forwards generic alerts to Apple. Only the computer maps a reference to its target, for up to an hour or until restart. Opening an alert rechecks access over Tailscale. Registration expires after 90 days without refresh. Disconnecting, disabling push or revoking the phone requests deletion. See [relay operations](../services/ios-push/README.md).
+
+**Web Push.** Choose **Set up background alerts** to open your private server address in the browser. On iPhone, add the site to the Home Screen in Safari and open it from there. Pair with a fresh code, share the required folders and enable notifications under **More**. This option works independently of native iOS push.
 
 ## Reconnecting
 

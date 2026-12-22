@@ -5,6 +5,7 @@ import { generateVAPIDKeys, sendNotification, type PushSubscription } from 'web-
 import type { PairingCode, PhoneSession } from '@agentvan/shared';
 import type { TurnResult } from '../sessions.ts';
 import { WAIT_SECONDS } from './approvals.ts';
+import { IOSPush, type IOSChannel, type Notification } from './iosPush.ts';
 
 export const LIFETIME = 90 * 86400;
 type Project = { id: string; path: string; directory: string; create?: boolean };
@@ -18,7 +19,7 @@ type Device = {
   chatProjects?: Project[];
   projects?: Project[];
   reviews?: Project[];
-  push?: PushSubscription;
+  push?: PushSubscription | IOSChannel;
   watches?: { session: string; terminal: string; key: string }[];
   chatWatches?: { chat: string; grant: string }[];
 };
@@ -100,6 +101,7 @@ export class Devices {
   constructor(
     home: string,
     private readonly deliver = sendNotification,
+    readonly ios = new IOSPush(),
   ) {
     this.file = path.join(home, 'mobile.json');
     if (!fs.existsSync(this.file)) return;
@@ -134,10 +136,16 @@ export class Devices {
   }
 
   private save(data: Settings | null) {
+    const previous = this.data;
     const tmp = this.file + '.' + randomUUID();
     fs.writeFileSync(tmp, JSON.stringify(data), { mode: 0o600, flag: 'wx' });
     fs.renameSync(tmp, this.file);
     this.data = data;
+    for (const device of previous?.devices ?? []) {
+      const old = device.push;
+      if (old && 'ios' in old && !data?.devices.some(d => d.push && 'ios' in d.push && d.push.ios === old.ios))
+        this.ios.revoke(old.ios);
+    }
   }
 
   enable(origin: string) {
@@ -244,7 +252,7 @@ export class Devices {
     });
   }
 
-  subscribe(id: string, push?: PushSubscription) {
+  subscribe(id: string, push?: Device['push']) {
     this.save({ ...this.data!, devices: this.active.map((d) => (d.id === id ? { ...d, push } : d)) });
   }
 
@@ -312,9 +320,16 @@ export class Devices {
     return this.send(device, { test: true });
   }
 
-  private async send(device: Device, payload: object) {
+  private async send(device: Device, payload: Notification) {
+    const push = device.push;
+    if (!push) return false;
+    if ('ios' in push) {
+      const accepted = await this.ios.send(push.ios, payload);
+      if (!accepted && this.active.some(d => d.id === device.id && d.push === push)) this.subscribe(device.id);
+      return accepted;
+    }
     try {
-      await this.deliver(device.push!, JSON.stringify(payload), {
+      await this.deliver(push, JSON.stringify(payload), {
         TTL: 'result' in payload ? 3600 : WAIT_SECONDS,
         urgency: 'high',
         timeout: 8000,
