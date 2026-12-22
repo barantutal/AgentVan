@@ -4,7 +4,7 @@ import { type RefObject, useEffect, useId, useMemo, useRef, useState } from 'rea
 import { api } from '../api.ts';
 import { IS_MAC, formatCost, projectLabels, relativeTime, sessionTitle, statusLabel, statusTone } from '../format.ts';
 import { enableNotifications, notificationState } from '../notifications.ts';
-import { currentSession, currentView, newChatPane, orderedAgentTerminals, orderedShellTerminals, type Pane, type RailView, useStore } from '../store.ts';
+import { currentSession, currentView, orderedAgentTerminals, orderedShellTerminals, type Pane, type RailView, useStore } from '../store.ts';
 import { setThemePref, type ThemePref, useThemePref } from '../theme.ts';
 import { Highlight } from './Highlight.tsx';
 import { ResizablePanel } from './ResizablePanel.tsx';
@@ -276,6 +276,7 @@ function SessionsPanel() {
   const pinnedTabs = useStore((s) => s.pinnedTabs);
   const active = useStore((s) => s.active);
   const activate = useStore((s) => s.activate);
+  const openLauncher = useStore((s) => s.openLauncher);
   const openConfig = useStore((s) => s.openConfig);
   const indexing = useStore((s) => s.indexing);
   const episodes = useStore((s) => s.episodes);
@@ -414,10 +415,10 @@ function SessionsPanel() {
 
   return (
     <>
-      <button type="button" onClick={() => activate(newChatPane())}
+      <button type="button" onClick={() => openLauncher()}
         className="mx-3 mb-2 flex h-9 shrink-0 items-center gap-2 rounded-lg border border-border px-3 text-[13px] hover:bg-raised">
-        <Icon name="chat" size={15} />
-        New chat
+        <Icon name="plus" size={15} />
+        New session
       </button>
       <SearchBox
         value={query}
@@ -1060,7 +1061,6 @@ export function Sidebar() {
     };
   }, [loadSleep]);
   const toggleSidebar = useStore((s) => s.toggleSidebar);
-  const openLauncher = useStore((s) => s.openLauncher);
   const openShellLauncher = useStore((s) => s.openShellLauncher);
   const openOrchestrator = useStore((s) => s.openOrchestrator);
   const activate = useStore((s) => s.activate);
@@ -1090,17 +1090,6 @@ export function Sidebar() {
             <span className="text-xs tabular-nums text-faint">{orchCount}</span>
           )}
           <div className="ml-auto flex items-center gap-1">
-            {sidebarView === 'sessions' && (
-              <button
-                type="button"
-                onClick={() => openLauncher()}
-                aria-label="New session"
-                title="New session"
-                className="flex size-8 items-center justify-center rounded-[9px] border border-border bg-bg text-text hover:bg-raised"
-              >
-                <Icon name="plus" size={16} />
-              </button>
-            )}
             {sidebarView === 'terminals' && (
               <button
                 type="button"

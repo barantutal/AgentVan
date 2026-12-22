@@ -14,7 +14,7 @@ When Chat is the default and the selected agent supports it, a workspace with no
 
 | Action | Result |
 | --- | --- |
-| Sessions → +, New session or Cmd+T / Ctrl+T | Terminal launcher, even with Chat selected |
+| Sessions → New session or Cmd+T / Ctrl+T | Terminal launcher, even with Chat selected |
 | Open in terminal on a new chat | Review the folder, draft and agent in the launcher before starting a separate session |
 | Chats → +, New chat or Cmd+T / Ctrl+T | Blank composer, even with Terminal selected |
 | Terminals → + or the shortcut in Terminals | Plain shell |
