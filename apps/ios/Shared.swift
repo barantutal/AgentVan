@@ -18,6 +18,8 @@ struct ActivitySummary: Codable {
         }
     }
     var date: Date { Date(timeIntervalSince1970: updated / 1000) }
+    var expires: Date { date.addingTimeInterval(15 * 60) }
+    func isFresh(at now: Date) -> Bool { date <= now && now < expires }
 }
 
 func mobileOrigin(_ raw: String) -> URL? {

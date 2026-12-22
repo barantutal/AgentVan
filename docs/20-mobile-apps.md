@@ -23,7 +23,7 @@ Find [Support](https://barantutal.github.io/AgentVan/support/) and the [Privacy 
 
 After pairing, the desktop highlights the new phone and opens **Chats**. Choose a folder and click **Allow**. The phone updates automatically and distinguishes an empty shared folder from a missing grant. Enable **Allow Continue** only on trusted devices. Each app has its own browser cookie store. Use **Disconnect** to clear local pairing data and revoke the device on desktop to invalidate its cookie.
 
-Tap **Switch chat** to open a shared conversation. Widget counts reflect the last foreground sync. **Needs you** counts chat decisions available to this device. Tapping the widget opens the chat switcher. The widget makes no network requests. Use a separately paired phone browser or installed web app for Web Push.
+Tap **Switch chat** to open a shared conversation. Widget counts reflect the last successful foreground sync. **Needs you** counts chat decisions available to this device. After 15 minutes, the widget replaces the counts with **Tap to refresh**. System scheduling can delay that change. Tap to open AgentVan and request a fresh status before displaying shared chats. The app handles network access and keeps pairing credentials out of the widget. Use a separately paired phone browser or installed web app for Web Push.
 
 ## Alerts
 
