@@ -1,4 +1,6 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { outbox } from './outbox.ts';
+import { mobileSnapshot } from './native.ts';
 import { createRoot } from 'react-dom/client';
 import type { PhoneApproval, PhoneSession, PhoneState } from '@agentvan/shared';
 import { AnswerQuestions, Continue } from './Continue.tsx';
@@ -14,6 +16,7 @@ import { NewTask } from './NewTask.tsx';
 import './style.css';
 
 const fragment = new URLSearchParams(location.hash.slice(1));
+const native = navigator.userAgent.includes('AgentVanMobile/1');
 if (location.hash) history.replaceState(null, '', '/');
 const labels: Record<string, string> = {
   working: 'Working',
@@ -25,7 +28,7 @@ const labels: Record<string, string> = {
   unknown: 'Unknown',
 };
 const appleBrowser = /iPhone|iPad/.test(navigator.userAgent) && !matchMedia('(display-mode: standalone)').matches;
-const canPush = 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window;
+const canPush = !native && 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window;
 if (canPush) void navigator.serviceWorker.register('/sw.js').catch(() => {});
 
 function Pair({ refresh }: { refresh: () => void }) {
@@ -51,7 +54,7 @@ function Pair({ refresh }: { refresh: () => void }) {
     >
       <small>Mobile approvals</small>
       <h1>Pair your phone</h1>
-      {appleBrowser && (
+      {appleBrowser && !native && (
         <aside>For alerts, tap Share → Add to Home Screen, then open AgentVan from there before pairing.</aside>
       )}
       <p>On your computer, open Settings → Mobile approvals → Pair phone.</p>
@@ -181,6 +184,7 @@ function App() {
   const [notice, setNotice] = useState('');
   const [query, setQuery] = useState('');
   const { pins, toggle } = useChatPins();
+  const outgoing = useSyncExternalStore(outbox.subscribe, outbox.snapshot);
   const [tab, setTab] = useState<Tab>(fragment.has('request') || fragment.has('watch') ? 'Sessions' : 'Chats');
   const [selection, select] = useState<Selection | null>(
     fragment.has('chat')
@@ -193,6 +197,13 @@ function App() {
   );
   const version = useRef(0);
   const skew = useRef(0);
+  useEffect(() => {
+    if (!native) return;
+    const bridge = window as Window & { agentvanSnapshot?: ReturnType<typeof mobileSnapshot> | null };
+    if (paired === false) bridge.agentvanSnapshot = null;
+    else if (data) bridge.agentvanSnapshot = mobileSnapshot(data.chats ?? [], Date.now());
+    return () => { delete bridge.agentvanSnapshot; };
+  }, [paired, data]);
 
   async function refresh() {
     const n = ++version.current;
@@ -200,14 +211,26 @@ function App() {
       const result = await api<PhoneState>('/api/state');
       if (n !== version.current) return;
       skew.current = result.now - Date.now();
-      retainPhoneDrafts(result.canContinue ? result.chats ?? [] : []);
+      const allowed = result.canContinue ? result.chats ?? [] : [];
+      retainPhoneDrafts(allowed);
+      outbox.reconcile(allowed);
       setData(result);
       setPaired(true);
       setOffline(false);
+      if (!document.hidden && allowed.length) {
+        void outbox.dispatch(allowed, async item => {
+          await api('/api/chat/' + encodeURIComponent(item.chat), 'POST', {
+            grant: item.grant, turnId: item.turnId, action: item.action, text: item.text,
+            messageId: item.action === 'queue' ? item.id : undefined,
+          });
+          setNotice(item.action === 'queue' ? 'Offline message queued.' : 'Offline message sent.');
+        });
+      }
     } catch (e) {
       if (n !== version.current) return;
       if (e instanceof Unpaired) {
         retainPhoneDrafts([]);
+        outbox.reconcile([]);
         setPaired(false);
         select((current) => (current && ('request' in current || 'chat' in current) ? current : null));
         setQuery('');
@@ -246,6 +269,7 @@ function App() {
       navigate({ chat });
     };
     window.addEventListener('hashchange', hash);
+    window.addEventListener('online', focus);
     void tick();
     document.addEventListener('visibilitychange', focus);
     navigator.serviceWorker?.addEventListener('message', open);
@@ -254,6 +278,7 @@ function App() {
       clearTimeout(timer);
       document.removeEventListener('visibilitychange', focus);
       window.removeEventListener('hashchange', hash);
+      window.removeEventListener('online', focus);
       navigator.serviceWorker?.removeEventListener('message', open);
     };
   }, [paired]);
@@ -355,8 +380,8 @@ function App() {
         </header>
       )}
       {offline && (
-        <aside>
-          Check Tailscale and make sure your computer is awake. <button onClick={refresh}>Retry</button>
+        <aside className={chat ? 'offline-banner' : undefined}>
+          {chat ? 'Offline · Check Tailscale' : 'Check Tailscale and make sure your computer is awake.'} <button onClick={refresh}>Retry</button>
         </aside>
       )}
       {notice && <aside role="status">{notice}</aside>}
@@ -409,7 +434,9 @@ function App() {
                 chat={chat}
                 refresh={refresh}
                 canContinue={data.canContinue}
-                disabled={busy || offline}
+                offline={offline}
+                busy={busy || outgoing.some(i => i.chat === chat.id && i.status === 'sending')}
+                outgoing={outgoing.filter(i => i.chat === chat.id)}
                 act={(work, notice) => act(work, notice, true)}
               />
             ) : (
@@ -565,7 +592,8 @@ function App() {
                     {data.subscribed ? 'Turn off notifications' : 'Enable notifications'}
                   </button>
                 ) : (
-                  <p>Add AgentVan to your Home Screen and open it there to use notifications on supported devices.</p>
+                  <p>{native ? 'For Web Push alerts, pair the phone web app separately in your browser.' :
+                    'Add AgentVan to your Home Screen and open it there to use notifications on supported devices.'}</p>
                 )}
               </footer>
             </>
@@ -585,6 +613,10 @@ function App() {
                   {tab === 'Chats' ? '+ New chat' : '+ New task'}
                 </button>
               </div>
+              {tab === 'Chats' && outgoing.length > 0 && <section>
+                <small>Outbox · {outgoing.length}</small>
+                <ChatList chats={chats.filter(c => outgoing.some(i => i.chat === c.id))} open={openChat} now={data.now} />
+              </section>}
               {tab === 'Chats' && data.canCreateChat === false && chats.length > 0 &&
                 <p>New chats require an available agent, Allow Continue and Allow new chats for a shared folder on desktop.</p>}
               {pending.length + decisions.length > 0 && (

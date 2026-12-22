@@ -33,7 +33,8 @@ export function payload(files: DraftFile[] | undefined) {
   return files?.length ? files.map(({ name, data }) => ({ name, data })) : undefined;
 }
 
-export function FileInput({ value, edit, files = [], all, change, reading, busy, disabled, message = false, id }: {
+export function FileInput({ value, edit, files = [], all, change, reading, busy, disabled, message = false, id, children }: {
+  children?: React.ReactNode;
   message?: boolean; id?: string;
   value: string; edit: (value: string) => void; files?: DraftFile[]; all: DraftFile[];
   change: (files: DraftFile[]) => void; reading: boolean; busy: (reading: boolean) => void; disabled: boolean;
@@ -71,6 +72,7 @@ export function FileInput({ value, edit, files = [], all, change, reading, busy,
     <div className="flex flex-wrap items-center gap-x-2 px-2 text-xs">
       <button type="button" className="custom py-2 font-medium text-accent disabled:opacity-50" disabled={disabled || all.length >= CHAT_FILE_LIMIT}
         onClick={() => picker.current?.click()}>{reading ? 'Reading…' : message ? 'Attach files' : 'Attach to answer'}</button>
+      {children}
       <small className="text-[11px] text-muted">Images or text · 4 files, 4 MiB total</small>
     </div>
     {error && <p role="alert" className="px-2 text-xs text-error">{error}</p>}

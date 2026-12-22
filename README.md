@@ -326,6 +326,8 @@ Daemon (Node 22 + Fastify, bound to 127.0.0.1 only)
 
 ## Mobile approvals
 
+[iOS and Android companion apps](docs/20-mobile-apps.md) share the paired phone interface. Both include native chat switching, voice input and a home screen widget. The web app also supports browser dictation where available. Offline text delivery is opt-in and requires keeping the page open.
+
 Mobile access starts disabled. Use the installed web app on your phone while AgentVan runs on an awake computer. Both devices need access to the same private Tailscale network. The desktop terminal stays local.
 
 1. In **Settings → Mobile approvals**, copy the command for your computer. Check that the HTTPS port is free with `tailscale serve status`. With the default AgentVan port, run `tailscale serve --bg --https=8443 http://127.0.0.1:4778`. Use [Tailscale Serve](https://tailscale.com/docs/features/tailscale-serve) with HTTPS, never Funnel. Restrict access to your devices in Tailscale.
