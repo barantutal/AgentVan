@@ -21,6 +21,8 @@ import java.util.ArrayList;
 import java.util.UUID;
 
 public final class MainActivity extends Activity {
+    private static final String SUPPORT = "https://barantutal.github.io/AgentVan/support/";
+    private static final String PRIVACY = "https://barantutal.github.io/AgentVan/privacy/";
     private static final int SCAN_PAIRING = 9;
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final ArrayList<String> ids = new ArrayList<>(), titles = new ArrayList<>();
@@ -118,6 +120,40 @@ public final class MainActivity extends Activity {
             if (address == null) input.setError("Enter the private HTTPS address from Tailscale Serve.");
             else connect(address);
         }));
+        LinearLayout links = new LinearLayout(this);
+        links.setGravity(android.view.Gravity.CENTER);
+        links.setPadding(0, dp(20), 0, 0);
+        links.addView(button("Support", v -> openHelp(SUPPORT)));
+        links.addView(button("Privacy Policy", v -> openHelp(PRIVACY)));
+        form.addView(links);
+    }
+
+    private void openHelp(String url) {
+        try {
+            startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url)));
+        } catch (android.content.ActivityNotFoundException missing) {
+            new AlertDialog.Builder(this).setTitle("Open in a browser").setMessage(url)
+                .setPositiveButton("OK", null).show();
+        }
+    }
+
+    private void showMenu(View anchor) {
+        PopupMenu menu = new PopupMenu(this, anchor);
+        menu.getMenu().add("Support").setOnMenuItemClickListener(item -> {
+            openHelp(SUPPORT);
+            return true;
+        });
+        menu.getMenu().add("Privacy Policy").setOnMenuItemClickListener(item -> {
+            openHelp(PRIVACY);
+            return true;
+        });
+        menu.getMenu().add("Disconnect").setOnMenuItemClickListener(item -> {
+            new AlertDialog.Builder(this).setTitle("Disconnect this phone?")
+                .setMessage("Local pairing, drafts and outbox will be cleared. Revoke this device on desktop too.")
+                .setNegativeButton("Cancel", null).setPositiveButton("Disconnect", (d, i) -> disconnect()).show();
+            return true;
+        });
+        menu.show();
     }
 
     private void connect(String address) {
@@ -130,9 +166,7 @@ public final class MainActivity extends Activity {
         LinearLayout bar = new LinearLayout(this);
         bar.addView(button("Switch chat", v -> switchChats()), new LinearLayout.LayoutParams(0, dp(48), 1));
         bar.addView(button("Dictate", v -> dictate()));
-        bar.addView(button("Disconnect", v -> new AlertDialog.Builder(this).setTitle("Disconnect this phone?")
-                .setMessage("Local pairing, drafts and outbox will be cleared. Revoke this device on desktop too.")
-                .setNegativeButton("Cancel", null).setPositiveButton("Disconnect", (d, i) -> disconnect()).show()));
+        bar.addView(button("More", this::showMenu));
         root.addView(bar);
         WebView page = new WebView(this);
         web = page;

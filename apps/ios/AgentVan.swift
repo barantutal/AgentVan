@@ -174,6 +174,13 @@ private struct PairingScanner: UIViewControllerRepresentable {
     }
 }
 
+private struct HelpLinks: View {
+    var body: some View {
+        Link("Support", destination: URL(string: "https://barantutal.github.io/AgentVan/support/")!)
+        Link("Privacy Policy", destination: URL(string: "https://barantutal.github.io/AgentVan/privacy/")!)
+    }
+}
+
 private struct Home: View {
     @StateObject private var connection = Connection()
     @Environment(\.scenePhase) var phase
@@ -237,6 +244,8 @@ private struct Home: View {
                     ToolbarItem(placement: .topBarTrailing) {
                         Menu {
                             Text(origin.host ?? "")
+                            HelpLinks()
+                            Divider()
                             Button("Disconnect", role: .destructive) { confirm = true }
                         } label: { Label("Connection", systemImage: "network") }
                     }
@@ -290,6 +299,8 @@ private struct Home: View {
                                 }.disabled(mobileOrigin(server) == nil)
                             }.padding(.top, 12)
                         }
+                        HStack(spacing: 24) { HelpLinks() }
+                            .font(.subheadline).frame(maxWidth: .infinity, minHeight: 44)
                     }.padding(24)
                 }
                 .sheet(isPresented: $scanning) {

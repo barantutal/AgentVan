@@ -4,6 +4,8 @@ The iOS and Android apps are development builds. Native screens handle connectio
 
 ## Build and connect
 
+Find [Support](https://barantutal.github.io/AgentVan/support/) and the [Privacy Policy](https://barantutal.github.io/AgentVan/privacy/) on the connection screen. After connecting, use the network menu on iOS or **More** in the Android toolbar. These links open in your browser.
+
 - **iOS 17 or later** — Open `apps/ios/AgentVan.xcodeproj` in Xcode 26 or later for Icon Composer support. Choose the AgentVan scheme. For a physical device, create `apps/ios/Signing.local.xcconfig` with `DEVELOPMENT_TEAM = YOUR_TEAM_ID` and `AGENTVAN_BUNDLE = your.unique.bundle` on separate lines. Git ignores this file. Both targets use these settings. Register the matching `group.<bundle>` App Group for both targets. Run the app and add Chat activity from the widget gallery.
 - **Android 8 or later** — Open `apps/android` as a project in Android Studio with SDK 35, JDK 17 and Gradle 8.11.1. Build and run the application module. Add Chat activity from the launcher widget picker.
 

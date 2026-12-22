@@ -2,6 +2,8 @@
 
 # AgentVan
 
+[Website](https://barantutal.github.io/AgentVan/) · [Support](https://barantutal.github.io/AgentVan/support/) · [Privacy Policy](https://barantutal.github.io/AgentVan/privacy/)
+
 A local-first control panel, cross-session memory engine, and Git worktree orchestrator for coding agents (**Claude Code**, **OpenAI Codex**, **Google Gemini CLI**, and **Google Antigravity CLI**).
 
 Run every coding agent session from a single browser tab or standalone Electron desktop app—with persistent `tmux`-backed terminals, live permission/question alerts, instant full-text transcript search, token and cache-rewrite diagnostics, Git-versioned cross-session memory over MCP, and multi-agent worktree orchestration.
