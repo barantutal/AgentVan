@@ -2,9 +2,17 @@
 
 # AgentVan
 
-Run coding agents on your computer and pick up the conversation on your phone. AgentVan puts **Claude Code, Codex, Gemini CLI and Antigravity CLI** in one local dashboard for macOS and Linux.
+AgentVan brings **Claude Code, Codex, Gemini CLI and Antigravity CLI** together in one local dashboard for macOS and Linux. Run agents side by side, search past sessions and review changes from your desktop.
 
 [Download](https://github.com/barantutal/AgentVan/releases/latest) · [Quick start](#quick-start) · [Pair a phone](#mobile-approvals) · [User guide](docs/guide.md) · [Website](https://barantutal.github.io/AgentVan/) · [Support](https://barantutal.github.io/AgentVan/support/) · [Privacy](https://barantutal.github.io/AgentVan/privacy/)
+
+<p align="center">
+  <img src="docs/assets/terminal-grid.png" width="960" alt="AgentVan desktop with four agent terminals and a pending approval">
+</p>
+
+## Continue on your phone
+
+**New in 1.1.0** · Scan a QR code to open a desktop chat on your paired phone. Pin conversations, switch chats without losing drafts and dictate a reply.
 
 <p align="center">
   <img src="docs/assets/mobile-chats.png" width="29%" alt="Phone showing active chats and a pending question">
@@ -12,7 +20,7 @@ Run coding agents on your computer and pick up the conversation on your phone. A
   <img src="docs/assets/mobile-review.png" width="29%" alt="Review a Git diff from your phone">
 </p>
 
-**New in 1.1.0** · Jump from a desktop chat to your phone with a QR code. Pin conversations, switch chats without losing drafts and dictate a reply. If your connection drops, you can queue up to ten texts while the page stays open. Reloading or closing the page clears them.
+If your connection drops, you can queue up to ten texts while the page stays open. Reloading or closing the page clears them.
 
 ## Quick start
 
@@ -55,10 +63,6 @@ Each app and browser pairs separately. Use **Needs you** to find pending decisio
 Use **Claude Code** or **Codex** for project chats. Type `@` to insert a file path, attach images or text, and review edits in **Changes**. Choose **Queue** for the next turn or **Steer** to guide a running Codex turn. [Chat controls and permissions](docs/guide.md#chat)
 
 All four agents also run in persistent terminals. Search previous sessions, resume a conversation or run multiple agents in separate Git worktrees.
-
-<p align="center">
-  <img src="docs/assets/terminal-grid.png" width="960" alt="AgentVan desktop with four agent terminals and a pending approval">
-</p>
 
 ## Documentation
 
