@@ -67,6 +67,30 @@ private struct Snapshot: Decodable {
     let updated: Double
 }
 
+// WebKit retains its handlers. Keep the connection weak so exiting Demo releases its store.
+@MainActor
+private final class HapticHandler: NSObject, WKScriptMessageHandler {
+    weak var connection: Connection?
+    private var lastFeedback: TimeInterval = 0
+
+    func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+        guard let connection, message.webView === connection.web, message.frameInfo.isMainFrame,
+              connection.allowsPage(message.frameInfo.request.url),
+              UIApplication.shared.applicationState == .active,
+              UserDefaults.standard.object(forKey: "hapticFeedback") as? Bool != false,
+              let event = message.body as? String else { return }
+        let now = ProcessInfo.processInfo.systemUptime
+        guard now - lastFeedback >= 0.1 else { return }
+        switch event {
+        case "selection": UISelectionFeedbackGenerator().selectionChanged()
+        case "success": UINotificationFeedbackGenerator().notificationOccurred(.success)
+        case "error": UINotificationFeedbackGenerator().notificationOccurred(.error)
+        default: return
+        }
+        lastFeedback = now
+    }
+}
+
 @MainActor
 private final class Connection: NSObject, ObservableObject, WKNavigationDelegate {
     @Published var origin: URL?
@@ -98,11 +122,14 @@ private final class Connection: NSObject, ObservableObject, WKNavigationDelegate
     init(demo: Bool) {
         isDemo = demo
         let config = WKWebViewConfiguration()
+        let haptics = HapticHandler()
+        config.userContentController.add(haptics, name: "agentvanHaptic")
         if demo { config.websiteDataStore = .nonPersistent() }
         config.applicationNameForUserAgent = "AgentVanMobile/1 ForegroundAlerts/1"
         if !demo && PushRelay.available { config.applicationNameForUserAgent? += " AgentVanAPNs/1" }
         web = WKWebView(frame: .zero, configuration: config)
         super.init()
+        haptics.connection = self
         web.navigationDelegate = self
         web.isOpaque = false
         if demo {
@@ -170,19 +197,18 @@ private final class Connection: NSObject, ObservableObject, WKNavigationDelegate
         if webView === web && (isDemo || navigation === self.navigation) { unavailable() }
     }
 
+    func allowsPage(_ url: URL?) -> Bool {
+        guard let url else { return false }
+        if isDemo { return url.isFileURL && url.path == demoPage?.path }
+        guard let origin else { return false }
+        return url.scheme == "https" && url.host == origin.host && url.port == origin.port &&
+            url.user == nil && url.password == nil && url.query == nil && ["", "/"].contains(url.path)
+    }
+
     func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction,
                  decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
-        if isDemo {
-            guard action.targetFrame?.isMainFrame == true, let url = action.request.url,
-                  url.isFileURL, url.path == demoPage?.path else { decisionHandler(.cancel); return }
-            decisionHandler(.allow)
-            return
-        }
-        guard let url = action.request.url, let origin, action.targetFrame?.isMainFrame == true,
-              url.scheme == "https", url.host == origin.host, url.port == origin.port,
-              url.user == nil, url.password == nil, url.query == nil, ["", "/"].contains(url.path)
-        else { decisionHandler(.cancel); return }
-        decisionHandler(.allow)
+        let allowed = action.targetFrame?.isMainFrame == true && allowsPage(action.request.url)
+        decisionHandler(allowed ? .allow : .cancel)
     }
 
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
@@ -500,6 +526,7 @@ private struct Home: View {
     @State private var confirm = false
     @State private var backgroundHelp = false
     @State private var pushConsent = false
+    @AppStorage("hapticFeedback") private var hapticFeedback = true
     @State private var manual = false
     @State private var scanning = false
     @State private var scanError = ""
@@ -552,6 +579,7 @@ private struct Home: View {
                         PhoneView(web: connection.web)
                     }
                 }
+                .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
                     ToolbarItem(placement: .topBarLeading) {
                         Button("Switch chat", systemImage: "bubble.left.and.bubble.right") {
@@ -575,6 +603,7 @@ private struct Home: View {
                         } else {
                             Menu {
                                 Text(connection.origin?.host ?? "")
+                                Toggle("Haptic feedback", isOn: $hapticFeedback)
                                 if connection.paired {
                                     if connection.pushSupported || connection.pushEnabled {
                                         Toggle("Push notifications", isOn: Binding(get: { connection.pushEnabled },
@@ -652,13 +681,20 @@ private struct Home: View {
             } else {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 20) {
-                        Image("AgentVan").resizable().frame(width: 88, height: 88).accessibilityHidden(true)
-                        Text("Connect to AgentVan").font(.largeTitle.bold())
                         VStack(alignment: .leading, spacing: 12) {
-                            Label("Join the same Tailscale network on both devices.", systemImage: "1.circle")
-                            Label("On your computer, open Settings → Mobile approvals and enable access.", systemImage: "2.circle")
-                            Label("Choose Pair phone. Scan the QR code within 5 minutes.", systemImage: "3.circle")
-                        }.foregroundStyle(.secondary)
+                            Image("AgentVan").resizable().frame(width: 72, height: 72).accessibilityHidden(true)
+                            Text("Connect to AgentVan").font(.largeTitle.bold())
+                        }
+                        VStack(alignment: .leading, spacing: 16) {
+                            Label("Join the same Tailscale network on both devices.", systemImage: "1.circle.fill")
+                            Label("On your computer, open **Settings → Mobile approvals** and enable access.", systemImage: "2.circle.fill")
+                            Label("Choose **Pair phone**. Scan the QR code within 5 minutes.", systemImage: "3.circle.fill")
+                        }
+                        .font(.subheadline)
+                        .foregroundStyle(.primary, .tint)
+                        .padding(16)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 20))
                         Button { Task { await scan() } } label: {
                             Label("Scan QR code", systemImage: "qrcode.viewfinder")
                                 .font(.headline).frame(maxWidth: .infinity)

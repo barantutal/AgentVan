@@ -879,3 +879,78 @@ nav b {
   object-fit: cover;
   border-radius: 6px;
 }
+
+/* Only the iOS shell with native feedback opts into these interaction styles. */
+.ios .home header {
+  margin-bottom: 20px;
+}
+.ios .row {
+  border-radius: 16px;
+  padding: 14px;
+}
+.ios .needs .row {
+  background: #211d17;
+  border-color: #544126;
+}
+.ios .row .working,
+.ios .row .review {
+  padding: 4px 9px;
+  border-radius: 20px;
+  white-space: nowrap;
+}
+.ios .row .working {
+  background: #192840;
+}
+.ios .chat-row .working::before {
+  content: none;
+}
+.ios .thread-actions [aria-pressed=true],
+.ios nav::before {
+  background: #272d1c;
+  border-color: #535d30;
+}
+.ios nav::before {
+  content: '';
+  position: absolute;
+  inset: 6px auto calc(6px + env(safe-area-inset-bottom)) 4px;
+  width: calc((100% - 8px) / 4);
+  border-radius: 16px;
+  pointer-events: none;
+}
+.ios nav:has(> :nth-child(2)[aria-current])::before { transform: translateX(100%); }
+.ios nav:has(> :nth-child(3)[aria-current])::before { transform: translateX(200%); }
+.ios nav:has(> :nth-child(4)[aria-current])::before { transform: translateX(300%); }
+.ios :focus-visible {
+  outline: 2px solid var(--lime);
+  outline-offset: 2px;
+}
+.ios aside[data-tone=success] {
+  background: #142d26;
+  color: #98e9bc;
+}
+.ios aside[data-tone=error] {
+  background: #361c22;
+  color: #ffb3af;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .ios nav::before {
+    transition: transform 220ms cubic-bezier(.2, .8, .2, 1);
+  }
+  .ios button {
+    transition: transform 130ms ease-out, opacity 130ms, color 150ms, background-color 150ms;
+  }
+  .ios button:enabled:active {
+    transform: scale(.975);
+    transition-duration: 60ms;
+  }
+  .ios .thread-actions,
+  .ios .thread-title,
+  .ios aside[role=status] {
+    animation: feedback-in 180ms ease-out;
+  }
+  @keyframes feedback-in {
+    from { opacity: 0; transform: translateY(-5px); }
+    to { opacity: 1; transform: translateY(0); }
+  }
+}

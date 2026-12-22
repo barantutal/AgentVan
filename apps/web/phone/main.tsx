@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { outbox } from './outbox.ts';
 import { statusPoller } from './poll.ts';
-import { mobileSnapshot, foregroundAlerts } from './native.ts';
+import { mobileSnapshot, foregroundAlerts, iosFeedback } from './native.ts';
 import { createRoot } from 'react-dom/client';
 import type { PhoneApproval, PhoneSession, PhoneState } from '@agentvan/shared';
 import { AnswerQuestions, Continue } from './Continue.tsx';
@@ -18,6 +18,8 @@ import './style.css';
 
 const fragment = new URLSearchParams(location.hash.slice(1));
 const native = navigator.userAgent.includes('AgentVanMobile/1');
+const feedback = native ? iosFeedback(window) : undefined;
+if (feedback) document.documentElement.classList.add('ios');
 if (location.hash) history.replaceState(null, '', '/');
 const labels: Record<string, string> = {
   working: 'Working',
@@ -44,9 +46,11 @@ function Pair({ refresh }: { refresh: () => void }) {
         try {
           const name = new FormData(event.currentTarget).get('name');
           await api('/pair', 'POST', { code, name });
+          feedback?.('success');
           fragment.delete('pair');
           refresh();
         } catch (err) {
+          feedback?.('error');
           if (err instanceof PhoneError && err.status === 400) {
             fragment.delete('pair');
             setCode('');
@@ -191,7 +195,7 @@ function App() {
   const [paired, setPaired] = useState<boolean>();
   const [offline, setOffline] = useState(false);
   const [busy, setBusy] = useState(false);
-  const [notice, setNotice] = useState('');
+  const [notice, setNotice] = useState<string | { text: string; tone: 'success' | 'error' }>('');
   const [query, setQuery] = useState('');
   const { pins, toggle } = useChatPins();
   const outgoing = useSyncExternalStore(outbox.subscribe, outbox.snapshot);
@@ -317,11 +321,13 @@ function App() {
     try {
       await work();
       if (!stay) select(null);
-      setNotice(message);
+      setNotice({ text: message, tone: 'success' });
+      feedback?.('success');
       if (stay) window.scrollTo(0, 0);
       return true;
     } catch (err) {
-      setNotice((err as Error).message || 'Could not confirm the action. Check the current state.');
+      setNotice({ text: (err as Error).message || 'Could not confirm the action. Check the current state.', tone: 'error' });
+      feedback?.('error');
       window.scrollTo(0, 0);
       return false;
     } finally {
@@ -413,7 +419,11 @@ function App() {
           <button onClick={() => retryStatus.current()}>Retry now</button>
         </aside>
       )}
-      {notice && <aside role="status">{notice}</aside>}
+      {notice && (
+        <aside role="status" data-tone={typeof notice === 'string' ? undefined : notice.tone}>
+          {typeof notice === 'string' ? notice : notice.text}
+        </aside>
+      )}
       {paired === false ? (
         <Pair refresh={() => retryStatus.current()} />
       ) : !data ? (
@@ -432,7 +442,10 @@ function App() {
               {'review' in selection && selection.from ? '‹ Back to session' : '‹ ' + tab}
             </button>
             {chat && <>
-              {!chat.archived && <button aria-pressed={pins.has(chat.id)} onClick={() => toggle(chat.id)}>
+              {!chat.archived && <button aria-pressed={pins.has(chat.id)} onClick={() => {
+                toggle(chat.id);
+                feedback?.('selection');
+              }}>
                 {pins.has(chat.id) ? 'Unpin' : 'Pin'}
               </button>}
               {(data.subscribed || canPush) && <button aria-pressed={!!chat.following} disabled={busy || offline}
@@ -729,6 +742,7 @@ function App() {
                   key={name}
                   aria-current={tab === name ? 'page' : undefined}
                   onClick={() => {
+                    if (tab !== name) feedback?.('selection');
                     setTab(name);
                     setNotice('');
                     window.scrollTo(0, 0);

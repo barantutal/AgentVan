@@ -1,5 +1,21 @@
 import type { PhoneChat, PhoneState } from '@agentvan/shared';
 
+type Feedback = 'selection' | 'success' | 'error';
+type HapticHandler = { postMessage(event: Feedback): void };
+
+// The iOS shell advertises support by installing this handler, including in Demo.
+export function iosFeedback(host: Window & { webkit?: { messageHandlers?: { agentvanHaptic?: HapticHandler } } }) {
+  const handler = host.webkit?.messageHandlers?.agentvanHaptic;
+  if (!handler) return;
+  return (event: Feedback) => {
+    try {
+      handler.postMessage(event);
+    } catch {
+      // A detached web view must never turn a completed action into a failed one.
+    }
+  };
+}
+
 // Native readers poll independently. Keep the latest event across unchanged snapshots.
 export function foregroundAlerts() {
   let previous: Map<string, string> | undefined;

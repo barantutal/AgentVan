@@ -1,6 +1,24 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mobileSnapshot, foregroundAlerts } from '../phone/native.ts';
+import { mobileSnapshot, foregroundAlerts, iosFeedback } from '../phone/native.ts';
+
+test('iOS feedback is optional and a detached handler cannot fail an action', () => {
+  assert.equal(iosFeedback({}), undefined);
+  assert.equal(iosFeedback({ webkit: { messageHandlers: {} } }), undefined);
+  const events = [];
+  const agentvanHaptic = {
+    postMessage(event) {
+      events.push(event);
+      if (event === 'error') throw new Error('detached');
+    },
+  };
+  const send = iosFeedback({ webkit: { messageHandlers: { agentvanHaptic } } });
+  assert.deepEqual(events, []);
+  send('selection');
+  send('success');
+  send('error');
+  assert.deepEqual(events, ['selection', 'success', 'error']);
+});
 
 test('foreground alerts skip initial state, coalesce polls and keep details private', () => {
   const read = foregroundAlerts();

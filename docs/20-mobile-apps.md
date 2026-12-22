@@ -10,6 +10,12 @@ On the iPhone or iPad connection screen, tap **Try Demo**. The sample workspace 
 
 Replies and actions are simulated. The demo never runs commands or sends messages and files to a server. **Exit Demo** discards the temporary workspace and returns to pairing. The demo does not update the widget or save a server address.
 
+## iOS feedback
+
+Use **Haptic feedback** in the connection menu to turn tactile feedback on or off. Changing tabs or pinning a chat gives a light tap. Pairing, sending a message and responding to a request give feedback when the action succeeds or fails. Background refreshes stay silent. Turn on **Reduce Motion** in iOS Accessibility settings to skip the tab, button and status animations.
+
+The offline demo includes these changes. For paired use, build both the iOS app and the desktop phone interface from this checkout. Check the feel on a physical iPhone.
+
 ## Build and connect
 
 Find [Support](https://barantutal.github.io/AgentVan/support/) and the [Privacy Policy](https://barantutal.github.io/AgentVan/privacy/) on the connection screen. After connecting, use the network menu on iOS or **More** in the Android toolbar. These links open in your browser.
