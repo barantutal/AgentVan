@@ -4,7 +4,7 @@ import { mobileSnapshot } from './native.ts';
 import { createRoot } from 'react-dom/client';
 import type { PhoneApproval, PhoneSession, PhoneState } from '@agentvan/shared';
 import { AnswerQuestions, Continue } from './Continue.tsx';
-import { api, agents, Unpaired } from './api.ts';
+import { api, agents, isDemo, Unpaired } from './api.ts';
 import { ProjectReview } from './ProjectReview.tsx';
 import { HostStatus } from './HostStatus.tsx';
 import { ChatDetail, ChatList } from './Chats.tsx';
@@ -28,7 +28,7 @@ const labels: Record<string, string> = {
   unknown: 'Unknown',
 };
 const appleBrowser = /iPhone|iPad/.test(navigator.userAgent) && !matchMedia('(display-mode: standalone)').matches;
-const canPush = !native && 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window;
+const canPush = !isDemo && !native && 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window;
 if (canPush) void navigator.serviceWorker.register('/sw.js').catch(() => {});
 
 function Pair({ refresh }: { refresh: () => void }) {
@@ -120,15 +120,16 @@ function Review({
 }) {
   const [now, setNow] = useState(Date.now());
   useEffect(() => {
+    if (isDemo) return;
     const timer = setInterval(() => setNow(Date.now()), 1000);
     return () => clearInterval(timer);
   }, []);
-  const left = Math.max(0, Math.ceil((request.expires - now - skew) / 1000));
+  const left = isDemo ? Infinity : Math.max(0, Math.ceil((request.expires - now - skew) / 1000));
   return (
     <>
-      <aside>
+      {isDemo ? <aside>Simulated request. Your choice only changes the sample session.</aside> : <aside>
         {left ? `${request.preTool ? 'CLI resumes' : 'Returns to desktop'} in ${left}s` : 'Request expired'}
-      </aside>
+      </aside>}
       {request.preTool && !request.questions && (
         <p>
           {agent === 'gemini'
@@ -266,21 +267,21 @@ function App() {
     const hash = () => {
       const chat = new URLSearchParams(location.hash.slice(1)).get('chat');
       if (!chat) return;
-      history.replaceState(null, '', '/');
+      history.replaceState(null, '', isDemo ? location.pathname : '/');
       navigate({ chat });
     };
     window.addEventListener('hashchange', hash);
     window.addEventListener('online', focus);
     void tick();
     document.addEventListener('visibilitychange', focus);
-    navigator.serviceWorker?.addEventListener('message', open);
+    if (!isDemo) navigator.serviceWorker?.addEventListener('message', open);
     return () => {
       stopped = true;
       clearTimeout(timer);
       document.removeEventListener('visibilitychange', focus);
       window.removeEventListener('hashchange', hash);
       window.removeEventListener('online', focus);
-      navigator.serviceWorker?.removeEventListener('message', open);
+      if (!isDemo) navigator.serviceWorker?.removeEventListener('message', open);
     };
   }, [paired]);
 
@@ -370,9 +371,9 @@ function App() {
     <main className={chat ? 'thread' : !selection && data ? 'home' : undefined}>
       {!chat && (
         <header>
-          <img src="/icon-192.png" alt="" width="36" height="36" />
+          <img src={isDemo ? import.meta.env.VITE_DEMO_ICON : '/icon-192.png'} alt="" width="36" height="36" />
           AgentVan
-          <span className={offline ? 'error' : 'waiting'}>{offline ? 'Offline' : paired ? '● Connected' : ''}</span>
+          <span className={offline ? 'error' : 'waiting'}>{isDemo ? 'Sample data' : offline ? 'Offline' : paired ? '● Connected' : ''}</span>
           {!offline && data?.battery && (
             <b className="battery">
               {data.battery.percent}%{data.battery.state === 'charging' && ' ⚡'}
@@ -573,7 +574,10 @@ function App() {
             <>
               <h1>More</h1>
               {!offline && <HostStatus battery={data.battery} usage={data.usage} now={data.now} />}
-              <footer>
+              {isDemo ? <footer>
+                <small>Demo mode</small>
+                <p>Replies and actions are simulated on this device. Exit Demo to clear this workspace and connect to your computer.</p>
+              </footer> : <footer>
                 <small>Notifications</small>
                 {data.subscribed && canPush && (
                   <button
@@ -596,7 +600,7 @@ function App() {
                   <p>{native ? 'For Web Push alerts, pair the phone web app separately in your browser.' :
                     'Add AgentVan to your Home Screen and open it there to use notifications on supported devices.'}</p>
                 )}
-              </footer>
+              </footer>}
             </>
           ) : (
             <>

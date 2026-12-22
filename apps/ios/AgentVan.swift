@@ -27,19 +27,33 @@ private final class Connection: NSObject, ObservableObject, WKNavigationDelegate
     @Published var needsComposer = false
     private(set) var web: WKWebView
 
-    override init() {
+    let isDemo: Bool
+    private let demoPage = Bundle.main.url(forResource: "Demo", withExtension: "html")
+
+    init(demo: Bool) {
+        isDemo = demo
         let config = WKWebViewConfiguration()
+        if demo { config.websiteDataStore = .nonPersistent() }
         config.applicationNameForUserAgent = "AgentVanMobile/1"
         web = WKWebView(frame: .zero, configuration: config)
         super.init()
         web.navigationDelegate = self
         web.isOpaque = false
-        if let saved = UserDefaults.standard.string(forKey: "server"), let url = mobileOrigin(saved) {
+        if demo {
+            loadDemo()
+        } else if let saved = UserDefaults.standard.string(forKey: "server"), let url = mobileOrigin(saved) {
             connect(url)
         }
     }
 
+    func loadDemo() {
+        guard isDemo, let demoPage else { failed = true; return }
+        failed = false
+        web.loadFileURL(demoPage, allowingReadAccessTo: demoPage)
+    }
+
     func connect(_ url: URL, pairingPage: URL? = nil) {
+        guard !isDemo else { return }
         origin = url
         UserDefaults.standard.set(url.absoluteString, forKey: "server")
         failed = false
@@ -48,6 +62,12 @@ private final class Connection: NSObject, ObservableObject, WKNavigationDelegate
 
     func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction,
                  decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
+        if isDemo {
+            guard action.targetFrame?.isMainFrame == true, let url = action.request.url,
+                  url.isFileURL, url.path == demoPage?.path else { decisionHandler(.cancel); return }
+            decisionHandler(.allow)
+            return
+        }
         guard let url = action.request.url, let origin, action.targetFrame?.isMainFrame == true,
               url.scheme == "https", url.host == origin.host, url.port == origin.port,
               url.user == nil, url.password == nil, url.query == nil, ["", "/"].contains(url.path)
@@ -62,6 +82,7 @@ private final class Connection: NSObject, ObservableObject, WKNavigationDelegate
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) { failed = true }
 
     func disconnect() {
+        guard !isDemo else { return }
         web.stopLoading()
         web.navigationDelegate = nil
         web.loadHTMLString("", baseURL: nil)
@@ -96,9 +117,15 @@ private final class Connection: NSObject, ObservableObject, WKNavigationDelegate
     }
 
     func refresh() async {
-        guard let origin, !failed, web.url?.host == origin.host else { return }
+        let origin = self.origin
+        guard !failed, isDemo || (origin != nil && web.url?.host == origin?.host) else { return }
         let result = try? await web.evaluateJavaScript("JSON.stringify(window.agentvanSnapshot)")
         guard self.origin == origin, let text = result as? String else { return }
+        // Demo snapshots drive only the chat switcher, never the shared widget.
+        if isDemo {
+            rows = (try? JSONDecoder().decode(Snapshot.self, from: Data(text.utf8)))?.rows ?? []
+            return
+        }
         let previous = ActivitySummary.latest
         if text == "null" {
             rows = []
@@ -182,7 +209,13 @@ private struct HelpLinks: View {
 }
 
 private struct Home: View {
-    @StateObject private var connection = Connection()
+    @StateObject private var connection: Connection
+    let toggleDemo: () -> Void
+
+    init(demo: Bool, toggleDemo: @escaping () -> Void) {
+        _connection = StateObject(wrappedValue: Connection(demo: demo))
+        self.toggleDemo = toggleDemo
+    }
     @Environment(\.scenePhase) var phase
     @State private var server = ""
     @State private var query = ""
@@ -218,9 +251,15 @@ private struct Home: View {
 
     var body: some View {
         NavigationStack {
-            if let origin = connection.origin {
+            if connection.isDemo || connection.origin != nil {
                 Group {
-                    if connection.failed {
+                    if connection.isDemo && connection.failed {
+                        ContentUnavailableView {
+                            Label("Demo unavailable", systemImage: "exclamationmark.triangle")
+                        } actions: {
+                            Button("Restart demo") { connection.loadDemo() }
+                        }
+                    } else if connection.failed, let origin = connection.origin {
                         ContentUnavailableView {
                             Label("Connection unavailable", systemImage: "wifi.slash")
                         } description: {
@@ -235,19 +274,31 @@ private struct Home: View {
                 .toolbar {
                     ToolbarItem(placement: .topBarLeading) {
                         Button("Switch chat", systemImage: "bubble.left.and.bubble.right") {
-                            connection.showingChats = true
+                            Task {
+                                await connection.refresh()
+                                connection.showingChats = true
+                            }
+                        }
+                    }
+                    if connection.isDemo {
+                        ToolbarItem(placement: .principal) {
+                            Text("Demo").font(.headline).foregroundStyle(.tint)
                         }
                     }
                     ToolbarItem(placement: .topBarTrailing) {
                         Button("Dictate", systemImage: "mic") { Task { await connection.dictate() } }
                     }
                     ToolbarItem(placement: .topBarTrailing) {
-                        Menu {
-                            Text(origin.host ?? "")
-                            HelpLinks()
-                            Divider()
-                            Button("Disconnect", role: .destructive) { confirm = true }
-                        } label: { Label("Connection", systemImage: "network") }
+                        if connection.isDemo {
+                            Button("Exit Demo", action: toggleDemo)
+                        } else {
+                            Menu {
+                                Text(connection.origin?.host ?? "")
+                                HelpLinks()
+                                Divider()
+                                Button("Disconnect", role: .destructive) { confirm = true }
+                            } label: { Label("Connection", systemImage: "network") }
+                        }
                     }
                 }
                 .alert("Open an editable chat message first.", isPresented: $connection.needsComposer) {
@@ -271,7 +322,7 @@ private struct Home: View {
                                 }
                             }
                         }
-                        .overlay { if connection.rows.isEmpty { Text("Pair and share a chat folder on desktop.") } }
+                        .overlay { if connection.rows.isEmpty { Text(connection.isDemo ? "Loading demo chats…" : "Pair and share a chat folder on desktop.") } }
                         .searchable(text: $query)
                         .navigationTitle("Shared chats")
                         .toolbar { Button("Done") { connection.showingChats = false } }
@@ -298,6 +349,15 @@ private struct Home: View {
                                     if let url = mobileOrigin(server) { connection.connect(url) }
                                 }.disabled(mobileOrigin(server) == nil)
                             }.padding(.top, 12)
+                        }
+                        Divider()
+                        VStack(spacing: 10) {
+                            Button(action: toggleDemo) {
+                                Label("Try Demo", systemImage: "play.circle")
+                                    .font(.headline).frame(maxWidth: .infinity)
+                            }.buttonStyle(.bordered).controlSize(.large)
+                            Text("Explore sample projects and simulated replies offline. No computer required. Changes reset on exit.")
+                                .font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.center)
                         }
                         HStack(spacing: 24) { HelpLinks() }
                             .font(.subheadline).frame(maxWidth: .infinity, minHeight: 44)
@@ -417,5 +477,12 @@ private struct VoiceInput: View {
 
 @main
 struct AgentVan: App {
-    var body: some Scene { WindowGroup { Home().preferredColorScheme(.dark).tint(Color(red: 0.84, green: 0.91, blue: 0.4)) } }
+    @State private var demo = false
+    var body: some Scene {
+        WindowGroup {
+            // Rebuild the entire connection and its WebKit store on every mode change.
+            Home(demo: demo) { demo.toggle() }.id(demo)
+                .preferredColorScheme(.dark).tint(Color(red: 0.84, green: 0.91, blue: 0.4))
+        }
+    }
 }
