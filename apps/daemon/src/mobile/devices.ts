@@ -1,4 +1,4 @@
-import { createHash, randomBytes, randomInt, randomUUID } from 'node:crypto';
+import { createHash, createHmac, randomBytes, randomInt, randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { generateVAPIDKeys, sendNotification, type PushSubscription } from 'web-push';
@@ -14,6 +14,7 @@ type Device = {
   paired: number;
   hash: string;
   canContinue?: boolean;
+  draftSeed?: string;
   chatProjects?: Project[];
   projects?: Project[];
   reviews?: Project[];
@@ -190,7 +191,20 @@ export class Devices {
   }
 
   setContinue(id: string, canContinue: boolean) {
-    this.save({ ...this.data!, devices: this.active.map((d) => (d.id === id ? { ...d, canContinue } : d)) });
+    this.save({ ...this.data!, devices: this.active.map(d => d.id === id ?
+      { ...d, canContinue, draftSeed: canContinue ? d.draftSeed : undefined } : d) });
+  }
+
+  setDrafts(id: string, enabled: boolean) {
+    this.save({ ...this.data!, devices: this.active.map(d => d.id === id && d.canContinue ?
+      { ...d, draftSeed: enabled ? d.draftSeed ?? randomBytes(32).toString('base64') : undefined } : d) });
+  }
+
+  draftKeys(device: Device) {
+    if (!device.canContinue || !device.draftSeed) return;
+    const seed = Buffer.from(device.draftSeed, 'base64');
+    return Object.fromEntries((device.chatProjects ?? []).filter(available).map(({ id }) =>
+      [id, createHmac('sha256', seed).update(id).digest('base64')]));
   }
 
   allowProject(id: string, cwd: string, scope: 'projects' | 'reviews' | 'chatProjects' = 'projects') {
