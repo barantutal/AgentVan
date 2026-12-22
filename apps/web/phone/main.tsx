@@ -10,7 +10,7 @@ import { ProjectReview } from './ProjectReview.tsx';
 import { HostStatus } from './HostStatus.tsx';
 import { ChatDetail, ChatList } from './Chats.tsx';
 import { matchesChat, useChatPins } from '../src/chatTools.ts';
-import { retainPhoneDrafts } from '../src/chatDrafts.ts';
+import { retainPhoneDrafts, syncPhoneDrafts } from '../src/chatDrafts.ts';
 import { Conversation } from './Conversation.tsx';
 import { SessionStats } from './SessionStats.tsx';
 import { NewTask } from './NewTask.tsx';
@@ -232,6 +232,7 @@ function App() {
       skew.current = result.now - Date.now();
       const allowed = result.canContinue ? result.chats ?? [] : [];
       retainPhoneDrafts(allowed);
+      if (!isDemo) syncPhoneDrafts(allowed, result.draftKeys, () => setNotice('Could not save or restore a draft. Keep this page open.'));
       outbox.reconcile(allowed);
       setData(result);
       setPaired(true);
@@ -250,6 +251,7 @@ function App() {
       if (e instanceof Unpaired) {
         failures.current = 0;
         retainPhoneDrafts([]);
+        if (!isDemo) syncPhoneDrafts([], undefined, () => setNotice('Could not save or restore a draft. Keep this page open.'));
         outbox.reconcile([]);
         setPaired(false);
         select((current) => (current && ('request' in current || 'chat' in current) ? current : null));
@@ -589,6 +591,15 @@ function App() {
             <>
               <h1>More</h1>
               {!offline && <HostStatus battery={data.battery} usage={data.usage} now={data.now} />}
+              {!isDemo && data.canContinue && <footer>
+                <small>Chat drafts</small>
+                <p>Keep unsent replies encrypted on this device. Reopen AgentVan online to restore them. Files, answers and offline sends stay in memory.</p>
+                <button disabled={offline || busy} aria-pressed={!!data.draftKeys}
+                  onClick={() => act(() => api('/api/drafts', 'POST', { enabled: !data.draftKeys }),
+                    data.draftKeys ? 'Saved copies removed. Current drafts stay in memory.' : 'Saving text drafts on this device.')}>
+                  {data.draftKeys ? 'Stop saving and remove saved copies' : 'Save text drafts'}
+                </button>
+              </footer>}
               {isDemo ? <footer>
                 <small>Demo mode</small>
                 <p>Replies and actions are simulated on this device. Exit Demo to clear this workspace and connect to your computer.</p>

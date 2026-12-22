@@ -1,14 +1,29 @@
 import { useState, useSyncExternalStore } from 'react';
 import type { PhoneChat } from '@agentvan/shared';
 import type { DraftFile } from './components/AnswerFiles.tsx';
+import { PhoneDraftStorage } from './phoneDraftStorage.ts';
 
-// Drafts stay in this tab. Never write prompts or raw attachment data to device storage.
+// Only opted-in phone follow-ups can persist. Files and answer forms stay in memory.
 export type ChatDraft = { text: string; files: DraftFile[] };
 const empty: ChatDraft = { text: '', files: [] };
 const drafts = new Map<string, ChatDraft>();
 type AnswerDraft = { answers: (string | number[])[]; files: Record<number, DraftFile[]> };
 export const phoneAnswers = new Map<string, Map<string, AnswerDraft>>();
 const listeners = new Set<() => void>();
+let saved: PhoneDraftStorage | undefined;
+export function syncPhoneDrafts(chats: PhoneChat[], keys: Record<string, string> | undefined, failed: () => void) {
+  saved ??= new PhoneDraftStorage(() => localStorage, failed);
+  const allowed = new Map<string, string>();
+  for (const chat of chats) {
+    const secret = keys?.[chat.grant];
+    if (secret) allowed.set(phoneDraftKey(chat), secret);
+  }
+  void saved.sync(allowed, id => drafts.get(id)?.text, (id, text) => {
+    if (drafts.has(id)) return;
+    drafts.set(id, { text, files: [] });
+    for (const listener of listeners) listener();
+  });
+}
 function subscribe(listener: () => void) {
   listeners.add(listener);
   return () => { listeners.delete(listener); };
@@ -42,6 +57,7 @@ export function useChatDraft(key?: string) {
     if ((drafts.get(key) ?? empty) !== value) return;
     if (!next.text && !next.files.length) drafts.delete(key);
     else drafts.set(key, next);
+    if (next.text !== value.text) void saved?.write(key, next.text);
     for (const listener of listeners) listener();
   }
   return { ...value, setText: (text: string) => update({ ...value, text }),

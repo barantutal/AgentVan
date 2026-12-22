@@ -115,6 +115,7 @@ export async function phoneServer(
         return {
           chats: phoneChats(device),
           sharedChatFolders: device.chatProjects?.filter(available).length ?? 0,
+          draftKeys: devices.draftKeys(device),
           canCreateChat: !!(device.canContinue && device.chatProjects?.some(p => p.create && available(p)) && deps.chats?.available().length),
           reviews: projectNames(reviews),
           sessions,
@@ -189,6 +190,13 @@ export async function phoneServer(
           return { ok: true };
         },
       );
+      api.post<{ Body: { enabled?: boolean } }>('/drafts', async (req, reply) => {
+        const device = identify(req)!;
+        if (!device.canContinue) return reply.code(403).send({ error: 'Continue access is disabled.' });
+        if (typeof req.body?.enabled !== 'boolean') return reply.code(400).send({ error: 'Choose a draft setting.' });
+        devices.setDrafts(device.id, req.body.enabled);
+        return { ok: true };
+      });
       api.post('/push', async (req, reply) => {
         const push = subscription(req.body);
         if (!push) return reply.code(400).send({ error: 'Unsupported push subscription.' });

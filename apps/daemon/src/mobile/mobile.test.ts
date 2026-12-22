@@ -1142,6 +1142,35 @@ async function chatFixture(t: TestContext, agent: ChatAgent = 'claude-code') {
   return { chat, chats, auth, notifications, steered, send: (e: ChatEvent) => emit(e), devices, device, cwd, get, list, grant, post, app, url };
 }
 
+test('draft keys require opt-in, Continue and the original device and folder grant', async t => {
+  const { devices, device, cwd, get, grant, send, app, auth } = await chatFixture(t);
+  send({ type: 'end' });
+  const change = (enabled: unknown) => app.inject({ method: 'POST', url: '/api/drafts', headers: auth, payload: { enabled } });
+  const keys = async () => (await get('/api/state')).json<PhoneState>().draftKeys;
+  devices.allowProject(device, cwd, 'chatProjects');
+  assert.equal((await change(true)).statusCode, 403);
+  devices.setContinue(device, true);
+  assert.equal(await keys(), undefined);
+  assert.equal((await change('yes')).statusCode, 400);
+  assert.equal((await change(true)).statusCode, 200);
+  const first = grant()!;
+  const secret = (await keys())![first]!;
+  assert.equal(Buffer.from(secret, 'base64').length, 32);
+  await change(true);
+  assert.equal((await keys())![first], secret);
+  devices.setChatCreation(device, first, true);
+  assert.equal((await keys())![first], undefined);
+  assert.notEqual((await keys())![grant()!], secret);
+  await change(false);
+  assert.equal(await keys(), undefined);
+  await change(true);
+  devices.setContinue(device, false);
+  devices.setContinue(device, true);
+  assert.equal(await keys(), undefined);
+  devices.revoke(device);
+  assert.equal((await change(true)).statusCode, 401);
+});
+
 test('phone setup counts current shared folders even when the folder has no chats', async t => {
   const { devices, device, cwd, get, grant, send } = await chatFixture(t);
   send({ type: 'end' });
