@@ -67,6 +67,8 @@ Each question form is validated as a whole. The daemon maps selected indexes to 
 
 Up to ten follow-ups can wait in a turn. A successful turn starts the oldest one and passes on the rest. A stop, failure or daemon restart leaves them unsent. Codex steering uses the active provider turn ID and waits for its acknowledgement before appending the message. Neither message path answers an approval.
 
+When Codex reports a failed turn, Chat distinguishes depleted workspace credits, usage limits and temporary rate limits. It also suggests next steps for authentication, model availability, context length and server overload errors. Chat uses the error from that turn and skips any extra account lookup. Unknown errors keep a generic message so raw diagnostics stay out of chat history.
+
 Each request has a ten-minute deadline. Blocking requests appear before asynchronous questions. Only the current request is actionable. Resolving or cancelling a request leaves the others queued. Expiration of the last blocking request with no other decisions pending interrupts the turn.
 
 Questions and approvals appear at the top of **Chats**. Attention notifications follow the existing settings. Clicking a panel notification opens the local chat. Native fallback delivery depends on the desktop environment. A timeout, stop or daemon restart invalidates the outstanding decision. Check the working tree before resuming with a new prompt. If the provider never created a thread or cannot restore it, start a new chat. An interrupted turn may lose partial text since its last checkpoint.

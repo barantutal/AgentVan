@@ -32,6 +32,69 @@ function fixture(custom: Partial<ChatSummary> = {}) {
   return { rpc, receive, sent, events, begin, notify };
 }
 
+test('Codex distinguishes depleted workspace credits from a usage limit without copying diagnostics', () => {
+  for (const [message, expected] of [
+    ['Your workspace is out of credits. Add credits to continue.', /workspace is out of credits/i],
+    ["You've hit your usage limit.", /usage limit.*reset/i],
+  ] as const) {
+    const { begin, notify, events } = fixture();
+    begin();
+    const error = { codexErrorInfo: 'usageLimitExceeded', message: message + ' private', additionalDetails: 'private' };
+    notify('turn/completed', { turn: { id: 'turn', status: 'failed', error } });
+    const end = events.at(-1)!;
+    assert.equal(end.type, 'end');
+    assert.match(end.error!, expected);
+    assert.doesNotMatch(end.error!, /private/);
+  }
+});
+
+test('Codex identifies depleted credits even when turn/start itself is rejected', () => {
+  const { receive, events } = fixture();
+  receive({ id: 'thread', result: thread });
+  receive({ id: 'turn', error: { message: 'Your workspace is out of credits. Add credits to continue.',
+    data: { codexErrorInfo: 'usageLimitExceeded' } } });
+  const end = events.at(-1)!;
+  assert.equal(end.type, 'end');
+  assert.match(end.error!, /workspace is out of credits/i);
+});
+
+test('Codex uses a terminal error for the active turn when completion lacks details', () => {
+  const { begin, notify, events } = fixture();
+  begin();
+  notify('error', { willRetry: false, error: { codexErrorInfo: 'rateLimitExceeded' } });
+  assert.equal(events.at(-1)?.type, 'session');
+  notify('turn/completed', { turn: { id: 'turn', status: 'failed', error: null } });
+  const end = events.at(-1)!;
+  assert.equal(end.type, 'end');
+  assert.match(end.error!, /rate limit/i);
+  assert.doesNotMatch(end.error!, /credits|usage limit/i);
+});
+
+test('Codex completion takes precedence over earlier error notifications', () => {
+  for (const status of ['completed', 'failed']) {
+    const { begin, notify, events } = fixture();
+    begin();
+    notify('error', { willRetry: false, error: { codexErrorInfo: 'usageLimitExceeded' } });
+    const error = status === 'failed' ? { codexErrorInfo: 'contextWindowExceeded' } : null;
+    notify('turn/completed', { turn: { id: 'turn', status, error } });
+    const end = events.at(-1)!;
+    assert.equal(end.type, 'end');
+    if (status === 'completed') assert.equal(end.error, undefined);
+    else assert.match(end.error!, /context window/i);
+  }
+});
+
+test('Codex ignores unrelated and retryable quota errors and keeps unknown failures private', () => {
+  const { begin, notify, events } = fixture();
+  begin();
+  const error = { codexErrorInfo: 'usageLimitExceeded' };
+  notify('error', { willRetry: false, error, turnId: 'other' });
+  notify('error', { willRetry: false, error, threadId: 'other' });
+  notify('error', { willRetry: true, error });
+  notify('turn/completed', { turn: { id: 'turn', status: 'failed', error: { message: 'private 429' } } });
+  assert.deepEqual(events.at(-1), { type: 'end', error: 'Codex did not complete the turn. Check the project before continuing.' });
+});
+
 test('Codex tool selection is independent of Full access, sandbox and reviewer', () => {
   for (const codexProfile of [undefined, 'core', 'lean', 'full'] as const) {
     const args = codexChatArgs({ ...chat, codexProfile, permission: 'supervised' });
