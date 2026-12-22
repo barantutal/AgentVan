@@ -613,8 +613,9 @@ nav b {
 }
 .empty {
   border-block: 1px solid var(--edge);
-  padding-bottom: 6px;
+  padding: 20px 0;
 }
+.empty small { color: var(--lime); }
 .needs small {
   color: #ffd18a;
 }

@@ -59,11 +59,13 @@ function ProjectAccess({
   device,
   review = false,
   chat = false,
+  expanded = false,
   change,
 }: {
   device: MobileSettings['devices'][number];
   review?: boolean;
   chat?: boolean;
+  expanded?: boolean;
   change: (action: 'allow-project' | 'remove-project' | 'allow-chat' | 'remove-chat' | 'allow-new-chats' | 'deny-new-chats' | 'allow-review' | 'remove-review', project: string) => void;
 }) {
   const [paths, setPaths] = useState<string[]>();
@@ -73,6 +75,7 @@ function ProjectAccess({
   const choices = paths?.filter((path) => !grants.some((p) => p.path === path));
   return (
     <details
+      open={expanded || undefined}
       className="mt-2"
       onToggle={(e) => {
         if (!e.currentTarget.open) return;
@@ -161,6 +164,7 @@ export function MobilePanel() {
   const [state, setState] = useState<MobileSettings>();
   const [url, setUrl] = useState('');
   const [invite, setInvite] = useState<PairingCode>();
+  const [justPaired, setJustPaired] = useState<string>();
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
 
@@ -174,7 +178,11 @@ export function MobilePanel() {
       api
         .mobile()
         .then((next) => {
-          if (next.devices.some((d) => !state?.devices.some((old) => old.id === d.id))) setInvite(undefined);
+          const added = next.devices.find(d => !state?.devices.some(old => old.id === d.id));
+          if (added) {
+            setJustPaired(added.id);
+            setInvite(undefined);
+          }
           setState(next);
         })
         .catch(() => {});
@@ -186,7 +194,10 @@ export function MobilePanel() {
     setBusy(true);
     setError('');
     try {
-      if (action === 'pair') setInvite(await api.mobilePair());
+      if (action === 'pair') {
+        setJustPaired(undefined);
+        setInvite(await api.mobilePair());
+      }
       else {
         setState(await api.mobileAction(action, { id, project, origin: url.trim().replace(/\/$/, '') }));
         setInvite(undefined);
@@ -255,8 +266,12 @@ export function MobilePanel() {
               Gemini may still ask on desktop. Questions use Allow Continue separately.
             </span>
           </label>
-          {state.devices.map((device) => (
+          {state.devices.slice().sort((a, b) => Number(b.id === justPaired) - Number(a.id === justPaired)).map((device) => (
             <div key={device.id} className="rounded-lg border border-border p-2">
+              {device.id === justPaired && <p role="status" className="mb-2 text-text">
+                {device.chatProjects.length ? 'Folder shared. Open Chats on your phone.' :
+                  'Phone paired. Choose a folder under Chats below to see its conversations on your phone.'}
+              </p>}
               <div className="flex items-center justify-between gap-2">
                 <div className="min-w-0 break-words">
                   <b className="text-text">{device.name}</b> · {device.subscribed ? 'Push on' : 'Push off'}
@@ -272,8 +287,8 @@ export function MobilePanel() {
                   Revoke
                 </button>
               </div>
+              <ProjectAccess device={device} chat expanded={device.id === justPaired} change={(action, project) => run(action, device.id, project)} />
               <ProjectAccess device={device} change={(action, project) => run(action, device.id, project)} />
-              <ProjectAccess device={device} chat change={(action, project) => run(action, device.id, project)} />
               <ProjectAccess device={device} review change={(action, project) => run(action, device.id, project)} />
             </div>
           ))}

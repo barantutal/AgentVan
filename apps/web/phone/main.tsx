@@ -1,10 +1,11 @@
 import React, { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { outbox } from './outbox.ts';
-import { mobileSnapshot } from './native.ts';
+import { statusPoller } from './poll.ts';
+import { mobileSnapshot, foregroundAlerts } from './native.ts';
 import { createRoot } from 'react-dom/client';
 import type { PhoneApproval, PhoneSession, PhoneState } from '@agentvan/shared';
 import { AnswerQuestions, Continue } from './Continue.tsx';
-import { api, agents, isDemo, Unpaired } from './api.ts';
+import { api, agents, isDemo, PhoneError, Unpaired } from './api.ts';
 import { ProjectReview } from './ProjectReview.tsx';
 import { HostStatus } from './HostStatus.tsx';
 import { ChatDetail, ChatList } from './Chats.tsx';
@@ -46,18 +47,25 @@ function Pair({ refresh }: { refresh: () => void }) {
           fragment.delete('pair');
           refresh();
         } catch (err) {
-          setError((err as Error).message);
+          if (err instanceof PhoneError && err.status === 400) {
+            fragment.delete('pair');
+            setCode('');
+            setError('Code invalid or expired. Choose New code on your computer and enter the eight digits here.');
+          } else {
+            setError('Connection interrupted. Check Tailscale and retry.');
+            refresh();
+          }
         } finally {
           setBusy(false);
         }
       }}
     >
-      <small>Mobile approvals</small>
+      <small>Connected · Confirm this phone</small>
       <h1>Pair your phone</h1>
       {appleBrowser && !native && (
         <aside>For alerts, tap Share → Add to Home Screen, then open AgentVan from there before pairing.</aside>
       )}
-      {native && <p>Check that <strong>{location.host}</strong> matches your computer before pairing.</p>}
+      <p>Check that <strong>{location.host}</strong> matches your computer. Pairing lets this phone see open sessions.</p>
       {!fragment.has('pair') && <p>On your computer, open Settings → Mobile approvals → Pair phone.</p>}
       <label>
         Device name
@@ -78,7 +86,7 @@ function Pair({ refresh }: { refresh: () => void }) {
         />
       </label>
       <button className="primary" disabled={busy || code.length !== 8}>
-        Pair this device
+        {busy ? 'Pairing…' : 'Pair this device'}
       </button>
       {error && <aside role="alert">{error}</aside>}
     </form>
@@ -198,12 +206,20 @@ function App() {
           : null,
   );
   const version = useRef(0);
+  const failures = useRef(0);
+  const retryStatus = useRef<() => void>(() => {});
+  const [alerts] = useState(foregroundAlerts);
   const skew = useRef(0);
   useEffect(() => {
     if (!native) return;
     const bridge = window as Window & { agentvanSnapshot?: ReturnType<typeof mobileSnapshot> | null };
-    if (paired === false) bridge.agentvanSnapshot = null;
-    else if (data) bridge.agentvanSnapshot = mobileSnapshot(data.chats ?? [], Date.now());
+    if (paired === false) {
+      alerts();
+      bridge.agentvanSnapshot = null;
+    } else if (data) {
+      const snapshot = mobileSnapshot(data.chats ?? [], Date.now());
+      bridge.agentvanSnapshot = isDemo ? snapshot : Object.assign(snapshot, { alert: alerts(data) });
+    }
     return () => { delete bridge.agentvanSnapshot; };
   }, [paired, data]);
 
@@ -212,6 +228,7 @@ function App() {
     try {
       const result = await api<PhoneState>('/api/state');
       if (n !== version.current) return;
+      failures.current = 0;
       skew.current = result.now - Date.now();
       const allowed = result.canContinue ? result.chats ?? [] : [];
       retainPhoneDrafts(allowed);
@@ -231,6 +248,7 @@ function App() {
     } catch (e) {
       if (n !== version.current) return;
       if (e instanceof Unpaired) {
+        failures.current = 0;
         retainPhoneDrafts([]);
         outbox.reconcile([]);
         setPaired(false);
@@ -238,20 +256,17 @@ function App() {
         setQuery('');
         setData(undefined);
         setOffline(false);
-      } else setOffline(true);
+      } else {
+        failures.current++;
+        setOffline(true);
+      }
     }
   }
 
   useEffect(() => {
-    let timer: ReturnType<typeof setTimeout>;
-    let stopped = false;
-    const tick = async () => {
-      if (!document.hidden) await refresh();
-      if (!stopped && paired !== false) timer = setTimeout(tick, 3500);
-    };
-    const focus = () => {
-      if (!document.hidden) void refresh();
-    };
+    const poll = statusPoller(refresh, () => failures.current, () => !document.hidden, paired);
+    const focus = () => { void poll.restart(); };
+    retryStatus.current = focus;
     const navigate = (target: { chat: string } | { watch: string } | { request: string }) => {
       setTab('chat' in target ? 'Chats' : 'Sessions');
       select(target);
@@ -272,12 +287,11 @@ function App() {
     };
     window.addEventListener('hashchange', hash);
     window.addEventListener('online', focus);
-    void tick();
+    if (paired !== false) focus();
     document.addEventListener('visibilitychange', focus);
     if (!isDemo) navigator.serviceWorker?.addEventListener('message', open);
     return () => {
-      stopped = true;
-      clearTimeout(timer);
+      poll.stop();
       document.removeEventListener('visibilitychange', focus);
       window.removeEventListener('hashchange', hash);
       window.removeEventListener('online', focus);
@@ -383,12 +397,13 @@ function App() {
       )}
       {offline && (
         <aside className={chat ? 'offline-banner' : undefined}>
-          {chat ? 'Offline · Check Tailscale' : 'Check Tailscale and make sure your computer is awake.'} <button onClick={refresh}>Retry</button>
+          {chat ? 'Reconnecting… · Check Tailscale' : 'Reconnecting automatically. Check Tailscale and wake your computer.'}
+          <button onClick={() => retryStatus.current()}>Retry now</button>
         </aside>
       )}
       {notice && <aside role="status">{notice}</aside>}
       {paired === false ? (
-        <Pair refresh={refresh} />
+        <Pair refresh={() => retryStatus.current()} />
       ) : !data ? (
         !offline && <p>Connecting…</p>
       ) : selection ? (
@@ -597,7 +612,9 @@ function App() {
                     {data.subscribed ? 'Turn off notifications' : 'Enable notifications'}
                   </button>
                 ) : (
-                  <p>{native ? 'For Web Push alerts, pair the phone web app separately in your browser.' :
+                  <p>{native ? navigator.userAgent.includes('ForegroundAlerts/1')
+                    ? 'In the network menu on iOS or the top More menu on Android, choose Foreground alerts for this app or Set up background alerts for Web Push.'
+                    : 'For Web Push alerts, pair the phone web app separately in your browser.' :
                     'Add AgentVan to your Home Screen and open it there to use notifications on supported devices.'}</p>
                 )}
               </footer>}
@@ -657,12 +674,17 @@ function App() {
                   </>
                 ) : (
                   <section className="empty">
-                    <h2>No shared chats yet</h2>
-                    <p>
-                      On your computer, go to Settings → Mobile approvals. Choose this phone and share a folder under
-                      Chats.
-                    </p>
-                    <p>To start a chat here, enable Allow Continue and Allow new chats for that folder.</p>
+                    <small>✓ Phone paired</small>
+                    {data.sharedChatFolders ? <>
+                      <h2>Folder shared</h2>
+                      <p>Start a chat in the shared folder on your computer{data.canCreateChat ? ' or tap + New chat above' : ''}.</p>
+                    </> : <>
+                      <h2>Share your first folder</h2>
+                      <p>On your computer, open Settings → Mobile approvals. Under this phone, open Chats, choose a project and click Allow.</p>
+                      <p>Your conversations will appear here automatically.</p>
+                    </>}
+                    {!data.canCreateChat && <p>Optional · To start chats here, enable Allow Continue for this phone and Allow new chats for the folder. Check that an agent is available.</p>}
+                    <button disabled={offline || busy} onClick={refresh}>Check again</button>
                   </section>
                 )
               ) : sessions.length ? (
