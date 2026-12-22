@@ -1,6 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { quoteText, matchesChat, mergeChatPage, fileMention } from '../src/chatTools.ts';
+import { quoteText, matchesChat, mergeChatPage, fileMention, messageKeys } from '../src/chatTools.ts';
+
+test('reply and activity identity survives prepending older turns and streaming edits', () => {
+  const items = [{ turnKey: 'a' }, { text: 'first' }, { text: 'second' }, { turnKey: 'b' }, { text: 'live' }];
+  const keys = messageKeys(items);
+  assert.equal(new Set(keys).size, keys.length);
+  assert.deepEqual(messageKeys([{ turnKey: 'older' }, {}, ...items]).slice(2), keys);
+  assert.deepEqual(messageKeys([...items.slice(0, -1), { text: 'updated' }]), keys);
+});
 
 test('chat search combines terms across project, title and agent', () => {
   assert.ok(matchesChat(' CODEX   fix ', 'Fix login', 'app', 'Codex'));

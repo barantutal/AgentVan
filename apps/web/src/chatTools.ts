@@ -45,6 +45,18 @@ export function fileMention(text: string, caret: number) {
   if (match) return { start: caret - match[1]!.length - 1, end: caret, query: match[1]! };
 }
 
+// Prepending history must not move the identity of a reply or its expanded activity.
+export function messageKeys(messages: PhoneChatPage['messages']) {
+  let turn = 'initial', offset = 0;
+  return messages.map(message => {
+    if (message.turnKey) {
+      turn = message.turnKey;
+      offset = 0;
+    }
+    return turn + ':' + offset++;
+  });
+}
+
 export function mergeChatPage(previous: PhoneChatPage | undefined, next: PhoneChatPage): PhoneChatPage {
   const first = next.messages[0]?.turnKey;
   if (!previous || !first) return next;

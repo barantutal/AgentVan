@@ -1,8 +1,8 @@
-import { Fragment, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { Fragment, memo, useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react';
 import { phoneChatText, type ChatAnswer, type PhoneChatRequest, type PhoneChat, type PhoneChatPage } from '@agentvan/shared';
 import { agents, api, isDemo, PhoneError, Unpaired } from './api.ts';
 import { Markdown } from '../src/components/Markdown.tsx';
-import { mergeChatPage, quoteText, selectionOrMessage } from '../src/chatTools.ts';
+import { mergeChatPage, messageKeys, quoteText, selectionOrMessage } from '../src/chatTools.ts';
 import { FileInput, payload } from '../src/components/AnswerFiles.tsx';
 import { phoneAnswers, phoneDraftKey, phoneQuestionKey, useChatDraft } from '../src/chatDrafts.ts';
 import { AnswerQuestions, Continue } from './Continue.tsx';
@@ -113,6 +113,47 @@ function Decision({
   );
 }
 
+const MessageMarkdown = memo(Markdown);
+const Transcript = memo(function Transcript({ messages, agent, canInsert, disabled, insert }: {
+  messages: PhoneChatPage['messages'];
+  agent: PhoneChat['agent'];
+  canInsert: boolean;
+  disabled: boolean;
+  insert: RefObject<(text: string, quote: boolean) => void>;
+}) {
+  const keys = messageKeys(messages);
+  return messages.map((m, index) => (
+    <Fragment key={keys[index]}>
+      <article className={m.kind}>
+        <small>{m.kind === 'user' ? 'You' : agents[agent]}</small>
+        {m.kind === 'assistant' ? (
+          <div className="markdown">
+            <MessageMarkdown text={m.text} />
+          </div>
+        ) : (
+          <div>{m.text}</div>
+        )}
+        {canInsert && m.text && (m.kind === 'assistant' || (m.turnStart && !m.truncated && !m.text.startsWith('📎 '))) &&
+          <button className="insert" disabled={disabled} onMouseDown={e => e.preventDefault()}
+            onClick={e => insert.current(selectionOrMessage(e.currentTarget.previousElementSibling!, m.text), m.kind === 'assistant')}>
+            {m.kind === 'assistant' ? 'Quote' : 'Use again'}
+          </button>}
+        {m.truncated && <p>Message shortened. Read the full text on desktop.</p>}
+      </article>
+      {m.activity?.length ? (
+        <details className="activity">
+          <summary>Activity · {m.activity.length}</summary>
+          <ol>
+            {m.activity.map((name, index) => (
+              <li key={index}>{name}</li>
+            ))}
+          </ol>
+        </details>
+      ) : null}
+    </Fragment>
+  ));
+});
+
 export function ChatDetail({
   chat,
   offline,
@@ -142,8 +183,12 @@ export function ChatDetail({
   const [olderError, setOlderError] = useState(false);
   const pane = useRef<HTMLDivElement>(null);
   const pinned = useRef(true);
+  const [showLatest, setShowLatest] = useState(false);
   const [fallback, setFallback] = useState(false);
   const polling = (chat.status === 'working' && fallback) || chat.status === 'approval';
+  // Live updates arrive over SSE. Refetching every timestamp change can
+  // overwrite a newer streamed reply with an earlier HTTP snapshot.
+  const pageVersion = chat.status === 'working' ? undefined : chat.updatedAt;
   const refreshRef = useRef(refresh);
   refreshRef.current = refresh;
   useEffect(() => {
@@ -181,7 +226,7 @@ export function ChatDetail({
       live = false;
       clearTimeout(timer);
     };
-  }, [url, polling, chat.updatedAt, chat.turnId, chat.action, chat.status]);
+  }, [url, polling, pageVersion, chat.turnId, chat.action, chat.status]);
 
   // Stream only the current turn, preserving earlier pages and the reader's scroll position.
   const live = chat.status === 'working' && page?.turnId === chat.turnId && !fallback;
@@ -224,6 +269,7 @@ export function ChatDetail({
     if (!el) return;
     if (saved && page?.before !== saved.before) {
       pinned.current = false;
+      setShowLatest(true);
       el.scrollTop = saved.top + el.scrollHeight - saved.height;
     } else if (pinned.current) el.scrollTop = el.scrollHeight;
   }, [page]);
@@ -267,6 +313,9 @@ export function ChatDetail({
     draft.setText(next);
     controls.current?.querySelector('textarea')?.focus();
   }
+  // A cached row must always quote into the latest draft.
+  const insertRef = useRef(insert);
+  useLayoutEffect(() => { insertRef.current = insert; });
   const pending = current && chat.action === 'decide' ? page?.pending : undefined;
   const decision = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
@@ -300,51 +349,33 @@ export function ChatDetail({
       {!page ? (
         !error && <p>Loading conversation…</p>
       ) : (
-        <div
-          className="conversation"
-          ref={pane}
-          role="region"
-          aria-label="Chat messages"
-          onScroll={(e) => {
-            const el = e.currentTarget;
-            pinned.current = el.scrollHeight - el.scrollTop - el.clientHeight < 32;
-          }}
-        >
-          {before && (
-            <button disabled={loading || !current || disabled} onClick={() => void load()}>
-              {olderError ? 'Could not load earlier messages · Retry' : 'Load earlier messages'}
-            </button>
-          )}
-          {page.messages.map((m, i) => (
-              <Fragment key={m.turnKey ?? i}>
-                <article className={m.kind}>
-                  <small>{m.kind === 'user' ? 'You' : agents[chat.agent]}</small>
-                  {m.kind === 'assistant' ? (
-                    <div className="markdown">
-                      <Markdown text={m.text} />
-                    </div>
-                  ) : (
-                    <div>{m.text}</div>
-                  )}
-                  {canInsert && m.text && (m.kind === 'assistant' || (m.turnStart && !m.truncated && !m.text.startsWith('📎 '))) &&
-                    <button className="insert" disabled={disabled || error} onMouseDown={e => e.preventDefault()}
-                      onClick={e => insert(selectionOrMessage(e.currentTarget.previousElementSibling!, m.text), m.kind === 'assistant')}>
-                      {m.kind === 'assistant' ? 'Quote' : 'Use again'}
-                    </button>}
-                  {m.truncated && <p>Message shortened. Read the full text on desktop.</p>}
-                </article>
-                {m.activity?.length ? (
-                  <details className="activity">
-                    <summary>Activity · {m.activity.length}</summary>
-                    <ol>
-                      {m.activity.map((name, index) => (
-                        <li key={index}>{name}</li>
-                      ))}
-                    </ol>
-                  </details>
-                ) : null}
-              </Fragment>
-            ))}
+        <div className="history-pane">
+          <div
+            className="conversation"
+            ref={pane}
+            role="region"
+            aria-label="Chat messages"
+            onScroll={(e) => {
+              const el = e.currentTarget;
+              pinned.current = el.scrollHeight - el.scrollTop - el.clientHeight < 32;
+              setShowLatest(!pinned.current);
+            }}
+          >
+            {before && (
+              <button disabled={loading || !current || disabled} onClick={() => void load()}>
+                {loading ? 'Loading…' : olderError ? 'Could not load earlier messages · Retry' : 'Load earlier messages'}
+              </button>
+            )}
+            <Transcript messages={page.messages} agent={chat.agent} canInsert={!!canInsert}
+              disabled={disabled || error} insert={insertRef} />
+          </div>
+          {showLatest && <button type="button" className="jump-latest" onClick={() => {
+            const el = pane.current;
+            if (!el) return;
+            pinned.current = true;
+            el.scrollTop = el.scrollHeight;
+            setShowLatest(false);
+          }}>↓ Latest</button>}
         </div>
       )}
       {pending && (
