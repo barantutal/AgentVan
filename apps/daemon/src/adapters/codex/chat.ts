@@ -10,6 +10,28 @@ import { accessApproval, commandApproval, mcpApproval, type McpInvocation } from
 type RpcId = number | string;
 type Send = (frame: object) => void;
 
+// Turn errors are saved in chat history. Never forward raw provider diagnostics.
+function turnFailure(error?: { codexErrorInfo?: unknown; message?: unknown }) {
+  const message = typeof error?.message === 'string' ? error.message : '';
+  const code = error?.codexErrorInfo;
+  // Codex uses the same usage limit code for depleted credits and rolling limits.
+  if (code == null || code === 'other' || code === 'usageLimitExceeded') {
+    if (/^Your workspace is out of credits\b/i.test(message)) {
+      return 'Your Codex workspace is out of credits. Add credits or contact your workspace admin to continue.';
+    }
+    if (code === 'usageLimitExceeded' || /^You['’]ve hit your usage limit\b/i.test(message)) {
+      return 'You’ve reached your Codex usage limit. Check your usage in Codex or try again after the limit resets.';
+    }
+  }
+  switch (code) {
+    case 'rateLimitExceeded': return 'Codex reached a temporary rate limit. Wait a moment and try again.';
+    case 'serverOverloaded': return 'Codex is overloaded. Try again in a few minutes.';
+    case 'contextWindowExceeded': return 'This chat exceeds the Codex context window. Start a new chat with less context.';
+    case 'unauthorized': return 'Codex could not authenticate your account. Sign in to Codex again with ChatGPT.';
+    case 'modelNotFound': return 'The selected Codex model is unavailable. Choose another model and try again.';
+  }
+}
+
 function toolProfile(chat: ChatSummary) {
   return chat.permission === 'deny-edits' ? undefined : chat.codexProfile;
 }
@@ -55,6 +77,7 @@ export function codexProtocol(chat: ChatSummary, text: string, send: Send, emit:
   let steer: { id: string; done: (ok: boolean) => void } | undefined;
   let threadId: string | undefined;
   let turnId: string | undefined;
+  let terminalError: string | undefined;
   const pending = new Map<string, { rpc?: RpcId; item?: string }>();
   let stopped = false;
   let ended = false;
@@ -209,6 +232,13 @@ export function codexProtocol(chat: ChatSummary, text: string, send: Send, emit:
   function receive({ id, method, params: p, result, error }: any) {
     if (ended) return;
     if (error && steer && steer.id === id) return steer.done(false);
+    if (error && id === 'turn') {
+      const reason = turnFailure({
+        codexErrorInfo: error.data?.codexErrorInfo ?? error.codexErrorInfo,
+        message: error.data?.message ?? error.message,
+      });
+      if (reason) return finish(reason);
+    }
     if (error) return finish(id === 'thread' && chat.sessionId
       ? 'Codex could not resume the original thread. Check the project or start a new chat.'
       : 'Codex rejected the request. Check the CLI version, sign-in and model access.');
@@ -220,10 +250,12 @@ export function codexProtocol(chat: ChatSummary, text: string, send: Send, emit:
       turnId = p.turn.id;
     } else if (method === 'turn/completed' && turnId && p.turn.id === turnId) {
       if (p.turn.status === 'completed' || (stopped && p.turn.status === 'interrupted')) finish();
-      else finish('Codex did not complete the turn. Check the project before continuing.');
+      else finish(turnFailure(p.turn.error) ?? terminalError ??
+        'Codex did not complete the turn. Check the project before continuing.');
     } else if (method === 'serverRequest/resolved' && p.requestId != null) {
       for (const [key, entry] of pending) if (entry.rpc === p.requestId) cancel(key);
     } else if (turnId && p.turnId === turnId && !stopped) {
+      if (method === 'error' && p.willRetry === false) terminalError = turnFailure(p.error);
       const item = p.item;
       if (method === 'item/completed' && item?.id) {
         for (const [key, entry] of pending) if (entry.item === item.id) cancel(key);
