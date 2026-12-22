@@ -1,9 +1,9 @@
 cask "agentvan" do
   arch arm: "arm64", intel: "x64"
 
-  version "1.1.0"
-  sha256 arm:   "6da3e241c6dda020784f96fd7c8e59114cadca662ba2eeadb9083cbb09866aa7",
-         intel: "25ce597859be7c50100ae67878ca991ee2a3092dd45fa8bf86144d91d44d9f2c"
+  version "1.2.0"
+  sha256 arm:   "dd5f4269d8a5275deceead75fbeb10c7bf683ae3f1bd2b1532bdce7120908850",
+         intel: "2abb692e78e4d8bd4f3e21202e8f798ffdb6875dcb27a6e0f67fd7e6ae467221"
 
   url "https://github.com/barantutal/AgentVan/releases/download/v#{version}/AgentVan-#{version}-mac-#{arch}.dmg"
   name "AgentVan"
