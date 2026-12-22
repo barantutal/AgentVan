@@ -2,8 +2,13 @@ import WidgetKit
 import SwiftUI
 
 private struct Activity: TimelineEntry {
-    let date = Date()
+    let date: Date
     let summary: ActivitySummary?
+
+    init(date: Date = Date(), summary: ActivitySummary?) {
+        self.date = date
+        self.summary = summary
+    }
 }
 
 private struct Provider: TimelineProvider {
@@ -12,7 +17,12 @@ private struct Provider: TimelineProvider {
         completion(Activity(summary: ActivitySummary.latest))
     }
     func getTimeline(in context: Context, completion: @escaping (Timeline<Activity>) -> Void) {
-        completion(Timeline(entries: [Activity(summary: ActivitySummary.latest)], policy: .never))
+        let first = Activity(summary: ActivitySummary.latest)
+        var entries = [first]
+        if let summary = first.summary, summary.isFresh(at: first.date) {
+            entries.append(Activity(date: summary.expires, summary: summary))
+        }
+        completion(Timeline(entries: entries, policy: .never))
     }
 }
 
@@ -27,9 +37,13 @@ struct ActivityWidget: Widget {
                 }
                 Spacer()
                 if let status = entry.summary {
-                    Text("\(status.waiting) need you").bold().foregroundStyle(Color(red: 0.84, green: 0.91, blue: 0.4))
-                    Text("\(status.working) working")
-                    Text(status.date, style: .relative).font(.caption2).foregroundStyle(.secondary)
+                    if status.isFresh(at: entry.date) {
+                        Text("\(status.waiting) need you").bold().foregroundStyle(Color(red: 0.84, green: 0.91, blue: 0.4))
+                        Text("\(status.working) working")
+                    } else {
+                        Text("Tap to refresh").bold()
+                    }
+                    Text("Synced \(status.date, style: .relative)").font(.caption2).foregroundStyle(.secondary)
                 } else {
                     Text("Open to sync").font(.caption)
                 }

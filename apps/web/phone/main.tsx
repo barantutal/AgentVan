@@ -287,6 +287,7 @@ function App() {
     };
     window.addEventListener('hashchange', hash);
     window.addEventListener('online', focus);
+    if (native && !isDemo) window.addEventListener('agentvan-widget-sync', focus);
     if (paired !== false) focus();
     document.addEventListener('visibilitychange', focus);
     if (!isDemo) navigator.serviceWorker?.addEventListener('message', open);
@@ -295,6 +296,7 @@ function App() {
       document.removeEventListener('visibilitychange', focus);
       window.removeEventListener('hashchange', hash);
       window.removeEventListener('online', focus);
+      window.removeEventListener('agentvan-widget-sync', focus);
       if (!isDemo) navigator.serviceWorker?.removeEventListener('message', open);
     };
   }, [paired]);

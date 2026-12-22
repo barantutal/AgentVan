@@ -49,7 +49,7 @@ public final class MainActivity extends Activity {
     private final ArrayList<String> ids = new ArrayList<>(), titles = new ArrayList<>();
     private WebView web;
     private SharedPreferences settings;
-    private boolean switchWhenReady;
+    private long widgetRequest;
     private AlertDialog picker;
     private String voiceToken;
     private ValueCallback<Uri[]> files;
@@ -58,15 +58,26 @@ public final class MainActivity extends Activity {
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
         settings = getSharedPreferences("server", MODE_PRIVATE);
-        switchWhenReady = "app.agentvan.ACTIVITY".equals(getIntent().getAction());
         String saved = Server.origin(settings.getString("origin", ""));
         if (saved == null) setup();
-        else connect(saved);
+        else {
+            if ("app.agentvan.ACTIVITY".equals(getIntent().getAction())) widgetRequest = System.currentTimeMillis();
+            connect(saved);
+        }
     }
 
     @Override protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
-        if ("app.agentvan.ACTIVITY".equals(intent.getAction())) switchChats();
+        if ("app.agentvan.ACTIVITY".equals(intent.getAction()) && web != null) {
+            widgetRequest = System.currentTimeMillis();
+            if (picker != null) picker.dismiss();
+            if (resumed) requestWidgetSync();
+        }
+    }
+
+    private void requestWidgetSync() {
+        if (web == null || widgetRequest == 0) return;
+        web.evaluateJavascript("window.dispatchEvent(new Event('agentvan-widget-sync'))", null);
     }
 
     private LinearLayout layout() {
@@ -398,6 +409,7 @@ public final class MainActivity extends Activity {
     }
 
     private void clear() {
+        widgetRequest = 0;
         if (paired || settings.getBoolean(ALERTS, false)) setAlerts(false);
         paired = false;
         lastAlert = 0;
@@ -431,6 +443,8 @@ public final class MainActivity extends Activity {
                 try {
                     if ("null".equals(text)) { clear(); return; }
                     JSONObject state = new JSONObject(text);
+                    long updated = state.getLong("updated");
+                    if (updated < widgetRequest) return;
                     JSONArray rows = state.getJSONArray("rows");
                     paired = true;
                     present(state.optJSONObject("alert"));
@@ -442,9 +456,9 @@ public final class MainActivity extends Activity {
                         ids.add(id);
                         titles.add(row.getString("status") + " · " + row.getString("title"));
                     }
-                    ActivityWidget.publish(MainActivity.this, state.getLong("updated"),
-                            state.getInt("working"), state.getInt("waiting"));
-                    if (switchWhenReady) { switchWhenReady = false; switchChats(); }
+                    ActivityWidget.publish(MainActivity.this, updated,
+                            state.getInt("working"), state.getInt("waiting"), widgetRequest != 0);
+                    if (widgetRequest != 0) { widgetRequest = 0; switchChats(); }
                 } catch (JSONException | IllegalArgumentException ignored) { /* Page still loading. */ }
             });
             handler.postDelayed(this, 4000);
@@ -456,6 +470,7 @@ public final class MainActivity extends Activity {
         resumed = true;
         if (web != null) web.onResume();
         retry.run();
+        requestWidgetSync();
         handler.post(refresh);
     }
     @Override protected void onPause() {

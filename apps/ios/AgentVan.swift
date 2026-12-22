@@ -43,6 +43,7 @@ private final class Connection: NSObject, ObservableObject, WKNavigationDelegate
     @Published var paired = false
     @Published var alertsEnabled = UserDefaults.standard.bool(forKey: "foregroundAlerts")
     private var lastAlert = 0
+    @Published private(set) var widgetRequest: Double?
     private var pendingPage: URL?
     private var nextRetry = Date.distantPast
     private var delay: TimeInterval = 2
@@ -177,6 +178,7 @@ private final class Connection: NSObject, ObservableObject, WKNavigationDelegate
     }
 
     private func clearPairing() {
+        widgetRequest = nil
         paired = false
         lastAlert = 0
         alertsEnabled = false
@@ -223,6 +225,15 @@ private final class Connection: NSObject, ObservableObject, WKNavigationDelegate
             arguments: ["token": token, "text": text], in: nil, in: .page, completionHandler: nil)
     }
 
+    func openWidget() {
+        guard !isDemo, origin != nil else { return }
+        rows = []
+        widgetRequest = Date().timeIntervalSince1970 * 1000
+        showingChats = true
+        retryIfNeeded(resumed: true)
+        web.evaluateJavaScript("window.dispatchEvent(new Event('agentvan-widget-sync'))", completionHandler: nil)
+    }
+
     func refresh() async {
         let origin = self.origin
         guard !failed, isDemo || (origin != nil && web.url?.host == origin?.host) else { return }
@@ -235,6 +246,7 @@ private final class Connection: NSObject, ObservableObject, WKNavigationDelegate
         }
         let previous = ActivitySummary.latest
         if text == "null" {
+            widgetRequest = nil
             if paired || alertsEnabled { clearPairing() }
             rows = []
             if previous != nil {
@@ -244,10 +256,13 @@ private final class Connection: NSObject, ObservableObject, WKNavigationDelegate
             return
         }
         guard let state = try? JSONDecoder().decode(Snapshot.self, from: Data(text.utf8)) else { return }
+        let requested = widgetRequest != nil
+        if let since = widgetRequest, state.updated < since { return }
+        widgetRequest = nil
         paired = true
         present(state.alert)
         rows = state.rows
-        if previous?.waiting != state.waiting || previous?.working != state.working ||
+        if requested || previous?.waiting != state.waiting || previous?.working != state.working ||
             state.updated - (previous?.updated ?? 0) >= 60000 {
             ActivitySummary.latest = ActivitySummary(updated: state.updated, working: state.working, waiting: state.waiting)
             WidgetCenter.shared.reloadAllTimelines()
@@ -450,7 +465,13 @@ private struct Home: View {
                                 }
                             }
                         }
-                        .overlay { if connection.rows.isEmpty { Text(connection.isDemo ? "Loading demo chats…" : "Pair and share a chat folder on desktop.") } }
+                        .overlay {
+                            if connection.widgetRequest != nil {
+                                ProgressView("Syncing… Check Tailscale if this takes a while.")
+                            } else if connection.rows.isEmpty {
+                                Text(connection.isDemo ? "Loading demo chats…" : "Pair and share a chat folder on desktop.")
+                            }
+                        }
                         .searchable(text: $query)
                         .navigationTitle("Shared chats")
                         .toolbar { Button("Done") { connection.showingChats = false } }
@@ -513,9 +534,7 @@ private struct Home: View {
             }
         }
         .onOpenURL { url in
-            if url.absoluteString == "agentvan://activity", connection.origin != nil {
-                connection.showingChats = true
-            }
+            if url.absoluteString == "agentvan://activity" { connection.openWidget() }
         }
     }
 }
