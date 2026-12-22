@@ -6,7 +6,7 @@ Because this application embeds live shell and coding-agent terminals in a brows
 
 | Version | Supported |
 | --- | --- |
-| `0.1.x` (`main`) | Yes |
+| `1.1.x` (`main`) | Yes |
 
 ## Reporting a Vulnerability
 

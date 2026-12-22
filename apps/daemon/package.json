@@ -1,6 +1,6 @@
 {
   "name": "@agentvan/daemon",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "private": true,
   "description": "Local daemon, agent adapters, memory engine, MCP server, and Git worktree orchestrator",
   "license": "MIT",
@@ -12,7 +12,7 @@
     "test": "tsx --test src/*.test.ts src/*/*.test.ts src/*/*/*.test.ts"
   },
   "dependencies": {
-    "@agentvan/shared": "^1.0.0",
+    "@agentvan/shared": "^1.1.0",
     "@fastify/cookie": "^11.1.5",
     "@fastify/static": "^10.1.11",
     "@fastify/websocket": "^11.3.7",

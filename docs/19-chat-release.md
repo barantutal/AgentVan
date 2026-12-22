@@ -2,7 +2,7 @@
 
 **Phase 5 · 1.0.0 · 2026-12-22** · [Roadmap](13-agentvan-1.md)
 
-AgentVan 1.0 adds project chats for Claude Code and Codex on desktop, web and paired phones. You can archive and restore conversations, review tool requests and answer questions. See the [Chat guide](../README.md#chat) for permission controls and limits.
+AgentVan 1.0 adds project chats for Claude Code and Codex on desktop, web and paired phones. You can archive and restore conversations, review tool requests and answer questions. See the [Chat guide](guide.md#chat) for permission controls and limits.
 
 New desktop and web chats preselect **Full** tools and ask for confirmation before the first send. To continue a Claude chat from your phone, choose **Files**. See [Claude tool profiles](16-chat-providers.md#claude-tool-profiles) and [Codex tool profiles](16-chat-providers.md#codex-tool-profiles).
 
@@ -22,7 +22,7 @@ When Chat is the default and the selected agent supports it, a workspace with no
 | History → Open chat | Original chat with its own agent, model and turn history |
 | History → Go to terminal or Resume in panel | Existing terminal or native CLI resume |
 
-Choose **Settings → Agents → New session defaults → Open new sessions in → Terminal** to restore the previous launch behavior. Choose **Chat** to switch back. Each change takes effect across connected clients for future sessions. The preference does not restart providers, resolve pending requests or convert transcripts. Chat uses the selected agent and Claude model. The launcher's permission mode, load profile, effort and Codex display are terminal options. Chat has its own edit controls and [attachment limits](../README.md#chat). Phone sharing still requires a [separate device and project grant](18-chat-mobile.md).
+Choose **Settings → Agents → New session defaults → Open new sessions in → Terminal** to restore the previous launch behavior. Choose **Chat** to switch back. Each change takes effect across connected clients for future sessions. The preference does not restart providers, resolve pending requests or convert transcripts. Chat uses the selected agent and Claude model. The launcher's permission mode, load profile, effort and Codex display are terminal options. Chat has its own edit controls and [attachment limits](guide.md#chat). Phone sharing still requires a [separate device and project grant](18-chat-mobile.md).
 
 ## Upgrade and recovery
 

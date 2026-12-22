@@ -1,539 +1,71 @@
-<img src="apps/web/public/logo.svg" width="64" height="64" alt="AgentVan logo">
+<img src="apps/web/public/logo.svg" width="56" height="56" alt="AgentVan logo">
 
 # AgentVan
 
-[Website](https://barantutal.github.io/AgentVan/) · [Support](https://barantutal.github.io/AgentVan/support/) · [Privacy Policy](https://barantutal.github.io/AgentVan/privacy/)
+Run coding agents on your computer and pick up the conversation on your phone. AgentVan puts **Claude Code, Codex, Gemini CLI and Antigravity CLI** in one local dashboard for macOS and Linux.
 
-A local-first control panel, cross-session memory engine, and Git worktree orchestrator for coding agents (**Claude Code**, **OpenAI Codex**, **Google Gemini CLI**, and **Google Antigravity CLI**).
-
-Run every coding agent session from a single browser tab or standalone Electron desktop app—with persistent `tmux`-backed terminals, live permission/question alerts, instant full-text transcript search, token and cache-rewrite diagnostics, Git-versioned cross-session memory over MCP, and multi-agent worktree orchestration.
+[Download](https://github.com/barantutal/AgentVan/releases/latest) · [Quick start](#quick-start) · [Pair a phone](#mobile-approvals) · [User guide](docs/guide.md) · [Website](https://barantutal.github.io/AgentVan/) · [Support](https://barantutal.github.io/AgentVan/support/) · [Privacy](https://barantutal.github.io/AgentVan/privacy/)
 
 <p align="center">
-  <img src="docs/assets/hero-demo.svg" width="960" alt="AgentVan live multi-agent terminal grid, attention routing, and Memory MCP showcase">
+  <img src="docs/assets/mobile-chats.png" width="29%" alt="Phone showing active chats and a pending question">
+  <img src="docs/assets/mobile-approval.png" width="29%" alt="Approve or reject a command from your phone">
+  <img src="docs/assets/mobile-review.png" width="29%" alt="Review a Git diff from your phone">
 </p>
 
----
+**New in 1.1.0** · Jump from a desktop chat to your phone with a QR code. Pin conversations, switch chats without losing drafts and dictate a reply. If your connection drops, you can queue up to ten texts while the page stays open. Reloading or closing the page clears them.
 
-## Highlights
+## Quick start
 
-- **[Chat](#chat)** · Start a Claude Code or Codex conversation from the web or desktop panel, stream replies, review file edits and resume after a reload. Antigravity runs in the terminal.
-- **Unified Agent Terminal Panel:** Launch and manage interactive CLI sessions (or plain shells) in tabs, pinned split view, or grid view. Terminals run inside an isolated `tmux` server (`tmux -L agentvan`) and survive closing the browser, desktop window, or daemon.
-- **Live Status & Attention Routing:** Hook-driven state tracking (`working`, `waiting`, `needs permission`, `error`) gathers sessions waiting on your input at the top of the sidebar, updates unread badges, and delivers clickable desktop notifications.
-- **[Mobile approvals](#mobile-approvals):** Pair a phone over Tailscale to follow individual sessions, browse conversations, respond to Claude Code and Codex permission requests and review supported Gemini and Antigravity tool calls. Enable Continue per device to send follow-ups or interrupt the current turn in all four CLIs, and answer supported Claude Code, Gemini and Antigravity questions. Grant each phone access to start tasks or review Git changes and orchestration runs in selected projects.
-- **Cross-Agent History & Full-Text Search:** Indexes transcripts and session summaries across all four supported CLIs into SQLite FTS5. Jump directly to any prompt, reply, or tool call—with diacritic and Turkish suffix folding (`"test"` matches `"testlerde"`, `"sinir"` matches `"sınır"`). Resume past sessions in one click.
-- **Git-Backed Memory Store & MCP Server:** Rolling session summaries and extracted memory proposals (with verified user quotes) live as Markdown files in a local Git repository (`~/.agentvan/memory`). Agents query and propose records via MCP (`memory_search`, `memory_get`, `memory_propose`, `memory_delete`, `episode_search`, `episode_get`) with an approval queue (or optional direct writes).
-- **[Review with agent](#review-with-agent):** Let Codex or Claude Code work through your memory inbox in batches. Preview the proposed edits or apply eligible decisions automatically, then focus on the questions that need your judgment.
-- **Multi-CLI Git Worktree Orchestrator:** Assign a goal to a lead CLI, review decomposed tasks and acceptance commands, execute parallel workers in isolated Git worktrees with live step streaming, direct steering, automatic quota rerouting, post-failure scoped repair, and explicit local diff delivery. Supports optional read-only Gmail, Google Calendar, and Slack OAuth integrations.
-- **Context & Token Optimization (Claude Code):** Start lighter with **Load Profiles** (`Full`, `Lean`, `Core`, or item-by-item `Custom`), inspect startup load and cache rewrites ("cold calls") in the **Context Inspector**, manage per-project `.claude/settings.local.json` toggles, and get warned before resuming heavy sessions with expired prompt caches.
+Install [AgentVan for macOS or Linux](https://github.com/barantutal/AgentVan/releases/latest) and sign in to at least one supported agent CLI. AgentVan uses `tmux` for persistent terminals. The desktop app checks for missing tools on first launch.
 
----
+**macOS with Homebrew**
 
-## Visual Tour
-
-| Unified Multi-CLI Terminal Grid & Attention Routing | Multi-CLI Git Worktree Orchestrator |
-| --- | --- |
-| ![AgentVan terminal grid view with live permission alerts](docs/assets/terminal-grid.png) | ![AgentVan Live Agent Board and worktree delivery review](docs/assets/orchestrator-board.png) |
-| **Git-Backed Memory Store & Approval Queue** | **Context Growth & Cache-Rewrite Inspector** |
-| ![AgentVan memory proposal review with verified quote](docs/assets/memory-approval.png) | ![AgentVan context growth chart and startup load breakdown](docs/assets/context-inspector.png) |
-
----
-
-## Quick Start
-
-**AgentVan 1.0.0** adds project chats for Claude Code and Codex. Before upgrading from 0.x, [back up your profile and review the recovery steps](docs/19-chat-release.md#upgrade-and-recovery).
-
-### Install on macOS via Homebrew (Recommended)
-
-Installs the Developer ID signed & Apple notarized **AgentVan.app** (and `tmux` automatically if not already installed):
-
-```bash
+```sh
 brew tap barantutal/agentvan https://github.com/barantutal/AgentVan
 brew install --cask barantutal/agentvan/agentvan
 ```
 
-### Run Instantly via `npx` (macOS & Linux Browser)
+**Browser on macOS or Linux** · Requires Node.js 22+ and `tmux`.
 
-With **Node.js `22+`** and **`tmux`** installed, launch the local daemon and open the authenticated browser panel in one command without cloning the repository:
-
-```bash
+```sh
 npx https://github.com/barantutal/AgentVan/releases/latest/download/AgentVan-cli.tgz
 ```
 
-Append `--port 4777`, `--home ~/.agentvan`, `--no-open`, or `--help` to the command as needed.
-
-### Download Prebuilt Desktop App
-
-Download the latest standalone installer from [**GitHub Releases**](https://github.com/barantutal/AgentVan/releases/latest) (no Node.js installation required):
-
-- **macOS (Apple Silicon / M1–M4):** `AgentVan-<version>-mac-arm64.dmg` (or `.zip`)
-- **macOS (Intel):** `AgentVan-<version>-mac-x64.dmg` (or `.zip`)
-- **Linux (Debian / Ubuntu x64):** `AgentVan-<version>-linux-amd64.deb` (`sudo apt install ./AgentVan-*.deb`)
-- **Linux (Generic x64):** `AgentVan-<version>-linux-x64.tar.gz`
-
-On first launch, the app checks for `tmux`, `git`, `curl`, and supported agent CLIs and shows OS-specific install commands if anything required is missing.
-
-### Prerequisites (Building / Running from Source)
-
-- **Node.js** `22+` (only needed when running from source; packaged desktop builds bundle Electron's Node runtime)
-- **tmux** (required; manages persistent agent terminals)
-- **git** and **curl** (recommended; used for versioned memory, worktree orchestration, and agent lifecycle hooks)
-- At least one coding agent CLI: **Claude Code** (`claude`), **OpenAI Codex** (`codex`), **Google Gemini CLI** (`gemini`), or **Google Antigravity CLI** (`agy`)
-
-### Run in the Browser
-
-```bash
-npm install
-npm start
-```
-
-On startup, the daemon prints a bootstrap link:
-
-```text
-Panel:  http://127.0.0.1:4777/auth?token=…
-```
-
-Open that link once to store an `HttpOnly` authentication cookie in your browser; after that, `http://127.0.0.1:4777` opens directly.
-
-For development with hot reload, run:
-
-```bash
-npm run dev
-```
-
-This starts the daemon (`127.0.0.1:4777`) and Vite (`http://127.0.0.1:5173`) together.
-
-### Run as a Desktop App (macOS & Linux)
-
-To open the panel in its own Electron window without managing a separate daemon terminal:
-
-```bash
-npm run desktop             # Build the panel and launch the desktop app
-npm run desktop:dist        # Package macOS .dmg and .zip: apps/desktop/release/AgentVan-<version>-mac-{arm64,x64}.{dmg,zip}
-npm run desktop:dist:linux  # Package Linux x64 (.deb and .tar.gz in apps/desktop/release; requires Docker on first build)
-```
-
-- The desktop app starts the daemon automatically, authenticates itself, reads your login-shell `PATH` (so `tmux` and agent CLIs are found when launched from Finder/Dock), and logs daemon output to `~/.agentvan/desktop-daemon.log`.
-- If a daemon is already running on port `4777` (e.g., via `npm start`), the desktop app connects to it and leaves it running on quit (`Cmd+Q`). Closing the window hides it to the Dock so notifications continue arriving; waiting session counts appear on the Dock badge.
-- Packaged builds are standalone: they bundle the daemon (`esbuild`), web panel, and native modules, running on Electron's embedded Node runtime. On first launch, `apps/desktop/src/dependencies.js` checks for `tmux`, `git`, `curl`, and agent CLIs, showing OS-specific install commands if anything required is missing.
-- **macOS signing:** Official GitHub Releases are Developer ID signed and Apple notarized. Local builds without a Developer ID certificate automatically fall back to ad-hoc signing (`apps/desktop/scripts/adhoc-sign.cjs`); if you transfer an unsigned local build to another Mac, allow it via **System Settings → Privacy & Security → Open Anyway** or run `xattr -dr com.apple.quarantine AgentVan.app`.
-
-### Scripts Reference
-
-| Command | Description |
-| --- | --- |
-| `npm start` | Builds the web panel and starts the local daemon on `127.0.0.1:4777` |
-| `npm run dev` | Runs daemon and Vite dev server (`127.0.0.1:5173`) in watch mode |
-| `npm run build:cli` | Bundles the standalone `agentvan` CLI package (`packages/cli/dist`) |
-| `npm run desktop` | Builds the panel and opens the Electron desktop app |
-| `npm run desktop:dist` | Packages standalone macOS (`arm64` + `x64`) archives |
-| `npm run desktop:dist:linux` | Packages standalone Linux `x64` `.deb` and `.tar.gz` archives |
-| `npm test` | Runs unit tests across workspaces |
-| `npm run typecheck` | Runs strict TypeScript checks across workspaces |
-| `npm run check` | Runs `typecheck`, `build`, and `test` end to end |
-
----
-
-## Supported Coding Agents
-
-AgentVan wraps each CLI through an isolated adapter without modifying your personal global CLI settings.
-
-| Agent CLI | Transcript Indexing & Resume | Live Hooks & Memory MCP | Load Profiles & Context Inspector | Orchestrator Worker / Leader |
-| --- | --- | --- | --- | --- |
-| **Claude Code** (`claude`) | `~/.claude/projects/*/*.jsonl` (`--resume`) | Session-scoped `--plugin-dir` (`~/.agentvan/plugin`) | Yes (Full / Lean / Core / Custom + Inspector + `$` cost) | Yes |
-| **OpenAI Codex** (`codex`) | `$CODEX_HOME/sessions` (`codex resume <uuid>`) | Lifecycle hooks + session-local MCP config override | Context token counts (no load profiles / `$` cost) | Yes |
-| **Google Gemini CLI** (`gemini`) | `~/.gemini/tmp/<hash>/chats/session-*.{json,jsonl}` (`--resume`) | System defaults for hooks + MCP, optional local hooks extension | Input token counts | Yes |
-| **Google Antigravity** (`agy`) | `~/.gemini/antigravity-cli/brain/<id>/.../transcript_full.jsonl` (`--conversation`) | Plugin at `~/.gemini/config/plugins/agentvan` (active only when `AGENTVAN_TERMINAL_ID` is set) | Token usage | Yes |
-
-### Claude Code
-
-Install via `curl -fsSL https://claude.ai/install.sh | bash` and sign in with `claude`. Hooks and the memory MCP bridge are generated under `~/.agentvan/plugin` and passed via `--plugin-dir` only to panel-launched sessions—your `~/.claude/settings.json` is never modified. Also powers background session summarization (`claude -p`) when installed.
-
-### OpenAI Codex
-
-Install with `npm install -g @openai/codex` and sign in via `codex login`. Choose a model ID (or leave at default), reasoning effort, display mode, and sandbox/approval policy in the launcher. Review AgentVan's hooks with `/hooks` when Codex prompts; workspace trust is never bypassed.
-
-### Google Gemini CLI
-
-Install with `npm install -g @google/gemini-cli` and configure your Gemini API key in **Settings → Integrations** (or export `GEMINI_API_KEY` / place it in `~/.gemini/.env`, or use Gemini CLI's local Google OAuth login). AgentVan sets `GEMINI_CLI_SYSTEM_DEFAULTS_PATH` for panel sessions to provide lifecycle hooks and memory MCP without editing `~/.gemini/settings.json`.
-
-If Gemini reports **Skipping system defaults** because it requires root-owned files, enable live status, mobile Continue, tool reviews and questions with the local hooks extension. Start AgentVan once, review `~/.agentvan/gemini-hooks/hooks/hooks.json`, then run the following command and confirm the link in Gemini.
-
-```sh
-gemini extensions link "${AGENTVAN_HOME:-$HOME/.agentvan}/gemini-hooks"
-```
-
-Open a fresh Gemini tab in AgentVan. The link follows updates to the generated extension. It forwards lifecycle events only in AgentVan terminals and does not configure memory MCP or authentication. To remove the link, run `gemini extensions uninstall agentvan-hooks`.
-
-### Google Antigravity CLI
-
-Install with `curl -fsSL https://antigravity.google/cli/install.sh | bash` (shares credentials with Antigravity App via your system keyring or signs in on first run). The launcher discovers models from `agy models` grouped by family with per-model effort levels and execution modes (`auto`, `accept-edits`, `plan`, `manual`). Hooks fire only when `AGENTVAN_TERMINAL_ID` is present, leaving standalone `agy` runs untouched.
-
----
-
-## Orchestrator Mode
-
-Open **Orchestrator** from the left rail or **the terminal launcher → Open Orchestrator** to coordinate complex Git changes across one or more CLIs:
-
-1. Select a Git repository on a named branch, describe the goal, pick a lead CLI/model, and choose which CLI accounts and resource ceilings (`parallel` workers, task timeout, max retries, paid spend limit, token ceiling) apply.
-2. Review the leader's proposed task breakdown. Choose **Edit plan** to add tasks, reassign agents, adjust file ownership and dependencies, or change acceptance checks in the visual editor or JSON view. Approve the plan to start execution.
-3. Independent tasks execute in isolated Git worktrees while the **Live Agent Board** streams steps, token telemetry, provider-reported cost, and quota status (rerouting pending work automatically if an account hits a rate/quota limit).
-4. Use **Steer agent** at any time to interrupt a running worker with updated guidance or queue instructions for its next turn. If an acceptance check fails on the integrated tree, the leader triages the failure and proposes a scoped repair within approved file boundaries.
-5. Inspect the final combined diff and passing check evidence, then click **Approve local delivery** to apply the patch to your working tree. Reopen **Previous runs** at any time to inspect or resume paused work.
-
-Optional **Connected accounts** (**Settings → Integrations → Connected accounts**) let you authorize read-only Gmail, Google Calendar, and Slack OAuth integrations (encrypted locally) and grant specific agents lookup access per run. Full details and benchmark scripts: [docs/11-orchestration.md](docs/11-orchestration.md).
-
----
-
-## Chat
-
-Run `npm run desktop:preview` to try this checkout alongside a running installation. It opens Electron on local port 4787 with a separate `~/.agentvan-chat-preview` profile and tmux socket. Automatic summaries and extraction start disabled. Both installations still use the same local CLI accounts, native transcripts and project files.
-
-In **Sessions**, **+** opens the **New session** terminal launcher. In **Chats**, **+** opens a new chat. To change how an empty workspace opens, use **Settings → Agents → New session defaults → Open new sessions in**. Existing chats, terminals and outstanding approvals stay in place.
-
-Open **Chats** to return to the last conversation you opened on this device. If you haven't opened one yet or the last one is archived or missing, a new chat opens. Choose **New chat** to start fresh. Choose a folder from **Recent**, browse or type a path, then select Claude Code or Codex and a model. The agent and model stay with the conversation. Press **Enter** to send and **Shift + Enter** for another line. Chat uses local CLI accounts. Codex requires a ChatGPT login. Gemini and Antigravity open the interactive terminal launcher. Antigravity chats created by earlier versions remain readable but cannot be continued in Chat; continue in an Antigravity terminal session instead.
-
-- **Project chats** are grouped by folder. Use **+** beside a project to start a chat in that folder. Archive one chat or all inactive chats in a project to move them to **Archived**. Restore them there or send a message to bring a chat back. Archiving keeps the conversation history intact.
-- **Current checkout** shows the selected branch and other existing Git worktrees. It refreshes on window focus and every five seconds while the page is visible. Choosing a worktree changes the project folder for this new chat. Existing chats stay in their original folders.
-- **Attach files** accepts files from the picker, clipboard or drag and drop on desktop and web. Attach up to four PNG, JPEG, WebP or UTF-8 text files per message, with a combined limit of 4 MiB and a text limit of 128 KiB. Remove files before using the terminal launcher. File contents go to the selected provider when you send.
-- **Supervised** is the default for new Codex chats. Review a patch or an elevated command with **Allow once**. Separate filesystem and network requests show the requested rights and offer **Allow for this turn**. Review these requests on desktop or web. An elevated command can run outside the sandbox. A turn grant may cover multiple actions.
-- **Claude tools** defaults to **Full** in new desktop and web chats. Confirm before sending the first message or choose **Files** for basic file tools and phone follow-ups. **Core** adds shell and web, **Lean** adds subagents and Chrome, and **Full** includes configured MCP servers. The selection applies to the next message and follow-ups. Review each tool request on desktop or web. See [Claude tool profiles](docs/16-chat-providers.md#claude-tool-profiles).
-- **Codex tools** defaults to **Full** in new desktop and web chats. Confirm before sending the first message to include available browser tools, apps, plugins and MCP servers. Choose **Local** for files and shell, **Core** to add live web search or **Lean** to also enable subagents. Enabling subagents in an existing chat starts a new native thread with conversation excerpts. Choose **Full** with **Supervised** to keep command and access review enabled. The separate **Full access** permission changes the sandbox for one turn. See [Codex tool profiles](docs/16-chat-providers.md#codex-tool-profiles).
-- **Ask before edits** reviews edits without saved rules and blocks Codex command escalation and extra access. Existing chats keep their mode. **Read only** limits Claude to file inspection and questions and blocks edit approvals for both agents. Permission changes apply on the next message.
-- **Accept edits** automatically accepts eligible project edits for Claude Code and Codex. Unverified paths go to manual review. Codex still asks for commands requiring extra permissions unless a saved rule applies.
-- **Auto** delegates Codex approval decisions to its native reviewer. It may grant access without asking you.
-- **Full access** requires a separate confirmation. Codex can run commands outside the sandbox, change files and use the network without prompts. This mode lasts one turn and returns to **Supervised** before any queued message. Other modes persist for follow-ups.
-- **Project permissions** (sliders beside the permission mode) sets the default for new chats with this agent in the selected folder. Choose **App default** to reset it. Existing conversations keep their mode.
-- **Always allow in project** appears for eligible single-file edits and a limited set of exact Codex commands. Confirm only in trusted projects. Saved commands can run outside the sandbox even if scripts change. Use **Project permissions → Revoke** to require review again.
-- **Fable** uses Claude Code's `fable` model alias. Access depends on the local Claude account.
-
-**Continue a session in Chat.** Select an agent terminal or History entry, then click **Continue in chat** in the header. Existing chats reopen directly. For eligible Claude Code and Codex sessions, review recent messages and send a follow-up to create an independent copy with native history in the same folder. The original session remains available. **Reopen last chat** returns to a previous continuation.
-
-**Use summary instead** prepares editable context from local records. This is also the fallback for other agents, a change of provider, or unavailable history. **Use AI summary** can run the configured summarizer and consume quota. Check the selected provider and edit the draft before sending. A session that is still working can change files in the shared project.
-
-**While the agent works**, press Enter or select **Queue** to send a text follow-up after a successful turn. Remove waiting messages from the queue above the composer. Stopping or interrupting the turn leaves unsent messages available to add to your draft. **Steer** sends text to the current Codex turn when no blocking decision is pending. Queue and Steer accept text only.
-
-**Drafts.** Switch between existing chats in the same window without losing text or selected files. Drafts stay in memory until sent, cleared or the page closes or reloads. After an interruption, **Unsent** entries remain available on desktop even after another turn. **Add to draft** copies the text. **Remove** dismisses the entry.
-
-**Find and reuse.** Search by chat title, folder or agent. Pin frequent chats on each device. Choose **Quote** to append a reply or selected passage to your draft. On desktop, use ↑ and ↓ in an empty message to recall earlier prompts. Type `@` and part of a filename, then use Tab to insert a project-relative path. This inserts text only. Use the paperclip to attach file contents.
-
-**Questions** can contain up to four prompts. Review options, select multiple answers when supported, or write a custom answer where allowed. With the form focused, use number keys to select options and Cmd/Ctrl + Enter to advance or submit. Choose **Attach to answer** inside a custom answer to send images or UTF-8 files, with or without text. The whole form shares the four-file, 4 MiB and 128 KiB text limits. Use **Back** to revise earlier answers. Answers are stored with their questions in the conversation. Never enter secrets.
-
-Find questions and approvals under **Needs you**. Requests that pause work take priority over background questions. Review each request separately. Answering a question never grants access. **Stop** interrupts the current turn. Completed edits remain in place. Open a conversation under **Chats** or choose **Open chat** from History. If the daemon restarted during work, review the project, enter a new message and choose **Resume & send**.
-
-Open **Changes** for the [chat workspace](docs/17-chat-workspace.md). Review staged and unstaged changes, open **Context** for memory and orchestration, or choose **Handoff** to review a message for the other agent. The terminal icon opens a shell drawer in the chat folder.
-
-Claude Code and Codex support question forms and file changes. Codex starts with a read-only sandbox unless you explicitly confirm Full access. Antigravity is available in the terminal workspace, not Chat. Existing Antigravity chat messages remain readable and can be handed off, but cannot be continued. See [provider coverage and phone access](docs/18-chat-mobile.md). Use the terminal workspace for other permissions, custom tools and MCP. Messages are stored in AgentVan's local database and the agent's native session history. See [the chat design](docs/15-chat-preview.md) and [provider differences and recovery](docs/16-chat-providers.md).
-
----
-
-## Memory & Session Summaries
-
-### Switch Agent
-
-In a terminal or a transcript under **History**, choose **Switch Agent** and select Claude Code, OpenAI Codex, Google Gemini, or Antigravity. Review the draft, edit the next steps, check the target model and permissions, then choose **Start with …**. This opens a fresh session in the same directory. Stop any ongoing edits first, as the original terminal stays open.
-
-AgentVan prepares the draft locally from the first and latest requests, recent conversation excerpts, an existing summary when available, and a short Git status. It works without a quota error or a new summary call. If nothing has been indexed yet, you can write the handoff yourself.
-
-The draft omits tool calls and outputs, clips long messages, and masks recognized secrets. Check for private text and filenames before sharing it with a different provider. The new agent receives the edited prompt and has its own session history and permissions.
-
-### Automatic Summaries
-
-AgentVan summarizes completed and idle sessions, saves the result under `~/.agentvan/memory/projects/<project>/episodes/`, and displays it above the transcript. The summary covers goals, decisions, completed work and open items. AgentVan excludes raw tool outputs and masks recognized secrets.
-
-In **Settings → Memory & Summaries**, choose Claude Code, Codex, Gemini CLI or Antigravity and a model. Set the idle delay (15 minutes by default) and choose whether to extract memory proposals. You can still request a summary manually when automatic summaries are off.
-
-### Find a past decision
-
-Press **⌘K** or **Ctrl+K** and search for a term with at least three characters. **In summaries** searches titles, goals, completed work, decisions, open items and file names across projects. Select a result to open the summary with matching terms highlighted. Saved summaries remain searchable when no summarizer is available. Removing a session from History also hides its summary from this search.
-
-### Import Claude Code memory
-
-In **Memory → Overview**, find a project under **Built-in memory** and choose **Import to AgentVan**. Expand a record to preview its contents, select the records to copy and confirm the destination. You can also import from an individual record.
-
-The copies become active immediately. Choose **Global** only for information agents in every project should be able to read. AgentVan skips names already in the destination and reports any skipped files. This is a one-time copy. Claude Code keeps its files, index and settings.
-
-### Review with agent
-
-Open **Memory → Review with agent** to clear a backlog of proposals. Filter the inbox first or select projects and individual records in the review panel. Choose Codex or Claude Code and a model.
-
-- **Preview decisions** shows the reasons, supporting evidence and proposed edits. Uncheck any items you want to handle yourself, then apply the selected decisions.
-- **Review and apply** lets the agent approve, edit and approve, or dismiss eligible proposals as each batch finishes. **Needs you** keeps uncertain decisions, global changes, archives and changes to existing rules in the queue.
-- **Undo** restores an individual proposal or a whole run without overwriting later edits. A dismissed proposal can be suggested again.
-
-The selected provider can receive short excerpts from user messages, related memories and matching lines from committed code. Choose **Without code excerpts** to omit repository content. See [review rules and local history](docs/12-memory-review.md).
-
-### Memory Store & MCP
-
-1. Open the **Memory** tab in the sidebar (the badge shows pending proposals extracted from session summaries or proposed by agents).
-2. Inspect each proposal's rationale, verified user quote, and source session, then **Approve**, **Edit**, or **Reject** (rejected proposal names are not re-proposed).
-3. Use **New record** to add durable preferences or project rules directly, or toggle approval requirements in **Settings** if you prefer immediate agent writes/archival.
-4. Panel-launched sessions can search and read approved records in their project and global scopes—and propose additions, updates, or archives—via MCP tools. Every change in `~/.agentvan/memory` is recorded as a local Git commit and remains editable in any text editor. Details: [docs/02-memory-format.md](docs/02-memory-format.md), [docs/05-memory-store.md](docs/05-memory-store.md).
-5. Browse, search and [import Claude Code memory](#import-claude-code-memory) from `~/.claude/projects/*/memory`.
-
-> Note: Automatic session-start digest injection and prompt-time hints are designed ([docs/03-injection.md](docs/03-injection.md)) and planned next; today agents pull memory on demand via MCP tools.
-
----
-
-## Spending Fewer Tokens
-
-- **Lean & Core profiles:** Starting a Claude Code session with **Lean** (the default) skips heavy auxiliary built-in tools and unused MCP servers, cutting initial context roughly in half (e.g., `52,853 → 25,569` tokens in measured interactive sessions; `16,431` on **Core**). Pick **Full** when you need connectors like Slack, Gmail, Grafana, or Artifact. Details: [docs/06-lean-profile.md](docs/06-lean-profile.md).
-- **Per-session custom selection:** Expand **Extra / Advanced settings** in the launcher to toggle individual built-in tool groups, `claude.ai` connectors, local MCP servers, and plugins (e.g., *Lean + Jira only*). Details: [docs/10-session-load-selection.md](docs/10-session-load-selection.md).
-- **Project settings:** Permanently disable heavy tools, MCP servers, or plugins a project never needs from **History → ⋯ → Project settings**. Writes atomically to that project's `.claude/settings.local.json` (benefiting external terminal sessions too). Details: [docs/09-settings-management.md](docs/09-settings-management.md).
-- **Resume & compact warnings:** Returning to a >100k-token session after an hour of inactivity warns you before rewriting the expired prompt cache, offering **New session from summary** or `/compact`. Details: [docs/07-resume-warning.md](docs/07-resume-warning.md).
-- **Context inspector:** Click **Context breakdown** in a transcript or the token counter in the terminal header to inspect startup load, growth over turns, cold-call cache rewrites, and largest context items. Details: [docs/08-context-inspector.md](docs/08-context-inspector.md).
-- **Usage measurement:** Run `python3 scripts/token-usage.py` to report real startup loads, profile distributions, and cache rewrites from local transcripts.
-
----
-
-## Session Switcher & Keyboard Shortcuts
-
-Click the switcher icon next to the grid button to search open agent sessions by title, workspace path, Git branch, or agent CLI. Preview pending questions or latest replies with `↑` / `↓` without clearing unread state.
-
-| Action | macOS Desktop | Browser & Linux |
-| --- | --- | --- |
-| New CLI session in Sessions, new chat in Chats, new shell in Terminals | `Cmd+T` | `Ctrl+T` when available |
-| Next / previous visible session | `Ctrl+Tab` / `Ctrl+Shift+Tab` | `Ctrl+Shift+→` / `Ctrl+Shift+←` |
-| Open recent sessions | `Cmd+E` | `Ctrl+Shift+Space` |
-| Jump to next session waiting on you | `Cmd+Shift+J` | `Ctrl+Shift+↓` |
-
-`Ctrl+Tab` also works in the Linux desktop app. Plain shell terminals remain separate from agent session cycling.
-
----
-
-## Architecture
-
-```text
-Browser / Electron Window (React + Vite + Tailwind + xterm.js)
-        │  HTTP + WebSocket (cookie token + Host/Origin checks)
-Daemon (Node 22 + Fastify, bound to 127.0.0.1 only)
- ├─ Terminal manager   ── node-pty ── tmux (-L agentvan) ── agent CLIs & shells
- ├─ Agent adapters     ── Claude Code · OpenAI Codex · Google Gemini · Antigravity
- ├─ Event intake       ◄── CLI lifecycle hooks (local HTTP POST via curl)
- ├─ Transcript index   ◄── incremental tailing ──► SQLite + FTS5 (~/.agentvan/agentvan.db)
- ├─ Memory & MCP       ── Git-backed Markdown (~/.agentvan/memory) + POST /mcp
- └─ Orchestrator       ── isolated Git worktrees + task planner + verification loop
-```
-
-| Directory | Contents |
-| --- | --- |
-| `packages/shared` | Shared TypeScript types, DTOs, context-weight rules, and search folding |
-| `apps/daemon` | Local Fastify server, SQLite/FTS5 store, `tmux`/`node-pty` manager, memory engine, MCP server, and orchestrator |
-| `apps/daemon/src/adapters` | CLI adapters for Claude Code, OpenAI Codex, Google Gemini, and Google Antigravity |
-| `apps/web` | React + xterm.js web control panel |
-| `apps/desktop` | Electron desktop wrapper, dependency setup screen, and macOS/Linux packaging scripts |
-| `docs` | Architecture and design decision documents (`01`–`11`) |
-| `scripts` | `node-pty` postinstall helper, token-usage analyzer, live CLI verifier, and orchestration benchmark |
-
----
+Open the private link printed in your terminal. Choose **Chats → New chat** to work in a project folder or **Sessions → +** to launch an interactive terminal.
 
 ## Mobile approvals
 
-[iOS and Android companion apps](docs/20-mobile-apps.md) share the paired phone interface. Both include native chat switching, voice input and a home screen widget. The web app also supports browser dictation where available. Offline text delivery is opt-in and requires keeping the page open.
+Keep AgentVan running on an awake computer. Your phone and computer must be on the same private Tailscale network. Mobile access is off by default.
 
-Mobile access starts disabled. Use the installed web app on your phone while AgentVan runs on an awake computer. Both devices need access to the same private Tailscale network. The desktop terminal stays local.
+1. Open **Settings → Mobile approvals** on your computer. Run the Tailscale Serve command shown there, paste the resulting private HTTPS URL and select **Enable**. Keep the desktop dashboard private. Never use Funnel.
+2. Choose **Pair phone** and scan the QR code. Check the host before tapping **Pair this device**. Codes are single-use and expire after five minutes.
+3. Under your phone, open **Chats** and allow the project folder you want to share. Grant **Allow Continue** only to trusted devices. Enable **Allow new chats** separately for each folder.
 
-1. In **Settings → Mobile approvals**, copy the command for your computer. Check that the HTTPS port is free with `tailscale serve status`. With the default AgentVan port, run `tailscale serve --bg --https=8443 http://127.0.0.1:4778`. Use [Tailscale Serve](https://tailscale.com/docs/features/tailscale-serve) with HTTPS, never Funnel. Restrict access to your devices in Tailscale.
-2. Paste the resulting private URL (such as `https://mac.example.ts.net:8443`) into Settings, click **Enable**, then **Pair phone**. Keep the QR and code private. Each code expires after five minutes or five failed attempts.
-3. In the native app, choose **Scan QR code** to fill in the URL and code, or **Enter URL manually**. Verify the host and tap **Pair this device**.
-   For browser access and optional push alerts, pair the web app separately with a fresh code. On iPhone, use Safari → Share → Add to Home Screen, open the installed web app and enter the code shown on the computer. On Android, open the link in Chrome and optionally install it. Tap **Pair this device**. Under **More**, tap **Enable notifications**, then **Send test notification**. Browser push services deliver generic alerts with opaque IDs.
-4. Launch or resume a fresh tab in AgentVan to load the hooks. Keep the CLI's usual hook trust and approval checks enabled. For Claude Code and Codex, review the tool, directory and full input on the phone before tapping **Approve once** or **Reject**.
-
-**Chats** opens first on the phone. Use **Sessions** for CLI tabs, **Review** for changes and runs, and **More** for device status, usage and notifications. **Needs you** on either Chats or Sessions brings pending chat and terminal decisions together.
-
-**Chat sharing.** Under the paired device on desktop, open **Chats** and allow an exact project folder to share its past and future chats. **Allow Continue** enables messages, stop, answers and eligible file decisions for shared chats.
-
-**Start a new chat.** Enable **Allow Continue** for the phone and **Allow new chats** beside the shared folder on desktop. On the phone, select **Chats → + New chat**, choose the project, Claude Code or Codex, and a model. Enter a message or attach files and tap **Start chat**. The conversation also appears on desktop. Expand **Activity** to see tool names. Tap a chat notification to review a pending question or edit. See [phone controls and restrictions](docs/18-chat-mobile.md#share-an-existing-chat-with-a-phone).
-
-**Continue in Chat.** For phone replies, choose Claude **Files** or Codex **Local** with manual permissions on desktop before sending. Chat accepts multiple lines and up to four images or text files. During compatible working turns, tap **Queue** for the next turn or **Steer** to guide Codex immediately. Both take text only. Terminal sessions keep their separate single-line controls.
-
-**Continue on phone.** Choose the phone icon in a desktop chat to open its link or QR code. The phone must already have access to the folder. Tap **Follow** or **Enable alerts** to receive a notification when the chat finishes, stops or fails. Tap **Following** to turn off alerts for that chat. [Phone access and alerts](docs/18-chat-mobile.md#share-an-existing-chat-with-a-phone) explains how device permissions apply.
-
-<details>
-<summary>Preview Chats on a phone</summary>
-
-<img src="docs/assets/mobile-chats.png" width="260" alt="Chats with one pending question, a working agent and recent conversations">
-<img src="docs/assets/mobile-new-chat.png" width="260" alt="New chat with project, agent, model and first message">
-<img src="docs/assets/mobile-chat-question.png" width="260" alt="A Codex conversation with a pending question and two choices">
-
-</details>
-
-**Gemini and Antigravity tool reviews.** In desktop **Settings → Mobile approvals**, enable **Review Gemini and Antigravity tool calls on paired phones**. This is off by default and applies to all paired phones. It pauses supported commands and file changes for up to two minutes before the CLI checks its normal permissions, including in auto mode. Read the directory and full arguments before deciding.
-
-| CLI | Supported tools | Phone decision |
-| --- | --- | --- |
-| Antigravity | `run_command`, `write_file`, `edit_file` | **Approve once** requests one-call approval under [Antigravity’s explicit permission rules](https://antigravity.google/docs/hooks/?tab=cli). **Reject** blocks this call. |
-| Gemini | `run_shell_command`, `write_file`, `replace` | **Pass to Gemini** lets [Gemini’s normal checks](https://geminicli.com/docs/hooks/reference/#beforetool) run. It may ask again on desktop. **Reject** blocks this call. |
-
-On timeout, disconnect or release, the hook returns no decision. A CLI that would normally run the tool automatically can still do so. If Gemini skips system defaults, see [Gemini CLI setup](#google-gemini-cli).
-
-<details>
-<summary>Preview a phone approval</summary>
-
-<img src="docs/assets/mobile-approval.png" width="320" alt="AgentVan phone view showing a Codex request to run npm test, with Reject and Approve once buttons">
-
-</details>
-
-**While you're away.** The phone lists open agent tabs. **Conversation** starts with the latest 12 indexed messages. Scroll up inside it or tap **Load earlier messages** to read older pages. The phone shows up to 4,000 characters per message and marks shortened text. Plan reviews, unsupported dialogs, missing inputs and previews over 32,000 characters stay on the computer. A mobile response goes to the matching live hook. Other CLI policies may still block the action.
-
-**Follow a session.** Open a session and tap **Follow** or **Enable & follow**. This phone will receive an alert when the agent finishes a turn, reports a failure or stops mid-turn. An interrupt also counts as a stop. Tap the alert to open the session while its tab is still active. A finished turn can still require more work. Alerts depend on the agent's lifecycle signals and Web Push delivery.
-
-- Tap **Following** to stop alerts for that session. Following applies to the current session and tab on this phone. A new session in the same tab starts with alerts off.
-- **Turn off notifications** pauses all alerts on the phone, preserving follow choices. **Pause approvals** on desktop affects only approval and question routing.
-- With **Review** access, the session shows tracked files and line counts when you open it and after a turn. The snapshot compares the granted folder with `HEAD` and includes other work in that folder. Tap **Review project changes** to inspect the diff.
-
-<details>
-<summary>Preview turn alerts, changes and conversation history</summary>
-
-<img src="docs/assets/mobile-tracking.png" width="300" alt="A followed phone session with a working tree summary, conversation and follow-up field">
-
-</details>
-
-**Check battery and usage.** On the phone’s **More** screen, expand **Usage limits** to see the latest reported percentages, reset times in your local time zone and laptop charging status. Any paired phone can see these details. Battery readings refresh about every 30 seconds while the phone is connected. The panel hides battery information when macOS or Linux reports no usable laptop battery.
-
-- Codex limits come from new usage records in AgentVan sessions. Claude Code reports its five-hour and weekly windows through its [status line](https://code.claude.com/docs/en/statusline). Launch or resume Claude Code in AgentVan after pairing. This requires `/usr/bin/jq` and `/usr/bin/curl`. AgentVan skips this integration if a user or project status line is already configured.
-- These are snapshots. Check the report time, especially after switching accounts or using another device. Expired windows disappear until the CLI reports again. AgentVan makes no additional provider requests. Gemini and Antigravity limits are unavailable.
-
-<details>
-<summary>Preview battery and provider limits on a phone</summary>
-
-<img src="docs/assets/mobile-usage.png" width="320" alt="Example phone view showing laptop battery, Codex and Claude Code usage percentages and reset times">
-
-</details>
-
-**Continue a session.** In desktop **Settings → Mobile approvals**, choose **Allow Continue** next to a trusted phone. This is off by default, including for phones paired before the upgrade. Refresh the phone if needed. Use **Disable Continue** to remove this access while keeping approvals.
-
-- In a **Ready** Claude Code, Codex, Gemini CLI or Antigravity CLI session, review recent messages, then use **Send message** to reply to the agent or give it the next instruction. Enter up to 1,000 characters on one line. AgentVan checks for an empty prompt and verifies the visible text before submitting it. If the CLI is displaying a dialog, a local draft, or an unfamiliar layout, check the desktop. An unconfirmed message can remain as a draft.
-- For supported Claude Code `AskUserQuestion`, Gemini `ask_user` and Antigravity `ask_question` requests, tap **Answer** and choose options or write your own response. Gemini also supports yes/no and free-text questions. Google CLIs receive the answers as hook feedback and skip the duplicate question dialog. This can appear as a blocked question tool in the transcript. Questions require **Allow Continue** and work independently of the Google tool review setting. Submit all answers together. Questions with previews and plan approvals still need desktop review. For ordinary conversational questions, use **Send message** after the agent finishes its turn.
-- In a **Working** session, select **Stop current turn** and confirm. AgentVan sends Escape when the CLI displays its interrupt hint. The tab stays open and any changes already made remain. Some CLIs restore the interrupted prompt as a draft.
-- Messages and interrupts require a live panel session with working lifecycle hooks. If Gemini shows a system defaults warning, see [Gemini CLI setup](#google-gemini-cli). They use the current CLI permission mode. A request for a changed session or a closed terminal is rejected. **Pause approvals** routes permission requests and structured questions to the desktop. Message and interrupt access is controlled separately per phone.
-
-<details>
-<summary>Preview a follow-up and a multiple-choice question</summary>
-
-<img src="docs/assets/mobile-continue.png" width="300" alt="Recent conversation and a follow-up message in AgentVan on a phone">
-<img src="docs/assets/mobile-question.png" width="300" alt="Two options selected in a Claude Code question">
-
-</details>
-
-**Start a new task.** In desktop **Settings → Mobile approvals**, expand **New tasks** under a trusted phone. Choose a project from recent sessions and click **Allow**. Repeat for each project you want to use. Each phone starts with an empty list. Continue and New tasks are independent.
-
-1. On the phone, tap **Sessions → + New task**. If you just changed access, tap **Refresh choices** or reopen the form.
-2. Choose a project and an installed agent, enter a prompt of up to 4,000 characters and tap **Start task**. AgentVan opens a desktop tab and shows the session on the phone when it connects. Check the desktop for sign-in, project trust or hook review if it takes a while.
-3. Codex starts with workspace write and approval on request. It can edit files and run commands inside the sandbox. Claude Code, Gemini CLI and Antigravity start in manual mode. Continue supports all four CLIs. Enable Google tool reviews separately to review supported calls. Some permissions still require the desktop.
-
-Use **Remove** beside a project to prevent future launches. Existing sessions keep running. The folder sets the starting directory. Agent permissions and CLI configuration determine which files and tools it can use.
-
-<details>
-<summary>Preview a new task on a phone</summary>
-
-<img src="docs/assets/mobile-new-task.png" width="300" alt="AgentVan task form with the project, Codex, a test request and the Start task button">
-
-</details>
-
-**Review a project.** In desktop **Settings → Mobile approvals**, expand **Review** under a trusted phone. Select a project from your session or orchestration history and click **Allow**. Review starts off for every phone. Grant it separately from New tasks and Continue.
-
-- Tap **Review** on the phone and choose a project, or open a matching session and tap **Review project changes**.
-- **Changes** compares the folder with `HEAD`, including staged and unstaged changes across sessions. Tap a file to expand its diff. Use **Refresh** for a new snapshot. The view counts untracked files without showing names or contents. Binary content is hidden and incomplete previews are marked.
-- **Runs** shows up to 30 recent orchestration runs for the selected project. Open a run for task status, acceptance checks, pending decisions and candidate changes when available. Active run details refresh every eight seconds while visible. Make orchestration decisions on desktop.
-
-<details>
-<summary>Preview project changes and a run on a phone</summary>
-
-<img src="docs/assets/mobile-review.png" width="300" alt="A tracked TypeScript file with added and removed lines in the phone review screen">
-<img src="docs/assets/mobile-runs.png" width="300" alt="An orchestration run with two completed tasks, a passed check and a delivery decision waiting on desktop">
-
-</details>
-
-**Back at your desk.** Use **Release all to CLI** to release pending hooks immediately, or **Pause approvals** to keep future prompts local. With a paired device and routing enabled, the CLI can wait up to two minutes even if the phone is offline. Timeouts return control to the CLI with no decision. There is no mobile shell, raw keyboard API or device management route.
-
-**Disconnect.** Revoke a phone in Settings or choose **Disable & revoke all**. Tailscale Serve is configured independently. Remove the forwarding rule you created with `tailscale serve --https=8443 off` (adjust the HTTPS port if needed) before reusing the local port.
-
-## Security
-
-Exposing a web terminal over a network is equivalent to remote code execution. AgentVan enforces strict local-only defaults:
-
-- Binds exclusively to `127.0.0.1` (never `0.0.0.0`).
-- Validates the `Host` header against DNS rebinding attacks.
-- Validates the `Origin` header on HTTP and WebSocket routes to prevent cross-site requests and WebSocket hijacking.
-- Requires an `HttpOnly` cookie carrying the random local secret from `~/.agentvan/token` (`0600`).
-
-For phone access use the [separate mobile listener](#mobile-approvals). Keep port 4777 private. To report a security issue privately, see [SECURITY.md](SECURITY.md).
-
----
-
-## Configuration
-
-| Environment Variable | Default | Description |
-| --- | --- | --- |
-| `AGENTVAN_PORT` | `4777` | Local port the daemon listens on (`127.0.0.1` only) |
-| `AGENTVAN_HOME` | `~/.agentvan` | Directory for `agentvan.db`, `token`, `memory/`, and generated plugin configs |
-| `AGENTVAN_TMUX_SOCKET` | `agentvan` | Dedicated `tmux -L` socket name for panel terminals |
-| `AGENTVAN_SUMMARIES` | `on` | Initial default for automatic background session summaries; set to `off` to start with them disabled (manual summarizing stays available). Overridden by **Settings → Memory & Summaries** once saved |
-| `AGENTVAN_SUMMARY_MODEL` | `haiku` | Initial model for summaries and proposal extraction, and the Claude Code fallback when the Settings model is left blank. Overridden by the CLI/model chosen in **Settings** once saved |
-| `AGENTVAN_EXTRACTION` | `on` | Initial default for automatic memory proposal extraction from summaries; set to `off` to start with it disabled. Overridden by **Settings** once saved |
-| `AGENTVAN_WEB_DIST` | `apps/web/dist` | Path to the built web panel assets served by the daemon |
-
-> **Settings take precedence:** `AGENTVAN_SUMMARIES`, `AGENTVAN_SUMMARY_MODEL`, and `AGENTVAN_EXTRACTION` only seed the defaults. As soon as a value is saved in the panel's Settings, it is stored in `agentvan.db` and wins over the environment variable on every restart.
-
-Summary defaults can also be set in `~/.agentvan/config.json` (environment variables take priority over this file, and saved Settings take priority over both):
-
-```json
-{
-  "summaries": { "auto": true, "model": "haiku", "idleMinutes": 15, "minUserMessages": 2 },
-  "extraction": { "auto": true }
-}
-```
-
-`idleMinutes` is the initial idle threshold before an open session is summarized (also adjustable in Settings); `minUserMessages` is the minimum number of user messages a session needs before it is summarized automatically (file-only).
-
-To attach to a panel terminal directly from an external shell: `tmux -L agentvan attach -t <terminal-id>`.
-
-> **Legacy migration note:** Earlier local builds used `~/.kervan` (`kervan.db`) or `~/.agency` (`agency.db`). On first start, if `~/.agentvan` does not exist yet, the daemon and desktop app automatically migrate your existing data directory to `~/.agentvan`.
-
----
-
-## Design Documentation
-
-Overall roadmap and architectural overview: [PLAN.md](PLAN.md).
-
-| Document | Topic |
+| On your phone | How to get started |
 | --- | --- |
-| [docs/01-adapter-and-event-model.md](docs/01-adapter-and-event-model.md) | Common adapter interface, terminal/session identity, and status state machine |
-| [docs/02-memory-format.md](docs/02-memory-format.md) | Markdown memory file format, directory layout, and built-in memory relation |
-| [docs/03-injection.md](docs/03-injection.md) | Session-start digest budget, ranking, and prompt-time hint design |
-| [docs/04-session-summary.md](docs/04-session-summary.md) | Rolling headless summarization pipeline and secret masking |
-| [docs/05-memory-store.md](docs/05-memory-store.md) | Git-backed memory store, proposal extraction, approval queue, and MCP tools |
-| [docs/06-lean-profile.md](docs/06-lean-profile.md) | Startup context measurements and Full / Lean / Core load profiles |
-| [docs/07-resume-warning.md](docs/07-resume-warning.md) | Prompt-cache expiration detection, handoff summaries, and `/compact` suggestions |
-| [docs/08-context-inspector.md](docs/08-context-inspector.md) | Per-session context breakdown, growth chart, and cold-call detection |
-| [docs/09-settings-management.md](docs/09-settings-management.md) | Atomic project-level `.claude/settings.local.json` load controls |
-| [docs/10-session-load-selection.md](docs/10-session-load-selection.md) | Per-session custom tool, connector, MCP server, and plugin picker |
-| [docs/11-orchestration.md](docs/11-orchestration.md) | Multi-CLI Git worktree orchestration, connected OAuth accounts, and benchmarks |
-| [docs/12-memory-review.md](docs/12-memory-review.md) | Agent-assisted inbox review, evidence, privacy and undo |
-| [docs/13-agentvan-1.md](docs/13-agentvan-1.md) | AgentVan 1.0 roadmap for a chat-first workspace |
-| [docs/14-chat-probe.md](docs/14-chat-probe.md) | Phase 0 experiments with Claude Code and Codex |
-| [docs/15-chat-preview.md](docs/15-chat-preview.md) | Phase 1 Claude Code chat, permissions and reconnect behavior |
-| [docs/16-chat-providers.md](docs/16-chat-providers.md) | Phase 2 Codex, chat notifications and session recovery |
-| [docs/17-chat-workspace.md](docs/17-chat-workspace.md) | Phase 3 changes, context, shell and agent handoff |
-| [docs/18-chat-mobile.md](docs/18-chat-mobile.md) | Phase 4 provider coverage and phone access |
-| [docs/19-chat-release.md](docs/19-chat-release.md) | Phase 5 session defaults, upgrade, rollback and release checks |
+| **Browser or Home Screen web app** | Open the private URL in Safari or Chrome. For iPhone push alerts, add it to the Home Screen before pairing. Enable notifications under **More**. |
+| **iOS and Android companions** | [Build from source](docs/20-mobile-apps.md) for in-app QR scanning, chat switching, dictation and a home screen widget. These are development builds. The 1.1.0 downloads include the desktop apps and CLI. |
 
----
+Each app and browser pairs separately. Use **Needs you** to find pending decisions. For replies in shared chats, choose Claude **Files** or Codex **Local** with manual permissions. Some requests still require your computer.
 
-## Known Limitations
+[Phone setup and troubleshooting](https://barantutal.github.io/AgentVan/support/#pairing) · [Mobile permissions and alerts](docs/guide.md#mobile-approvals) · [Chat sharing](docs/18-chat-mobile.md#share-an-existing-chat-with-a-phone)
 
-- **External sessions have no live status:** Sessions started outside AgentVan are indexed from their transcripts and searchable, but live status requires launching or resuming (`--resume`) them inside the panel.
-- **Permission-grant transition:** Because Claude Code emits no dedicated event when a permission prompt is accepted, pressing `Enter` in the panel terminal optimistically transitions status back to `working`; `Esc` interrupts before output starts are reconciled within a few seconds by the terminal screen watchdog.
-- **Mouse text selection:** `tmux` captures mouse drag selection into copy mode; hold `Option` (`Alt`) to use native browser selection.
-- **Search scope:** Thinking blocks and raw tool outputs are excluded from FTS5 indexing (the index covers user messages, assistant replies, tool names, short tool summaries and saved session summaries). Standalone search terms must be at least 3 characters.
-- **Automatic memory push:** Agents can search and read approved memory via MCP today, while automatic session-start digest injection ([docs/03-injection.md](docs/03-injection.md)) is not yet wired up.
+## Chat
 
----
+Use **Claude Code** or **Codex** for project chats. Type `@` to insert a file path, attach images or text, and review edits in **Changes**. Choose **Queue** for the next turn or **Steer** to guide a running Codex turn. [Chat controls and permissions](docs/guide.md#chat)
 
-## Contributing
+All four agents also run in persistent terminals. Search previous sessions, resume a conversation or run multiple agents in separate Git worktrees.
 
-Contributions, bug reports, and new agent adapter proposals are welcome! Please read [CONTRIBUTING.md](CONTRIBUTING.md) and our [Code of Conduct](CODE_OF_CONDUCT.md) before submitting a pull request.
+<p align="center">
+  <img src="docs/assets/terminal-grid.png" width="960" alt="AgentVan desktop with four agent terminals and a pending approval">
+</p>
 
-## License
+## Documentation
 
-Released under the [MIT License](LICENSE). Bundled variable fonts (`Inter` and `Archivo` under `apps/web/public/fonts/`) are distributed under the [SIL Open Font License 1.1](apps/web/public/fonts/OFL.txt).
+- [Installation, scripts and configuration](docs/guide.md#quick-start) · [Agent setup](docs/guide.md#supported-coding-agents) · [Keyboard shortcuts](docs/guide.md#session-switcher--keyboard-shortcuts)
+- [Memory and session summaries](docs/guide.md#memory--session-summaries) · [Context and token usage](docs/guide.md#spending-fewer-tokens) · [Worktree orchestration](docs/11-orchestration.md)
+- [Upgrade and recovery](docs/19-chat-release.md#upgrade-and-recovery) · [Known limitations](docs/guide.md#known-limitations) · [Security](SECURITY.md) · [Contributing](CONTRIBUTING.md)
+
+AgentVan stores history and memory locally. Your chosen agents can send prompts and files to their providers. Protect your access links, pairing codes and local profile.
+
+[MIT License](LICENSE) · [Font licenses](apps/web/public/fonts/OFL.txt) · [Code of Conduct](CODE_OF_CONDUCT.md)
