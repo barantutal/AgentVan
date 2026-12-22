@@ -1,0 +1,83 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#0c0e12">
+  <meta name="referrer" content="no-referrer">
+  <title>AgentVan · Privacy Policy</title>
+  <meta name="description" content="How the AgentVan mobile apps and phone web interface use, transmit, store and delete data. Learn about permissions, paired devices and privacy choices.">
+  <link rel="canonical" href="https://barantutal.github.io/AgentVan/privacy/">
+  <meta property="og:title" content="AgentVan · Privacy Policy">
+  <meta property="og:description" content="How the AgentVan mobile apps and phone web interface use, transmit, store and delete data. Learn about permissions, paired devices and privacy choices.">
+  <meta property="og:image" content="https://barantutal.github.io/AgentVan/assets/terminal-grid.png">
+  <link rel="icon" href="../assets/logo.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="../site.css">
+</head>
+<body>
+  <a class="skip" href="#main">Skip to content</a>
+  <header>
+    <div class="wrap bar">
+      <a class="brand" href="../"><img src="../assets/logo.svg" width="37" height="37" alt="">AgentVan</a>
+      <nav aria-label="Main">
+        <a href="../">Overview</a>
+        <a href="../support/">Support</a>
+        <a href="../privacy/" aria-current="page">Privacy</a>
+        <a class="git" href="https://github.com/barantutal/AgentVan">GitHub <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M5 19 19 5M5 5h14v14"/></svg></a>
+      </nav>
+    </div>
+  </header>
+  <main class="wrap doc" id="main">
+
+    <p class="eyebrow">AgentVan · Mobile apps and web</p>
+    <h1>Privacy Policy</h1>
+    <p class="lead">This policy covers the AgentVan iOS and Android companions, the phone web interface, their connection to your computer and this project site.</p>
+    <div class="layout">
+      <article>
+        <h2>How AgentVan works</h2>
+        <p>Baran Tutal develops AgentVan. The phone connects to the AgentVan service running on the computer you pair with. You do not create an AgentVan account. AgentVan does not operate a cloud service for your conversations or use advertising or analytics SDKs in the mobile apps.</p>
+        <p>The computer you connect to can receive and retain what you send. Only pair with a computer you trust. If someone else manages it, contact that person about access to its records.</p>
+        <h2>Data used for pairing</h2>
+        <p>The app reads the private HTTPS address and one-time code from a QR code or your manual input. The camera is optional. Scanning runs on the device. AgentVan does not save or upload camera frames. The app saves the server address and sends the pairing code and device name to your computer when you confirm pairing.</p>
+        <p>The phone stores a secure authentication cookie. Your computer stores a hash of the token, a device identifier, name, pairing time, permissions and followed items. This lets it recognize the phone and enforce access. Connections use HTTPS over your private Tailscale network. Tailscale handles network and device information under its <a href="https://tailscale.com/privacy-policy">privacy policy</a>.</p>
+        <h2>Conversations, files and activity</h2>
+        <p>The paired computer supplies session and chat history, agent output, approval requests, project names, file changes, task status, battery and usage information. The data you can view and the actions you can take depend on the computer’s settings and grants.</p>
+        <p>Messages, answers, approvals, tasks and files you choose to attach go to the paired computer. Coding agents can send prompts, files and project context to their configured providers, including Anthropic, OpenAI or Google. Their processing and retention depend on your provider, account and settings. Check those terms before sharing sensitive material.</p>
+        <h2>Optional features and permissions</h2>
+        <p><strong>Dictation.</strong> iOS requests microphone and speech recognition access and requires on-device recognition. Android invokes the system speech service and requests offline recognition. Android or browser speech services may process audio remotely. AgentVan adds recognized text to a draft for review and does not store audio recordings.</p>
+        <p><strong>Widgets.</strong> The app shares the last sync time and counts of working chats and pending decisions with the widget on the same device. These may be visible to someone who can see your home screen.</p>
+        <p><strong>Browser notifications.</strong> If you enable web push, your computer stores the browser’s push subscription. Browser push services deliver generic alerts with identifiers for the relevant item. Message text and file contents are excluded. Disable alerts in the web app or browser settings.</p>
+        <h2 id="deletion">Storage, retention and deletion</h2>
+        <p><strong>Pairing.</strong> Codes last up to five minutes. A pairing cookie is valid for up to 90 days unless revoked earlier. Expired records can remain on the computer until its device list is updated. Use <strong>Settings → Mobile approvals → Revoke</strong> on the computer to invalidate a device and remove its pairing record.</p>
+        <p><strong>Phone.</strong> Drafts and queued messages are held in page memory and clear on reload or close. The server address, local settings, pinned chat identifiers, cached site data and widget summary may last until cleared. Choose <strong>Disconnect</strong> in the native app to clear the connection and widget data. For browser access, clear the site’s data separately. You can withdraw camera, microphone and speech permissions in system settings.</p>
+        <p><strong>Computer.</strong> Disconnecting does not delete conversations, attachments, transcripts, indexes, memory records or backups. These may remain until you or the computer administrator remove them from the local AgentVan profile, agent history, projects and backups. Provider-held records are managed separately through your provider.</p>
+        <h2>This site and support</h2>
+        <p>This site is hosted on GitHub Pages. GitHub logs visitor IP addresses for security. See the <a href="https://docs.github.com/en/site-policy/privacy-policies/github-general-privacy-statement">GitHub Privacy Statement</a>. This site adds no analytics or advertising cookies.</p>
+        <p>If you email support, the developer and email service process your address and message to answer your request. Support correspondence is kept as needed to handle the request and any required legal obligations. Contact the developer to request access, correction or deletion. Public GitHub issues are visible to others and subject to GitHub’s policies. Never include secrets or pairing codes.</p>
+        <h2>Policy updates</h2>
+        <p>Changes will appear on this page with a revised date. For privacy questions or requests, email <a href="mailto:bilgi@barantutal.com.tr">bilgi@barantutal.com.tr</a>.</p>
+      </article>
+      <aside aria-label="Privacy contact">
+        <h2>Privacy contact</h2>
+        <p>Baran Tutal<br>AgentVan developer</p>
+        <p><a href="mailto:bilgi@barantutal.com.tr">bilgi@barantutal.com.tr</a></p>
+        <hr>
+        <p>Last updated<br><strong>December 22, 2026</strong></p>
+        <p><a href="#deletion">Retention and deletion ↓</a></p>
+        <p><a href="../support/">Get support →</a></p>
+      </aside>
+    </div>
+  </main>
+  <footer>
+    <div class="wrap foot">
+      <span>© 2026 Baran Tutal and contributors</span>
+      <div>
+        <a href="../support/">Support</a>
+        <a href="../privacy/">Privacy Policy</a>
+        <a href="https://github.com/barantutal/AgentVan/blob/main/LICENSE">MIT License</a>
+        <a href="https://github.com/barantutal/AgentVan">GitHub</a>
+      </div>
+    </div>
+  </footer>
+</body>
+</html>

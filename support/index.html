@@ -1,0 +1,99 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#0c0e12">
+  <meta name="referrer" content="no-referrer">
+  <title>AgentVan · Support</title>
+  <meta name="description" content="Get help with AgentVan on desktop, browser, iPhone and Android. Contact the developer, pair a phone, troubleshoot Tailscale and manage device access.">
+  <link rel="canonical" href="https://barantutal.github.io/AgentVan/support/">
+  <meta property="og:title" content="AgentVan · Support">
+  <meta property="og:description" content="Get help with AgentVan on desktop, browser, iPhone and Android. Contact the developer, pair a phone, troubleshoot Tailscale and manage device access.">
+  <meta property="og:image" content="https://barantutal.github.io/AgentVan/assets/terminal-grid.png">
+  <link rel="icon" href="../assets/logo.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="../site.css">
+</head>
+<body>
+  <a class="skip" href="#main">Skip to content</a>
+  <header>
+    <div class="wrap bar">
+      <a class="brand" href="../"><img src="../assets/logo.svg" width="37" height="37" alt="">AgentVan</a>
+      <nav aria-label="Main">
+        <a href="../">Overview</a>
+        <a href="../support/" aria-current="page">Support</a>
+        <a href="../privacy/">Privacy</a>
+        <a class="git" href="https://github.com/barantutal/AgentVan">GitHub <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M5 19 19 5M5 5h14v14"/></svg></a>
+      </nav>
+    </div>
+  </header>
+  <main class="wrap doc" id="main">
+
+    <p class="eyebrow">AgentVan support</p>
+    <h1>How can we help?</h1>
+    <p class="lead">Find setup instructions and common fixes, or contact the developer for help with the desktop app, web dashboard or mobile companion.</p>
+    <div class="layout">
+      <article>
+        <h2 id="pairing">Pair a phone</h2>
+        <ol>
+          <li>Install <a href="https://github.com/barantutal/AgentVan#quick-start">AgentVan on your computer</a>. Keep it running and join the same private Tailscale network on both devices.</li>
+          <li>Open <strong>Settings → Mobile approvals</strong> on your computer. Follow the <a href="https://github.com/barantutal/AgentVan#mobile-approvals">Tailscale Serve instructions</a> to enable private access. Choose <strong>Pair phone</strong>.</li>
+          <li>In the iOS or Android app, tap <strong>Scan QR code</strong>. Alternatively, select <strong>Enter URL manually</strong> and enter the full HTTPS address including its port. You can also open that address in a phone browser.</li>
+          <li>Check the address and device name, enter the eight-digit code if needed and tap <strong>Pair this device</strong>. Each browser and app needs its own code.</li>
+        </ol>
+        <h2>Common questions</h2>
+        <details>
+          <summary>Why can’t I connect to my computer?</summary>
+          <p>Wake your computer, check that AgentVan is running and confirm both devices are online in Tailscale. Open the exact private HTTPS address from Mobile approvals in the phone browser. If it fails there too, check Tailscale Serve and network permissions. Keep the desktop dashboard private.</p>
+        </details>
+        <details>
+          <summary>Why won’t the QR code work?</summary>
+          <p>Scan the code under <strong>Pair phone</strong> on your computer. A chat link is for an already paired device. Pairing codes expire after five minutes, one successful pairing or five failed attempts. Select <strong>New code</strong> and try again. Use manual entry if the camera is unavailable.</p>
+        </details>
+        <details>
+          <summary>Where are my chats and reply controls?</summary>
+          <p>In Mobile approvals, find your phone, expand <strong>Chats</strong> and allow the exact project folder. Enable <strong>Allow Continue</strong> on a trusted device to reply in eligible chats. Some approvals still require the computer.</p>
+        </details>
+        <details>
+          <summary>Can I keep using the web app?</summary>
+          <p>Yes. The companion and browser pair separately. For push alerts, pair the web app and enable notifications under <strong>More</strong>. On iPhone, add the site to the Home Screen in Safari and open it from there before pairing for alerts.</p>
+        </details>
+        <details>
+          <summary>What happens if I go offline?</summary>
+          <p>When offered, queue up to ten texts while the page stays open. Bring it to the foreground after reconnecting. Reloading or closing clears pending messages. If delivery is uncertain, check the chat before resending. The widget shows counts from the last foreground sync.</p>
+        </details>
+        <details>
+          <summary>How do I remove a device or clear my data?</summary>
+          <p>On your computer, go to <strong>Settings → Mobile approvals</strong> and choose <strong>Revoke</strong> beside the phone, especially if it is lost. On the phone, select <strong>Disconnect</strong> in the app or clear the site’s browser data. Read about <a href="../privacy/#deletion">storage and deletion</a>.</p>
+        </details>
+        <details>
+          <summary>Why is dictation unavailable?</summary>
+          <p>Open a writable chat and check microphone and speech permissions. iOS requires on-device speech recognition for your language. Android needs a speech service. You can always type your message instead.</p>
+        </details>
+      </article>
+      <aside aria-label="Contact">
+        <h2>Contact support</h2>
+        <p>Reach Baran Tutal, the developer of AgentVan, for help, feedback or privacy requests.</p>
+        <p><a href="mailto:bilgi@barantutal.com.tr">bilgi@barantutal.com.tr</a></p>
+        <a class="btn primary" href="mailto:bilgi@barantutal.com.tr?subject=AgentVan%20support">Email support ↗</a>
+        <hr>
+        <p>Include the app version, device, operating system and steps to reproduce the problem.</p>
+        <p>Leave out QR codes, private URLs, tokens, source code and chat transcripts.</p>
+        <p><a href="https://github.com/barantutal/AgentVan/issues/new/choose">Open a public issue ↗</a></p>
+        <p>For security issues, email the developer privately.</p>
+      </aside>
+    </div>
+  </main>
+  <footer>
+    <div class="wrap foot">
+      <span>© 2026 Baran Tutal and contributors</span>
+      <div>
+        <a href="../support/">Support</a>
+        <a href="../privacy/">Privacy Policy</a>
+        <a href="https://github.com/barantutal/AgentVan/blob/main/LICENSE">MIT License</a>
+        <a href="https://github.com/barantutal/AgentVan">GitHub</a>
+      </div>
+    </div>
+  </footer>
+</body>
+</html>

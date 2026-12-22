@@ -1,0 +1,86 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#0c0e12">
+  <meta name="referrer" content="no-referrer">
+  <title>AgentVan · A local dashboard for coding agents</title>
+  <meta name="description" content="Run Claude Code, Codex, Gemini CLI and Antigravity CLI from a local dashboard. Follow sessions and review approvals from your phone over Tailscale.">
+  <link rel="canonical" href="https://barantutal.github.io/AgentVan/">
+  <meta property="og:title" content="AgentVan · A local dashboard for coding agents">
+  <meta property="og:description" content="Run Claude Code, Codex, Gemini CLI and Antigravity CLI from a local dashboard. Follow sessions and review approvals from your phone over Tailscale.">
+  <meta property="og:image" content="https://barantutal.github.io/AgentVan/assets/terminal-grid.png">
+  <link rel="icon" href="./assets/logo.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="./site.css">
+</head>
+<body>
+  <a class="skip" href="#main">Skip to content</a>
+  <header>
+    <div class="wrap bar">
+      <a class="brand" href="./"><img src="./assets/logo.svg" width="37" height="37" alt="">AgentVan</a>
+      <nav aria-label="Main">
+        <a href="./" aria-current="page">Overview</a>
+        <a href="./support/">Support</a>
+        <a href="./privacy/">Privacy</a>
+        <a class="git" href="https://github.com/barantutal/AgentVan">GitHub <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M5 19 19 5M5 5h14v14"/></svg></a>
+      </nav>
+    </div>
+  </header>
+  <main class="wrap" id="main">
+
+    <section class="hero" aria-labelledby="intro">
+      <div>
+        <p class="eyebrow">Open source · Local first</p>
+        <h1 id="intro">Your agents.<br><em>One dashboard.</em></h1>
+        <p class="lead">Run coding agents side by side on your computer. Search past conversations, review code changes and respond to approvals from your phone.</p>
+        <div class="actions">
+          <a class="btn primary" href="https://github.com/barantutal/AgentVan/releases/latest">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M12 2v13m-6-6 6 6 6-6M4 16v5h16v-5"/></svg>
+            Get AgentVan
+          </a>
+          <a class="btn" href="https://github.com/barantutal/AgentVan#quick-start">Setup guide</a>
+        </div>
+      </div>
+      <figure class="stage">
+        <div class="screen">
+          <div class="chrome" aria-hidden="true"><i></i><i></i><i></i></div>
+          <img src="assets/terminal-grid.png" width="2720" height="1656" alt="Four live terminals in the AgentVan desktop dashboard with one approval waiting">
+        </div>
+        <img class="phone" src="assets/mobile-approval.png" width="375" height="812" alt="AgentVan phone view asking for permission to run a test">
+      </figure>
+    </section>
+    <div class="providers">
+      <small>Works with</small>
+      <span><img src="assets/providers/claudecode.svg" width="28" height="28" alt="">Claude Code</span>
+      <span><img src="assets/providers/codex.svg" width="28" height="28" alt="">Codex</span>
+      <span><img src="assets/providers/gemini.svg" width="28" height="28" alt="">Gemini CLI</span>
+      <span><img src="assets/providers/antigravity.svg" width="28" height="28" alt="">Antigravity CLI</span>
+    </div>
+    <section class="tour" aria-labelledby="mobile">
+      <figure class="device"><img class="phone" src="assets/mobile-chats.png" loading="lazy" width="390" height="844" alt="AgentVan chats on a phone with a question waiting for an answer"></figure>
+      <div>
+        <p class="eyebrow">Mobile access</p>
+        <h2 id="mobile">Step away from your desk.<br>Keep the session running.</h2>
+        <ol class="steps">
+          <li data-n="01"><b>Connect your devices</b>Keep AgentVan running on your computer and connect your phone to the same private Tailscale network.</li>
+          <li data-n="02"><b>Pair your phone</b>Open Mobile approvals in Settings and choose Pair phone. Scan the QR code with the companion app or use your phone browser.</li>
+          <li data-n="03"><b>Choose what to share</b>Pick a folder to follow its chats. Enable Continue for a trusted device when you want to send replies.</li>
+        </ol>
+        <a class="more" href="support/#pairing">Phone setup and troubleshooting <span aria-hidden="true">→</span></a>
+      </div>
+    </section>
+  </main>
+  <footer>
+    <div class="wrap foot">
+      <span>© 2026 Baran Tutal and contributors</span>
+      <div>
+        <a href="./support/">Support</a>
+        <a href="./privacy/">Privacy Policy</a>
+        <a href="https://github.com/barantutal/AgentVan/blob/main/LICENSE">MIT License</a>
+        <a href="https://github.com/barantutal/AgentVan">GitHub</a>
+      </div>
+    </div>
+  </footer>
+</body>
+</html>
