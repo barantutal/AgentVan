@@ -1,6 +1,6 @@
 import { Fragment, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { phoneChatText, type ChatAnswer, type PhoneChatRequest, type PhoneChat, type PhoneChatPage } from '@agentvan/shared';
-import { agents, api, PhoneError, Unpaired } from './api.ts';
+import { agents, api, isDemo, PhoneError, Unpaired } from './api.ts';
 import { Markdown } from '../src/components/Markdown.tsx';
 import { mergeChatPage, quoteText, selectionOrMessage } from '../src/chatTools.ts';
 import { FileInput, payload } from '../src/components/AnswerFiles.tsx';
@@ -187,7 +187,7 @@ export function ChatDetail({
   const live = chat.status === 'working' && page?.turnId === chat.turnId && !fallback;
   useEffect(() => {
     if (!live) return;
-    if (!window.EventSource) {
+    if (isDemo || !window.EventSource) {
       setFallback(true);
       return;
     }

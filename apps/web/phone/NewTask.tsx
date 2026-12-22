@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { phoneChatText, type PhoneChatOptions, type PhoneTaskOptions } from '@agentvan/shared';
 import { FileInput, payload, type DraftFile } from '../src/components/AnswerFiles.tsx';
 import { Dictation } from './Dictation.tsx';
-import { agents, api, PhoneError } from './api.ts';
+import { agents, api, isDemo, PhoneError } from './api.ts';
 
 export function NewTask({
   offline,
@@ -162,14 +162,14 @@ export function NewTask({
             placeholder="What should the agent work on?"
           />}
           {chat && phoneChatText(prompt) === undefined && <p>Use plain text without CLI commands.</p>}
-          <p>
+          {isDemo ? <p>Simulated locally. No files are sent and no commands run.</p> : <p>
             {chat
               ? 'Starts a conversation on your computer. Review proposed edits here or on desktop.'
               : agent === 'codex'
                 ? 'Codex can edit files and run commands in the workspace. It requests approval as needed.'
                 : 'Opens a new desktop tab with manual permissions.'}
             {!['claude-code', 'codex'].includes(agent) && ' Some approvals may require the desktop.'}
-          </p>
+          </p>}
         </div>
       )}
       {error && <aside role="alert">{error}</aside>}

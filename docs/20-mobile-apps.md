@@ -2,11 +2,19 @@
 
 The iOS and Android apps are development builds. Native screens handle connection setup, chat switching, dictation and widgets. A same-origin WKWebView or Android WebView runs the phone interface served by your computer. This keeps pairing, drafts, file uploads and permission decisions on the existing phone protocol. Run a daemon with the updated phone build.
 
+## Try the iOS demo
+
+The demo is available in iOS 1.1.0 build 3. Build from this checkout. The published `v1.1.0` source tag contains build 2, which predates the demo.
+
+On the iPhone or iPad connection screen, tap **Try Demo**. The sample workspace runs offline without an account, computer or Tailscale. Answer **Plan offline search**, approve or reject the test command in **Atlas**, then open **Sessions** to see the result. In **Review**, inspect changed files and the sample run. You can also start a chat, send a follow-up or try dictation.
+
+Replies and actions are simulated. The demo never runs commands or sends messages and files to a server. **Exit Demo** discards the temporary workspace and returns to pairing. The demo does not update the widget or save a server address.
+
 ## Build and connect
 
 Find [Support](https://barantutal.github.io/AgentVan/support/) and the [Privacy Policy](https://barantutal.github.io/AgentVan/privacy/) on the connection screen. After connecting, use the network menu on iOS or **More** in the Android toolbar. These links open in your browser.
 
-- **iOS 17 or later** — Open `apps/ios/AgentVan.xcodeproj` in Xcode 26 or later for Icon Composer support. Choose the AgentVan scheme. For a physical device, create `apps/ios/Signing.local.xcconfig` with `DEVELOPMENT_TEAM = YOUR_TEAM_ID` and `AGENTVAN_BUNDLE = your.unique.bundle` on separate lines. Git ignores this file. Both targets use these settings. Register the matching `group.<bundle>` App Group for both targets. Run the app and add Chat activity from the widget gallery.
+- **iOS 17 or later** — Run `npm ci` with Node.js 22+ at the repository root. Xcode builds the offline demo from the phone UI. If Node is installed through a version manager, set `NODE_BINARY` in `apps/ios/Signing.local.xcconfig` to its absolute path. Open `apps/ios/AgentVan.xcodeproj` in Xcode 26 or later for Icon Composer support. Choose the AgentVan scheme. For a physical device, use `apps/ios/Signing.local.xcconfig` with `DEVELOPMENT_TEAM = YOUR_TEAM_ID` and `AGENTVAN_BUNDLE = your.unique.bundle` on separate lines. Git ignores this file. The app and widget use these settings. Register the matching `group.<bundle>` App Group for both targets. Run the app and add Chat activity from the widget gallery.
 - **Android 8 or later** — Open `apps/android` as a project in Android Studio with SDK 35, JDK 17 and Gradle 8.11.1. Build and run the application module. Add Chat activity from the launcher widget picker.
 
 1. Connect both devices to your tailnet. In desktop **Settings → Mobile approvals**, enable the private listener and choose **Pair phone**.
@@ -28,5 +36,13 @@ Each successful status refresh can dispatch one waiting entry. A changed turn or
 Open an editable message and choose **Dictate** or the microphone. Review the draft before sending. iOS requires on-device speech support for the current language. Android requests the system speech recognizer and prefers offline processing. Android or browser providers may process audio online. Use keyboard input if dictation is unavailable. Changing conversations discards late results.
 
 ## Verification
+
+On a clean iOS simulator, run the **AgentVanUITests** scheme to check demo entry, approval, exit and reset. From the repository root, use an installed simulator name and a separate bundle identifier to keep test data isolated.
+
+```sh
+xcodebuild test -project apps/ios/AgentVan.xcodeproj -scheme AgentVanUITests \
+  -destination 'platform=iOS Simulator,name=iPhone 17' -parallel-testing-enabled NO \
+  AGENTVAN_BUNDLE=org.agentvan.demo.uitest NODE_BINARY="$(command -v node)"
+```
 
 Run `npm run check` and build both app targets. Test with a disposable pairing and a shared test folder. Disconnect the network, queue a text, then reconnect and verify a single delivery. Repeat with a turn change and with a revoked grant. Check microphone denial, cancelling dictation, widget freshness and disconnect cleanup on physical devices before distribution.

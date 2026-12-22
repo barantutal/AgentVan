@@ -3,6 +3,7 @@
 <plist version="1.0">
 <dict>
 <key>AgentVanGroup</key><string>$(AGENTVAN_GROUP)</string>
+<key>CFBundleDisplayName</key><string>Chat activity</string>
 <key>NSExtension</key>
 <dict><key>NSExtensionPointIdentifier</key><string>com.apple.widgetkit-extension</string></dict>
 </dict>
