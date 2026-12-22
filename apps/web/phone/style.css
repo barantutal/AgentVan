@@ -676,6 +676,30 @@ nav b {
   border: 0;
   padding-inline: 0 14px;
 }
+.thread .offline-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin: 0 0 4px;
+  padding: 0 10px;
+  font-size: 13px;
+}
+.thread .offline-banner button {
+  width: auto;
+  min-height: 44px;
+  margin: 0;
+  padding: 6px;
+}
+.thread .outbox {
+  margin: 0;
+  max-height: 32dvh;
+  overflow: auto;
+  font-size: 13px;
+}
+.outbox summary { color: var(--lime); padding: 12px 0; }
+.outbox section { margin: 8px 0; }
+.outbox p { white-space: pre-wrap; }
+.answer-files [aria-pressed=true] { color: var(--lime); }
 .thread-title {
   color: var(--muted);
   font-size: 13px;

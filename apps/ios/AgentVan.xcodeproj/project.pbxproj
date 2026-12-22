@@ -1,0 +1,281 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {};
+	objectVersion = 56;
+	objects = {
+		000000000000000000000022 /* AppIcon.icon */ = {isa = PBXFileReference; path = AppIcon.icon; sourceTree = "<group>"; lastKnownFileType = folder.iconcomposer.icon; };
+		000000000000000000000023 /* Assets.xcassets */ = {isa = PBXFileReference; path = Assets.xcassets; sourceTree = "<group>"; lastKnownFileType = folder.assetcatalog; };
+		000000000000000000000024 /* AppIcon */ = {isa = PBXBuildFile; fileRef = 000000000000000000000022; };
+		000000000000000000000025 /* App assets */ = {isa = PBXBuildFile; fileRef = 000000000000000000000023; };
+		000000000000000000000026 /* Widget assets */ = {isa = PBXBuildFile; fileRef = 000000000000000000000023; };
+		000000000000000000000027 /* App resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (000000000000000000000024, 000000000000000000000025,);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		000000000000000000000028 /* Widget resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (000000000000000000000026,);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		000000000000000000000006 /* Project */ = {
+			isa = PBXProject;
+			buildConfigurationList = 000000000000000000000001;
+			compatibilityVersion = "Xcode 14.0";
+			developmentRegion = en;
+			knownRegions = (en, Base);
+			mainGroup = 000000000000000000000002;
+			productRefGroup = 000000000000000000000003;
+			projectDirPath = "";
+			targets = (000000000000000000000004 /* AgentVan */, 000000000000000000000005 /* ActivityWidget */,);
+		};
+		000000000000000000000002 /* Files */ = {
+			isa = PBXGroup;
+			sourceTree = "<group>";
+			children = (000000000000000000000007 /* AgentVan.swift */, 000000000000000000000008 /* Shared.swift */, 000000000000000000000009 /* ActivityWidget.swift */, 00000000000000000000000A /* AgentVan.plist */, 00000000000000000000000B /* ActivityWidget.plist */, 00000000000000000000000C /* Shared.entitlements */, 000000000000000000000021 /* Signing.xcconfig */, 000000000000000000000022 /* AppIcon.icon */, 000000000000000000000023 /* Assets.xcassets */, 000000000000000000000003 /* Products */,);
+		};
+		000000000000000000000021 /* Signing.xcconfig */ = {
+			isa = PBXFileReference;
+			path = Signing.xcconfig;
+			sourceTree = "<group>";
+			lastKnownFileType = text.xcconfig;
+		};
+		000000000000000000000003 /* Products */ = {
+			isa = PBXGroup;
+			sourceTree = "<group>";
+			name = Products;
+			children = (00000000000000000000000D /* AgentVan.app */, 00000000000000000000000E /* ActivityWidget.appex */,);
+		};
+		000000000000000000000007 /* AgentVan.swift */ = {
+			isa = PBXFileReference;
+			path = AgentVan.swift;
+			sourceTree = "<group>";
+			lastKnownFileType = sourcecode.swift;
+		};
+		000000000000000000000008 /* Shared.swift */ = {
+			isa = PBXFileReference;
+			path = Shared.swift;
+			sourceTree = "<group>";
+			lastKnownFileType = sourcecode.swift;
+		};
+		000000000000000000000009 /* ActivityWidget.swift */ = {
+			isa = PBXFileReference;
+			path = ActivityWidget.swift;
+			sourceTree = "<group>";
+			lastKnownFileType = sourcecode.swift;
+		};
+		00000000000000000000000A /* AgentVan.plist */ = {
+			isa = PBXFileReference;
+			path = AgentVan.plist;
+			sourceTree = "<group>";
+			lastKnownFileType = text.plist.xml;
+		};
+		00000000000000000000000B /* ActivityWidget.plist */ = {
+			isa = PBXFileReference;
+			path = ActivityWidget.plist;
+			sourceTree = "<group>";
+			lastKnownFileType = text.plist.xml;
+		};
+		00000000000000000000000C /* Shared.entitlements */ = {
+			isa = PBXFileReference;
+			path = Shared.entitlements;
+			sourceTree = "<group>";
+			lastKnownFileType = text.plist.xml;
+		};
+		00000000000000000000000D /* AgentVan.app */ = {
+			isa = PBXFileReference;
+			path = AgentVan.app;
+			sourceTree = BUILT_PRODUCTS_DIR;
+			explicitFileType = wrapper.application;
+		};
+		000000000000000000000004 /* AgentVan */ = {
+			isa = PBXNativeTarget;
+			name = AgentVan;
+			buildConfigurationList = 00000000000000000000000F;
+			buildPhases = (000000000000000000000010 /* AgentVan sources */, 000000000000000000000027 /* Resources */, 000000000000000000000011 /* Embed extension */,);
+			dependencies = (000000000000000000000012 /* Dependency */,);
+			productName = AgentVan;
+			productReference = 00000000000000000000000D;
+			productType = "com.apple.product-type.application";
+		};
+		000000000000000000000013 /* AgentVan AgentVan.swift */ = {
+			isa = PBXBuildFile;
+			fileRef = 000000000000000000000007;
+		};
+		000000000000000000000014 /* AgentVan Shared.swift */ = {
+			isa = PBXBuildFile;
+			fileRef = 000000000000000000000008;
+		};
+		000000000000000000000010 /* AgentVan sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (000000000000000000000013 /* AgentVan AgentVan.swift */, 000000000000000000000014 /* AgentVan Shared.swift */,);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		00000000000000000000000E /* ActivityWidget.appex */ = {
+			isa = PBXFileReference;
+			path = ActivityWidget.appex;
+			sourceTree = BUILT_PRODUCTS_DIR;
+			explicitFileType = "wrapper.app-extension";
+		};
+		000000000000000000000005 /* ActivityWidget */ = {
+			isa = PBXNativeTarget;
+			name = ActivityWidget;
+			buildConfigurationList = 000000000000000000000015;
+			buildPhases = (000000000000000000000016 /* ActivityWidget sources */, 000000000000000000000028 /* Resources */,);
+			dependencies = ();
+			productName = ActivityWidget;
+			productReference = 00000000000000000000000E;
+			productType = "com.apple.product-type.app-extension";
+		};
+		000000000000000000000017 /* ActivityWidget ActivityWidget.swift */ = {
+			isa = PBXBuildFile;
+			fileRef = 000000000000000000000009;
+		};
+		000000000000000000000018 /* ActivityWidget Shared.swift */ = {
+			isa = PBXBuildFile;
+			fileRef = 000000000000000000000008;
+		};
+		000000000000000000000016 /* ActivityWidget sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (000000000000000000000017 /* ActivityWidget ActivityWidget.swift */, 000000000000000000000018 /* ActivityWidget Shared.swift */,);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		000000000000000000000012 /* Dependency */ = {
+			isa = PBXTargetDependency;
+			target = 000000000000000000000005;
+			targetProxy = 000000000000000000000019;
+		};
+		000000000000000000000019 /* Proxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 000000000000000000000006;
+			proxyType = 1;
+			remoteGlobalIDString = 000000000000000000000005;
+			remoteInfo = ActivityWidget;
+		};
+		00000000000000000000001A /* Embed widget */ = {
+			isa = PBXBuildFile;
+			fileRef = 00000000000000000000000E;
+			settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); };
+		};
+		000000000000000000000011 /* Embed extension */ = {
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = 2147483647;
+			dstPath = "";
+			dstSubfolderSpec = 13;
+			files = (00000000000000000000001A /* Embed widget */,);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		00000000000000000000001B /* Project Debug */ = {
+			isa = XCBuildConfiguration;
+			baseConfigurationReference = 000000000000000000000021 /* Signing.xcconfig */;
+			name = Debug;
+			buildSettings = {
+				CODE_SIGN_STYLE = Automatic;
+				AGENTVAN_GROUP = "group.$(AGENTVAN_BUNDLE)";
+				SDKROOT = iphoneos;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				SWIFT_VERSION = 5.0;
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+				CLANG_ENABLE_MODULES = YES;
+				MARKETING_VERSION = 1.0;
+				CURRENT_PROJECT_VERSION = 1;
+			};
+		};
+		00000000000000000000001C /* Project Release */ = {
+			isa = XCBuildConfiguration;
+			baseConfigurationReference = 000000000000000000000021 /* Signing.xcconfig */;
+			name = Release;
+			buildSettings = {
+				CODE_SIGN_STYLE = Automatic;
+				AGENTVAN_GROUP = "group.$(AGENTVAN_BUNDLE)";
+				SDKROOT = iphoneos;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				SWIFT_VERSION = 5.0;
+				SWIFT_OPTIMIZATION_LEVEL = "-O";
+				CLANG_ENABLE_MODULES = YES;
+				MARKETING_VERSION = 1.0;
+				CURRENT_PROJECT_VERSION = 1;
+			};
+		};
+		000000000000000000000001 /* Project configurations */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (00000000000000000000001B /* Project Debug */, 00000000000000000000001C /* Project Release */,);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		00000000000000000000001D /* AgentVan Debug */ = {
+			isa = XCBuildConfiguration;
+			name = Debug;
+			buildSettings = {
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				PRODUCT_BUNDLE_IDENTIFIER = "$(AGENTVAN_BUNDLE)";
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = AgentVan.plist;
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_ENTITLEMENTS = Shared.entitlements;
+				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks @executable_path/../../Frameworks";
+			};
+		};
+		00000000000000000000001E /* AgentVan Release */ = {
+			isa = XCBuildConfiguration;
+			name = Release;
+			buildSettings = {
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				PRODUCT_BUNDLE_IDENTIFIER = "$(AGENTVAN_BUNDLE)";
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = AgentVan.plist;
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_ENTITLEMENTS = Shared.entitlements;
+				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks @executable_path/../../Frameworks";
+			};
+		};
+		00000000000000000000000F /* AgentVan configurations */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (00000000000000000000001D /* AgentVan Debug */, 00000000000000000000001E /* AgentVan Release */,);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		00000000000000000000001F /* ActivityWidget Debug */ = {
+			isa = XCBuildConfiguration;
+			name = Debug;
+			buildSettings = {
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				PRODUCT_BUNDLE_IDENTIFIER = "$(AGENTVAN_BUNDLE).activity";
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = ActivityWidget.plist;
+				CODE_SIGN_ENTITLEMENTS = Shared.entitlements;
+				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks @executable_path/../../Frameworks";
+				SKIP_INSTALL = YES;
+				APPLICATION_EXTENSION_API_ONLY = YES;
+			};
+		};
+		000000000000000000000020 /* ActivityWidget Release */ = {
+			isa = XCBuildConfiguration;
+			name = Release;
+			buildSettings = {
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				PRODUCT_BUNDLE_IDENTIFIER = "$(AGENTVAN_BUNDLE).activity";
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = ActivityWidget.plist;
+				CODE_SIGN_ENTITLEMENTS = Shared.entitlements;
+				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks @executable_path/../../Frameworks";
+				SKIP_INSTALL = YES;
+				APPLICATION_EXTENSION_API_ONLY = YES;
+			};
+		};
+		000000000000000000000015 /* ActivityWidget configurations */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (00000000000000000000001F /* ActivityWidget Debug */, 000000000000000000000020 /* ActivityWidget Release */,);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+	};
+	rootObject = 000000000000000000000006;
+}

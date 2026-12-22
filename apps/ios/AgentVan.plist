@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+<key>AgentVanGroup</key><string>$(AGENTVAN_GROUP)</string>
+<key>CFBundleURLTypes</key>
+<array><dict><key>CFBundleURLSchemes</key><array><string>agentvan</string></array></dict></array>
+<key>UILaunchScreen</key><dict>
+    <key>UIImageName</key><string>AgentVan</string>
+    <key>UIColorName</key><string>LaunchBackground</string>
+</dict>
+<key>NSCameraUsageDescription</key><string>Scan the Pair phone QR code on your computer to fill in the private server address and pairing code.</string>
+<key>UISupportedInterfaceOrientations~ipad</key>
+<array>
+    <string>UIInterfaceOrientationPortrait</string>
+    <string>UIInterfaceOrientationPortraitUpsideDown</string>
+    <string>UIInterfaceOrientationLandscapeLeft</string>
+    <string>UIInterfaceOrientationLandscapeRight</string>
+</array>
+<key>UIApplicationSceneManifest</key><dict><key>UIApplicationSupportsMultipleScenes</key><false/></dict>
+<key>NSMicrophoneUsageDescription</key><string>Dictate text into a chat draft.</string>
+<key>NSSpeechRecognitionUsageDescription</key><string>Turn speech into draft text for your review.</string>
+</dict>
+</plist>

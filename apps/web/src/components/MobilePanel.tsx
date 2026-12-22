@@ -286,7 +286,8 @@ export function MobilePanel() {
                 className="shrink-0"
               />
               <div>
-                Scan to open. Add to Home Screen first on iPhone, then open the app and enter this code.
+                In the AgentVan app, tap <b>Scan QR code</b>. For browser alerts on iPhone, add the site to
+                your Home Screen first, then open it and enter this code.
                 <div className="font-mono text-lg tracking-wider text-text">{invite.code}</div>
                 One use · valid for 5 minutes
               </div>

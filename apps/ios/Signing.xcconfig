@@ -1,0 +1,2 @@
+AGENTVAN_BUNDLE = tr.com.barantutal.agentvan
+#include? "Signing.local.xcconfig"

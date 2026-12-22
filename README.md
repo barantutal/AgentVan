@@ -2,6 +2,8 @@
 
 # AgentVan
 
+[Website](https://barantutal.github.io/AgentVan/) · [Support](https://barantutal.github.io/AgentVan/support/) · [Privacy Policy](https://barantutal.github.io/AgentVan/privacy/)
+
 A local-first control panel, cross-session memory engine, and Git worktree orchestrator for coding agents (**Claude Code**, **OpenAI Codex**, **Google Gemini CLI**, and **Google Antigravity CLI**).
 
 Run every coding agent session from a single browser tab or standalone Electron desktop app—with persistent `tmux`-backed terminals, live permission/question alerts, instant full-text transcript search, token and cache-rewrite diagnostics, Git-versioned cross-session memory over MCP, and multi-agent worktree orchestration.
@@ -326,11 +328,14 @@ Daemon (Node 22 + Fastify, bound to 127.0.0.1 only)
 
 ## Mobile approvals
 
+[iOS and Android companion apps](docs/20-mobile-apps.md) share the paired phone interface. Both include native chat switching, voice input and a home screen widget. The web app also supports browser dictation where available. Offline text delivery is opt-in and requires keeping the page open.
+
 Mobile access starts disabled. Use the installed web app on your phone while AgentVan runs on an awake computer. Both devices need access to the same private Tailscale network. The desktop terminal stays local.
 
 1. In **Settings → Mobile approvals**, copy the command for your computer. Check that the HTTPS port is free with `tailscale serve status`. With the default AgentVan port, run `tailscale serve --bg --https=8443 http://127.0.0.1:4778`. Use [Tailscale Serve](https://tailscale.com/docs/features/tailscale-serve) with HTTPS, never Funnel. Restrict access to your devices in Tailscale.
 2. Paste the resulting private URL (such as `https://mac.example.ts.net:8443`) into Settings, click **Enable**, then **Pair phone**. Keep the QR and code private. Each code expires after five minutes or five failed attempts.
-3. Scan the QR. On iPhone, use Safari → Share → Add to Home Screen, open the installed app and enter the code shown on the computer. On Android, open the link in Chrome and optionally install it. Tap **Pair this device**. Under **More**, tap **Enable notifications**, then **Send test notification**. Notifications are optional. Browser push services deliver generic alerts with opaque IDs.
+3. In the native app, choose **Scan QR code** to fill in the URL and code, or **Enter URL manually**. Verify the host and tap **Pair this device**.
+   For browser access and optional push alerts, pair the web app separately with a fresh code. On iPhone, use Safari → Share → Add to Home Screen, open the installed web app and enter the code shown on the computer. On Android, open the link in Chrome and optionally install it. Tap **Pair this device**. Under **More**, tap **Enable notifications**, then **Send test notification**. Browser push services deliver generic alerts with opaque IDs.
 4. Launch or resume a fresh tab in AgentVan to load the hooks. Keep the CLI's usual hook trust and approval checks enabled. For Claude Code and Codex, review the tool, directory and full input on the phone before tapping **Approve once** or **Reject**.
 
 **Chats** opens first on the phone. Use **Sessions** for CLI tabs, **Review** for changes and runs, and **More** for device status, usage and notifications. **Needs you** on either Chats or Sessions brings pending chat and terminal decisions together.

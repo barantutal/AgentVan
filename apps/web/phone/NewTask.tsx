@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { phoneChatText, type PhoneChatOptions, type PhoneTaskOptions } from '@agentvan/shared';
 import { FileInput, payload, type DraftFile } from '../src/components/AnswerFiles.tsx';
+import { Dictation } from './Dictation.tsx';
 import { agents, api, PhoneError } from './api.ts';
 
 export function NewTask({
@@ -149,7 +150,9 @@ export function NewTask({
             <span>{prompt.length} / 4000</span>
           </div>
           {chat ? <FileInput message id="prompt" value={prompt} edit={setPrompt} files={files} all={files}
-            change={setFiles} reading={reading} busy={setReading} disabled={busy || reading} /> : <textarea
+            change={setFiles} reading={reading} busy={setReading} disabled={busy || reading}>
+            <Dictation value={prompt} edit={setPrompt} disabled={busy || reading} />
+          </FileInput> : <textarea
             id="prompt"
             disabled={busy}
             rows={5}

@@ -47,5 +47,11 @@ packages/cli/README.md
 
 # Local scratch and design prototypes
 work/
+**/xcuserdata/
+**/DerivedData/
+apps/ios/Signing.local.xcconfig
+apps/android/.gradle/
+apps/android/build/
+apps/android/local.properties
 spike/
 scratch/

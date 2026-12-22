@@ -1,0 +1,14 @@
+{
+  "fill": { "automatic-gradient": "extended-srgb:0.20000,0.23000,0.29000,1.00000" },
+  "fill-specializations": [
+    { "appearance": "dark", "value": { "solid": "extended-srgb:0.04706,0.05490,0.07059,1.00000" } }
+  ],
+  "groups": [
+    {
+      "layers": [
+        { "image-name": "AgentVan.png", "name": "AgentVan", "glass": false }
+      ]
+    }
+  ],
+  "supported-platforms": { "squares": ["iOS"] }
+}
