@@ -1142,6 +1142,25 @@ async function chatFixture(t: TestContext, agent: ChatAgent = 'claude-code') {
   return { chat, chats, auth, notifications, steered, send: (e: ChatEvent) => emit(e), devices, device, cwd, get, list, grant, post, app, url };
 }
 
+test('phone setup counts current shared folders even when the folder has no chats', async t => {
+  const { devices, device, cwd, get, grant, send } = await chatFixture(t);
+  send({ type: 'end' });
+  const state = async () => (await get('/api/state')).json<PhoneState>();
+  assert.equal((await state()).sharedChatFolders, 0);
+  const empty = join(cwd, 'empty');
+  mkdirSync(empty);
+  devices.allowProject(device, empty, 'chatProjects');
+  const shared = await state();
+  assert.equal(shared.sharedChatFolders, 1);
+  assert.deepEqual(shared.chats, []);
+  assert.equal(shared.canContinue, false);
+  assert.equal(shared.canCreateChat, false);
+  renameSync(empty, join(cwd, 'renamed'));
+  assert.equal((await state()).sharedChatFolders, 0);
+  devices.removeProject(device, grant()!, 'chatProjects');
+  assert.equal((await state()).sharedChatFolders, 0);
+});
+
 test('chat result alerts are opt-in, private, queue-aware and scoped to one grant', async t => {
   const { devices, device, cwd, grant, chat, chats, send, notifications, app, auth, url, list } = await chatFixture(t);
   const watch = (enabled: boolean, id = grant()) => app.inject({ method: 'POST', url: url + '/watch', headers: auth,

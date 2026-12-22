@@ -114,6 +114,7 @@ export async function phoneServer(
           s.watchId = device.watches?.find((w) => w.session === s.id && w.terminal === s.terminalId)?.key;
         return {
           chats: phoneChats(device),
+          sharedChatFolders: device.chatProjects?.filter(available).length ?? 0,
           canCreateChat: !!(device.canContinue && device.chatProjects?.some(p => p.create && available(p)) && deps.chats?.available().length),
           reviews: projectNames(reviews),
           sessions,

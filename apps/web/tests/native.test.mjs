@@ -1,6 +1,29 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mobileSnapshot } from '../phone/native.ts';
+import { mobileSnapshot, foregroundAlerts } from '../phone/native.ts';
+
+test('foreground alerts skip initial state, coalesce polls and keep details private', () => {
+  const read = foregroundAlerts();
+  const chat = { id: 'private', grant: 'g', turnId: 't', status: 'working' };
+  const state = { chats: [chat], approvals: [{ id: 'existing' }] };
+  assert.equal(read(state), undefined);
+  chat.action = 'decide';
+  chat.question = true;
+  assert.deepEqual(read(state), { kind: 'question', sequence: 1 });
+  assert.deepEqual(read(state), { kind: 'question', sequence: 1 });
+  delete chat.action;
+  chat.status = 'ready';
+  assert.deepEqual(read(state), { kind: 'ready', sequence: 2 });
+  state.approvals.push({ id: 'private', input: 'secret' });
+  assert.deepEqual(read(state), { kind: 'approval', sequence: 3 });
+  read();
+  assert.equal(read(state), undefined);
+  chat.status = 'working';
+  read(state);
+  chat.grant = 'new';
+  chat.status = 'error';
+  assert.equal(read(state), undefined);
+});
 
 test('native switcher exposes only active chat labels and aggregate workload', () => {
   const chats = [

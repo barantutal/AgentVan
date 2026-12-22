@@ -4,8 +4,22 @@ import WidgetKit
 import Speech
 import AVFoundation
 import VisionKit
+import UserNotifications
+
+private final class AlertPresenter: NSObject, UNUserNotificationCenterDelegate {
+    static let shared = AlertPresenter()
+    func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification,
+                                withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void) {
+        completionHandler([.banner, .sound])
+    }
+}
 
 private struct Snapshot: Decodable {
+    struct Alert: Decodable {
+        let kind: String
+        let sequence: Int
+    }
+    let alert: Alert?
     struct Row: Decodable, Identifiable {
         let id: UUID
         let title: String
@@ -25,6 +39,14 @@ private final class Connection: NSObject, ObservableObject, WKNavigationDelegate
     @Published var showingChats = false
     @Published var voiceToken: String?
     @Published var needsComposer = false
+    @Published var notificationDenied = false
+    @Published var paired = false
+    @Published var alertsEnabled = UserDefaults.standard.bool(forKey: "foregroundAlerts")
+    private var lastAlert = 0
+    private var pendingPage: URL?
+    private var nextRetry = Date.distantPast
+    private var delay: TimeInterval = 2
+    private var navigation: WKNavigation?
     private(set) var web: WKWebView
 
     let isDemo: Bool
@@ -34,7 +56,7 @@ private final class Connection: NSObject, ObservableObject, WKNavigationDelegate
         isDemo = demo
         let config = WKWebViewConfiguration()
         if demo { config.websiteDataStore = .nonPersistent() }
-        config.applicationNameForUserAgent = "AgentVanMobile/1"
+        config.applicationNameForUserAgent = "AgentVanMobile/1 ForegroundAlerts/1"
         web = WKWebView(frame: .zero, configuration: config)
         super.init()
         web.navigationDelegate = self
@@ -44,6 +66,7 @@ private final class Connection: NSObject, ObservableObject, WKNavigationDelegate
         } else if let saved = UserDefaults.standard.string(forKey: "server"), let url = mobileOrigin(saved) {
             connect(url)
         }
+        if !demo { UNUserNotificationCenter.current().delegate = AlertPresenter.shared }
     }
 
     func loadDemo() {
@@ -55,9 +78,45 @@ private final class Connection: NSObject, ObservableObject, WKNavigationDelegate
     func connect(_ url: URL, pairingPage: URL? = nil) {
         guard !isDemo else { return }
         origin = url
+        pendingPage = pairingPage
+        delay = 2
         UserDefaults.standard.set(url.absoluteString, forKey: "server")
+        retry()
+    }
+
+    func retry() {
+        guard !isDemo, let origin else { return }
         failed = false
-        web.load(URLRequest(url: pairingPage ?? url))
+        lastAlert = 0
+        navigation = web.load(URLRequest(url: pendingPage ?? origin, timeoutInterval: 12))
+    }
+
+    func retryIfNeeded(resumed: Bool) {
+        if failed && (resumed || Date() >= nextRetry) { retry() }
+    }
+
+    private func unavailable() {
+        guard !failed else { return }
+        failed = true
+        nextRetry = Date().addingTimeInterval(delay)
+        delay = min(delay * 2, 30)
+    }
+
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        guard webView === web, self.navigation === navigation else { return }
+        Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(1200))
+            guard webView === web, self.navigation === navigation, !failed else { return }
+            let ready = try? await webView.evaluateJavaScript("!!document.querySelector('#root > main')")
+            guard webView === web, self.navigation === navigation, !failed else { return }
+            guard ready as? Bool == true else { unavailable(); return }
+            pendingPage = nil
+            delay = 2
+        }
+    }
+
+    func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+        if webView === web && (isDemo || navigation === self.navigation) { unavailable() }
     }
 
     func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction,
@@ -76,14 +135,62 @@ private final class Connection: NSObject, ObservableObject, WKNavigationDelegate
     }
 
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
-        if (error as NSError).code != NSURLErrorCancelled { failed = true }
+        if webView === web && (isDemo || navigation === self.navigation) { unavailable() }
     }
 
-    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) { failed = true }
+    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        if webView === web { unavailable() }
+    }
+
+    func setAlerts(_ enabled: Bool) async {
+        let center = UNUserNotificationCenter.current()
+        if enabled {
+            guard paired, !isDemo, let origin else { return }
+            let granted = try? await center.requestAuthorization(options: [.alert, .sound])
+            guard self.origin == origin, paired else { return }
+            guard granted == true else { notificationDenied = true; return }
+        } else {
+            center.removeAllPendingNotificationRequests()
+            center.removeAllDeliveredNotifications()
+        }
+        alertsEnabled = enabled
+        UserDefaults.standard.set(enabled, forKey: "foregroundAlerts")
+    }
+
+    private func present(_ alert: Snapshot.Alert?) {
+        guard let alert, alert.sequence > lastAlert else { return }
+        lastAlert = alert.sequence
+        guard alertsEnabled, UIApplication.shared.applicationState == .active else { return }
+        let content = UNMutableNotificationContent()
+        content.title = "AgentVan"
+        content.sound = .default
+        switch alert.kind {
+        case "approval": content.body = "An agent is waiting for permission."
+        case "question": content.body = "An agent has a question."
+        case "ready": content.body = "An agent finished a turn."
+        case "stopped": content.body = "An agent stopped before finishing."
+        case "error": content.body = "An agent encountered an error."
+        default: return
+        }
+        UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: "activity", content: content, trigger: nil),
+                                                 withCompletionHandler: nil)
+    }
+
+    private func clearPairing() {
+        paired = false
+        lastAlert = 0
+        alertsEnabled = false
+        UserDefaults.standard.removeObject(forKey: "foregroundAlerts")
+        UNUserNotificationCenter.current().removeAllPendingNotificationRequests()
+        UNUserNotificationCenter.current().removeAllDeliveredNotifications()
+    }
 
     func disconnect() {
         guard !isDemo else { return }
         web.stopLoading()
+        navigation = nil
+        pendingPage = nil
+        clearPairing()
         web.navigationDelegate = nil
         web.loadHTMLString("", baseURL: nil)
         voiceToken = nil
@@ -128,6 +235,7 @@ private final class Connection: NSObject, ObservableObject, WKNavigationDelegate
         }
         let previous = ActivitySummary.latest
         if text == "null" {
+            if paired || alertsEnabled { clearPairing() }
             rows = []
             if previous != nil {
                 ActivitySummary.latest = nil
@@ -136,6 +244,8 @@ private final class Connection: NSObject, ObservableObject, WKNavigationDelegate
             return
         }
         guard let state = try? JSONDecoder().decode(Snapshot.self, from: Data(text.utf8)) else { return }
+        paired = true
+        present(state.alert)
         rows = state.rows
         if previous?.waiting != state.waiting || previous?.working != state.working ||
             state.updated - (previous?.updated ?? 0) >= 60000 {
@@ -220,6 +330,7 @@ private struct Home: View {
     @State private var server = ""
     @State private var query = ""
     @State private var confirm = false
+    @State private var backgroundHelp = false
     @State private var manual = false
     @State private var scanning = false
     @State private var scanError = ""
@@ -259,13 +370,14 @@ private struct Home: View {
                         } actions: {
                             Button("Restart demo") { connection.loadDemo() }
                         }
-                    } else if connection.failed, let origin = connection.origin {
+                    } else if connection.failed {
                         ContentUnavailableView {
                             Label("Connection unavailable", systemImage: "wifi.slash")
                         } description: {
-                            Text("Check Tailscale and wake your computer.")
+                            Text("Retrying automatically. Check Tailscale and wake your computer.")
                         } actions: {
-                            Button("Retry") { connection.connect(origin) }
+                            Button("Retry now") { connection.retry() }
+                            Button("Disconnect", role: .destructive) { confirm = true }
                         }
                     } else {
                         PhoneView(web: connection.web)
@@ -294,6 +406,11 @@ private struct Home: View {
                         } else {
                             Menu {
                                 Text(connection.origin?.host ?? "")
+                                if connection.paired {
+                                    Toggle("Foreground alerts", isOn: Binding(get: { connection.alertsEnabled },
+                                        set: { value in Task { await connection.setAlerts(value) } }))
+                                    Button("Set up background alerts") { backgroundHelp = true }
+                                }
                                 HelpLinks()
                                 Divider()
                                 Button("Disconnect", role: .destructive) { confirm = true }
@@ -303,6 +420,17 @@ private struct Home: View {
                 }
                 .alert("Open an editable chat message first.", isPresented: $connection.needsComposer) {
                     Button("OK", role: .cancel) {}
+                }
+                .alert("Allow notifications in Settings to see foreground alerts.", isPresented: $connection.notificationDenied) {
+                    Button("OK", role: .cancel) {}
+                }
+                .alert("Background alerts on Home Screen", isPresented: $backgroundHelp) {
+                    if let origin = connection.origin {
+                        Button("Open browser") { UIApplication.shared.open(origin) }
+                    }
+                    Button("Cancel", role: .cancel) {}
+                } message: {
+                    Text("In Safari, choose Share → Add to Home Screen. Open the Home Screen app, pair it with a new code and choose More → Enable notifications. Share chat folders separately for this device.")
                 }
                 .sheet(isPresented: Binding(get: { connection.voiceToken != nil },
                     set: { if !$0 { connection.voiceToken = nil } })) {
@@ -333,8 +461,11 @@ private struct Home: View {
                     VStack(alignment: .leading, spacing: 20) {
                         Image("AgentVan").resizable().frame(width: 88, height: 88).accessibilityHidden(true)
                         Text("Connect to AgentVan").font(.largeTitle.bold())
-                        Text("Join the same Tailscale network as your computer. On your computer, open Settings → Mobile approvals → Pair phone.")
-                            .foregroundStyle(.secondary)
+                        VStack(alignment: .leading, spacing: 12) {
+                            Label("Join the same Tailscale network on both devices.", systemImage: "1.circle")
+                            Label("On your computer, open Settings → Mobile approvals and enable access.", systemImage: "2.circle")
+                            Label("Choose Pair phone. Scan the QR code within 5 minutes.", systemImage: "3.circle")
+                        }.foregroundStyle(.secondary)
                         Button { Task { await scan() } } label: {
                             Label("Scan QR code", systemImage: "qrcode.viewfinder")
                                 .font(.headline).frame(maxWidth: .infinity)
@@ -374,9 +505,11 @@ private struct Home: View {
             }
         }
         .task(id: phase) {
+            if phase == .active { connection.retryIfNeeded(resumed: true) }
             while phase == .active && !Task.isCancelled {
+                connection.retryIfNeeded(resumed: false)
                 await connection.refresh()
-                try? await Task.sleep(for: .seconds(4))
+                try? await Task.sleep(for: .seconds(connection.failed ? 1 : 4))
             }
         }
         .onOpenURL { url in

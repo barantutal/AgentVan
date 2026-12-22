@@ -2,6 +2,10 @@ package app.agentvan.mobile;
 
 import android.app.Activity;
 import android.app.AlertDialog;
+import android.app.Notification;
+import android.app.NotificationChannel;
+import android.app.NotificationManager;
+import android.app.PendingIntent;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.net.Uri;
@@ -24,6 +28,23 @@ public final class MainActivity extends Activity {
     private static final String SUPPORT = "https://barantutal.github.io/AgentVan/support/";
     private static final String PRIVACY = "https://barantutal.github.io/AgentVan/privacy/";
     private static final int SCAN_PAIRING = 9;
+    private static final int ALERT_PERMISSION = 10;
+    private static final String ALERTS = "foregroundAlerts";
+    private int lastAlert;
+    private boolean paired, resumed;
+    private String pendingPage;
+    private LinearLayout retryPanel;
+    private int retryDelay = 2000;
+    private final Runnable retry = this::retryConnection;
+
+    private void retryConnection() {
+        if (!resumed || web == null || retryPanel.getVisibility() != View.VISIBLE) return;
+        handler.removeCallbacks(retry);
+        lastAlert = 0;
+        retryPanel.setVisibility(View.GONE);
+        web.setVisibility(View.VISIBLE);
+        web.loadUrl(pendingPage);
+    }
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final ArrayList<String> ids = new ArrayList<>(), titles = new ArrayList<>();
     private WebView web;
@@ -90,7 +111,9 @@ public final class MainActivity extends Activity {
         title.setTypeface(null, android.graphics.Typeface.BOLD);
         form.addView(title);
         TextView instructions = new TextView(this);
-        instructions.setText("Join the same Tailscale network as your computer. On your computer, open Settings → Mobile approvals → Pair phone.");
+        instructions.setText("1. Join the same Tailscale network on both devices.\n\n"
+            + "2. On your computer, open Settings → Mobile approvals and enable access.\n\n"
+            + "3. Choose Pair phone. Scan the QR code within 5 minutes.");
         instructions.setTextSize(16);
         instructions.setPadding(0, dp(16), 0, dp(24));
         form.addView(instructions);
@@ -139,6 +162,22 @@ public final class MainActivity extends Activity {
 
     private void showMenu(View anchor) {
         PopupMenu menu = new PopupMenu(this, anchor);
+        if (paired) menu.getMenu().add("Foreground alerts").setCheckable(true)
+            .setChecked(settings.getBoolean(ALERTS, false)).setOnMenuItemClickListener(item -> {
+                if (item.isChecked()) setAlerts(false);
+                else if (android.os.Build.VERSION.SDK_INT >= 33 &&
+                    checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED)
+                    requestPermissions(new String[]{android.Manifest.permission.POST_NOTIFICATIONS}, ALERT_PERMISSION);
+                else setAlerts(true);
+                return true;
+            });
+        if (paired) menu.getMenu().add("Set up background alerts").setOnMenuItemClickListener(item -> {
+            String address = Server.origin(settings.getString("origin", ""));
+            if (address != null) new AlertDialog.Builder(this).setTitle("Background alerts in Chrome")
+                .setMessage("Open your private address in Chrome. Pair the browser separately with a new code, then choose More → Enable notifications. Share chat folders separately for this browser.")
+                .setNegativeButton("Cancel", null).setPositiveButton("Open browser", (d, i) -> openHelp(address + "/")).show();
+            return true;
+        });
         menu.getMenu().add("Support").setOnMenuItemClickListener(item -> {
             openHelp(SUPPORT);
             return true;
@@ -156,11 +195,61 @@ public final class MainActivity extends Activity {
         menu.show();
     }
 
+    private void setAlerts(boolean enabled) {
+        NotificationManager manager = getSystemService(NotificationManager.class);
+        if (enabled) {
+            manager.createNotificationChannel(new NotificationChannel(ALERTS, "Foreground alerts", NotificationManager.IMPORTANCE_HIGH));
+            if (!manager.areNotificationsEnabled() || manager.getNotificationChannel(ALERTS).getImportance() == NotificationManager.IMPORTANCE_NONE) {
+                Toast.makeText(this, "Allow notifications in Android settings.", Toast.LENGTH_LONG).show();
+                return;
+            }
+        } else manager.cancel(1);
+        settings.edit().putBoolean(ALERTS, enabled).apply();
+    }
+
+    @Override public void onRequestPermissionsResult(int request, String[] permissions, int[] results) {
+        super.onRequestPermissionsResult(request, permissions, results);
+        if (request == ALERT_PERMISSION && paired) {
+            if (results.length > 0 && results[0] == android.content.pm.PackageManager.PERMISSION_GRANTED) setAlerts(true);
+            else Toast.makeText(this, "Allow notifications in Android settings.", Toast.LENGTH_LONG).show();
+        }
+    }
+
+    private void present(JSONObject event) {
+        if (event == null || event.optInt("sequence") <= lastAlert) return;
+        lastAlert = event.optInt("sequence");
+        if (!resumed || !settings.getBoolean(ALERTS, false)) return;
+        String body = switch (event.optString("kind")) {
+            case "approval" -> "An agent is waiting for permission.";
+            case "question" -> "An agent has a question.";
+            case "ready" -> "An agent finished a turn.";
+            case "stopped" -> "An agent stopped before finishing.";
+            case "error" -> "An agent encountered an error.";
+            default -> null;
+        };
+        if (body == null) return;
+        NotificationManager manager = getSystemService(NotificationManager.class);
+        if (!manager.areNotificationsEnabled()) return;
+        PendingIntent open = PendingIntent.getActivity(this, 0, new Intent(this, MainActivity.class), PendingIntent.FLAG_IMMUTABLE);
+        manager.notify(1, new Notification.Builder(this, ALERTS).setSmallIcon(R.drawable.ic_alert)
+            .setContentTitle("AgentVan").setContentText(body).setAutoCancel(true).setContentIntent(open).build());
+    }
+
+    private void unavailable(WebView page) {
+        if (web != page || isFinishing() || retryPanel.getVisibility() == View.VISIBLE) return;
+        page.setVisibility(View.GONE);
+        retryPanel.setVisibility(View.VISIBLE);
+        if (resumed) handler.postDelayed(retry, retryDelay);
+        retryDelay = Math.min(30000, retryDelay * 2);
+    }
+
     private void connect(String address) {
         connect(address, address + "/");
     }
 
     private void connect(String address, String initialPage) {
+        pendingPage = initialPage;
+        retryDelay = 2000;
         settings.edit().putString("origin", address).apply();
         LinearLayout root = layout();
         LinearLayout bar = new LinearLayout(this);
@@ -168,6 +257,17 @@ public final class MainActivity extends Activity {
         bar.addView(button("Dictate", v -> dictate()));
         bar.addView(button("More", this::showMenu));
         root.addView(bar);
+        retryPanel = new LinearLayout(this);
+        retryPanel.setOrientation(LinearLayout.VERTICAL);
+        retryPanel.setPadding(dp(24), dp(36), dp(24), dp(24));
+        TextView problem = new TextView(this);
+        problem.setText("Connection unavailable\n\nRetrying automatically. Check Tailscale and wake your computer.");
+        problem.setTextSize(17);
+        problem.setPadding(0, 0, 0, dp(16));
+        retryPanel.addView(problem);
+        retryPanel.addView(button("Retry now", v -> retry.run()));
+        retryPanel.setVisibility(View.GONE);
+        root.addView(retryPanel);
         WebView page = new WebView(this);
         web = page;
         root.addView(page, new LinearLayout.LayoutParams(-1, 0, 1));
@@ -177,7 +277,7 @@ public final class MainActivity extends Activity {
         preferences.setAllowFileAccess(false);
         preferences.setAllowContentAccess(false);
         preferences.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
-        preferences.setUserAgentString(preferences.getUserAgentString() + " AgentVanMobile/1");
+        preferences.setUserAgentString(preferences.getUserAgentString() + " AgentVanMobile/1 ForegroundAlerts/1");
         CookieManager.getInstance().setAcceptThirdPartyCookies(page, false);
         page.setWebChromeClient(new WebChromeClient() {
             @Override public boolean onShowFileChooser(WebView view, ValueCallback<Uri[]> callback,
@@ -201,11 +301,23 @@ public final class MainActivity extends Activity {
                 return !request.isForMainFrame() || !(url.equals(address + "/") || url.startsWith(address + "/#"));
             }
             @Override public void onReceivedError(WebView view, WebResourceRequest request, WebResourceError error) {
-                if (!request.isForMainFrame() || web != view || isFinishing()) return;
-                new AlertDialog.Builder(MainActivity.this).setTitle("Connection unavailable")
-                    .setMessage("Check Tailscale and wake your computer.")
-                    .setPositiveButton("Retry", (d, i) -> view.loadUrl(address + "/"))
-                    .setNegativeButton("Close", null).show();
+                if (request.isForMainFrame()) unavailable(view);
+            }
+            @Override public void onReceivedHttpError(WebView view, WebResourceRequest request, WebResourceResponse error) {
+                if (request.isForMainFrame()) unavailable(view);
+            }
+            @Override public void onPageFinished(WebView view, String url) {
+                if (view != web || retryPanel.getVisibility() == View.VISIBLE) return;
+                // A proxy error page or a missing script can finish without rendering the phone UI.
+                view.postDelayed(() -> {
+                    if (view != web || retryPanel.getVisibility() == View.VISIBLE) return;
+                    view.evaluateJavascript("!!document.querySelector('#root > main')", ready -> {
+                        if (view != web || retryPanel.getVisibility() == View.VISIBLE) return;
+                        if (!"true".equals(ready)) { unavailable(view); return; }
+                        pendingPage = address + "/";
+                        retryDelay = 2000;
+                    });
+                }, 1200);
             }
         });
         page.loadUrl(initialPage);
@@ -286,6 +398,9 @@ public final class MainActivity extends Activity {
     }
 
     private void clear() {
+        if (paired || settings.getBoolean(ALERTS, false)) setAlerts(false);
+        paired = false;
+        lastAlert = 0;
         if (picker != null) picker.dismiss();
         ids.clear();
         titles.clear();
@@ -293,6 +408,8 @@ public final class MainActivity extends Activity {
     }
 
     private void disconnect() {
+        handler.removeCallbacks(retry);
+        pendingPage = null;
         voiceToken = null;
         if (files != null) { files.onReceiveValue(null); files = null; }
         clear();
@@ -315,6 +432,8 @@ public final class MainActivity extends Activity {
                     if ("null".equals(text)) { clear(); return; }
                     JSONObject state = new JSONObject(text);
                     JSONArray rows = state.getJSONArray("rows");
+                    paired = true;
+                    present(state.optJSONObject("alert"));
                     ids.clear();
                     titles.clear();
                     for (int i = 0; i < rows.length(); ++i) {
@@ -334,10 +453,14 @@ public final class MainActivity extends Activity {
 
     @Override protected void onResume() {
         super.onResume();
+        resumed = true;
         if (web != null) web.onResume();
+        retry.run();
         handler.post(refresh);
     }
     @Override protected void onPause() {
+        resumed = false;
+        handler.removeCallbacks(retry);
         handler.removeCallbacks(refresh);
         if (web != null) web.onPause();
         super.onPause();

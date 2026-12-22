@@ -21,9 +21,21 @@ Find [Support](https://barantutal.github.io/AgentVan/support/) and the [Privacy 
 2. In the app, tap **Scan QR code** and allow camera access. Scan the code on your own computer. The app fills in the private HTTPS address and eight-digit code. If the camera is unavailable, choose **Enter URL manually**, include the port, then enter the code.
 3. Check the host and device name, then tap **Pair this device**. If the code expires after five minutes, choose **New code** on desktop and enter the replacement digits.
 
-After pairing, share a folder under Chats. Enable Allow Continue only on trusted devices. Each app has its own browser cookie store. Use Disconnect to clear local pairing data and revoke the device on desktop to invalidate its cookie.
+After pairing, the desktop highlights the new phone and opens **Chats**. Choose a folder and click **Allow**. The phone updates automatically and distinguishes an empty shared folder from a missing grant. Enable **Allow Continue** only on trusted devices. Each app has its own browser cookie store. Use **Disconnect** to clear local pairing data and revoke the device on desktop to invalidate its cookie.
 
 Tap **Switch chat** to open a shared conversation. Widget counts reflect the last foreground sync. **Needs you** counts chat decisions available to this device. Tapping the widget opens the chat switcher. The widget makes no network requests. Use a separately paired phone browser or installed web app for Web Push.
+
+## Alerts
+
+After pairing, open the network menu on iOS or the top **More** menu on Android. Choose **Foreground alerts** and grant notification permission. The app compares consecutive status updates while open. It displays a local notification for new decisions and questions or a shared chat finishing, stopping or failing. Multiple changes can produce one alert. Fast changes between refreshes can be missed. Alerts contain no project names, prompts, paths or commands. Disconnecting or losing pairing clears the preference.
+
+For alerts while the native app is closed, choose **Set up background alerts** in that menu. It opens the private server address in your browser without transferring the pairing code or cookie. On iPhone, use Safari to add the site to the Home Screen and open it from there before pairing. Pair with a fresh code, share the required folders, enable notifications under **More** and send a test. Follow individual chats for completion alerts. This uses Web Push. The native apps do not register with APNs or Firebase.
+
+## Reconnecting
+
+Keep AgentVan and Tailscale running on your computer. If the phone interface cannot load, the app retries in the foreground with delays up to 30 seconds. Tap **Retry now** to skip the wait. The QR code stays in memory during startup retries. Get a new code after five minutes.
+
+Once the interface has loaded, temporary connection failures retry status reads without reloading your conversation. Returning to the app or restoring the network triggers an immediate check. A new pairing is required after revocation.
 
 ## Offline text
 
@@ -36,6 +48,8 @@ Each successful status refresh can dispatch one waiting entry. A changed turn or
 Open an editable message and choose **Dictate** or the microphone. Review the draft before sending. iOS requires on-device speech support for the current language. Android requests the system speech recognizer and prefers offline processing. Android or browser providers may process audio online. Use keyboard input if dictation is unavailable. Changing conversations discards late results.
 
 ## Verification
+
+Test startup with the computer asleep and then wake it. Verify automatic recovery and manual retry. Pair a new phone, share an empty project and then open a chat there. With foreground alerts enabled, trigger a question and finish a turn. Check that repeated refreshes do not duplicate alerts. Disable alerts and repeat. Test background Web Push separately.
 
 On a clean iOS simulator, run the **AgentVanUITests** scheme to check demo entry, approval, exit and reset. From the repository root, use an installed simulator name and a separate bundle identifier to keep test data isolated.
 
