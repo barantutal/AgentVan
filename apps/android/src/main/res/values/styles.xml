@@ -1,0 +1,7 @@
+<resources>
+    <color name="launch_background">#0c0e12</color>
+    <style name="AgentVan" parent="@android:style/Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@drawable/launch</item>
+        <item name="android:colorAccent">#d7e866</item>
+    </style>
+</resources>

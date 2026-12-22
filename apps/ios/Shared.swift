@@ -27,3 +27,19 @@ func mobileOrigin(_ raw: String) -> URL? {
           (1...65535).contains(url.port ?? 443) else { return nil }
     return url
 }
+
+// Only accept the desktop's Pair phone QR. Keep the one-time code out of saved settings.
+struct PairingLink {
+    let origin: URL
+    let page: URL
+
+    init?(_ raw: String) {
+        let parts = raw.components(separatedBy: "/#pair=")
+        guard parts.count == 2, let server = mobileOrigin(parts[0]),
+              !parts[0].hasSuffix("/"), parts[0] == server.absoluteString,
+              parts[1].utf8.count == 8, parts[1].utf8.allSatisfy({ (48...57).contains($0) }),
+              let url = URL(string: raw) else { return nil }
+        origin = server
+        page = url
+    }
+}

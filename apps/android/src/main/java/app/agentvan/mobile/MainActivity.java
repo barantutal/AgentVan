@@ -14,11 +14,14 @@ import android.view.WindowInsets;
 import android.view.View;
 import android.webkit.*;
 import android.widget.*;
+import com.journeyapps.barcodescanner.ScanIntentResult;
+import com.journeyapps.barcodescanner.ScanOptions;
 import org.json.*;
 import java.util.ArrayList;
 import java.util.UUID;
 
 public final class MainActivity extends Activity {
+    private static final int SCAN_PAIRING = 9;
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final ArrayList<String> ids = new ArrayList<>(), titles = new ArrayList<>();
     private WebView web;
@@ -68,24 +71,49 @@ public final class MainActivity extends Activity {
 
     private void setup() {
         LinearLayout root = layout();
+        ScrollView scroll = new ScrollView(this);
+        root.addView(scroll);
         LinearLayout form = new LinearLayout(this);
         form.setOrientation(LinearLayout.VERTICAL);
-        form.setPadding(dp(20), dp(50), dp(20), dp(20));
-        root.addView(form);
+        form.setPadding(dp(24), dp(44), dp(24), dp(24));
+        scroll.addView(form);
+        ImageView logo = new ImageView(this);
+        logo.setImageResource(R.drawable.agentvan);
+        form.addView(logo, dp(88), dp(88));
         TextView title = new TextView(this);
-        title.setText("AgentVan");
-        title.setTextSize(32);
+        title.setText("Connect to AgentVan");
+        title.setPadding(0, dp(16), 0, 0);
+        title.setTextSize(30);
+        title.setTextColor(0xffffffff);
+        title.setTypeface(null, android.graphics.Typeface.BOLD);
         form.addView(title);
         TextView instructions = new TextView(this);
-        instructions.setText("On desktop, open Settings → Mobile approvals. Connect to the same Tailscale network and enter the private HTTPS address.");
+        instructions.setText("Join the same Tailscale network as your computer. On your computer, open Settings → Mobile approvals → Pair phone.");
         instructions.setTextSize(16);
         instructions.setPadding(0, dp(16), 0, dp(24));
         form.addView(instructions);
+        Button scan = button("Scan QR code", v -> {
+            ScanOptions options = new ScanOptions().setDesiredBarcodeFormats(ScanOptions.QR_CODE)
+                .setBeepEnabled(false).setOrientationLocked(false)
+                .setPrompt("Scan the Pair phone QR code from AgentVan");
+            startActivityForResult(options.createScanIntent(this), SCAN_PAIRING);
+        });
+        scan.setBackgroundTintList(android.content.res.ColorStateList.valueOf(0xffd7e866));
+        scan.setTextColor(0xff0c0e12);
+        form.addView(scan);
+        LinearLayout manual = new LinearLayout(this);
+        manual.setOrientation(LinearLayout.VERTICAL);
+        manual.setVisibility(View.GONE);
+        form.addView(button("Enter URL manually", v -> {
+            manual.setVisibility(View.VISIBLE);
+            v.setVisibility(View.GONE);
+        }));
+        form.addView(manual);
         EditText input = new EditText(this);
         input.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
         input.setHint("https://mac.example.ts.net:8443");
-        form.addView(input);
-        form.addView(button("Continue to pairing", v -> {
+        manual.addView(input);
+        manual.addView(button("Continue to pairing", v -> {
             String address = Server.origin(input.getText().toString());
             if (address == null) input.setError("Enter the private HTTPS address from Tailscale Serve.");
             else connect(address);
@@ -93,6 +121,10 @@ public final class MainActivity extends Activity {
     }
 
     private void connect(String address) {
+        connect(address, address + "/");
+    }
+
+    private void connect(String address, String initialPage) {
         settings.edit().putString("origin", address).apply();
         LinearLayout root = layout();
         LinearLayout bar = new LinearLayout(this);
@@ -142,7 +174,7 @@ public final class MainActivity extends Activity {
                     .setNegativeButton("Close", null).show();
             }
         });
-        page.loadUrl(address + "/");
+        page.loadUrl(initialPage);
     }
 
     private void dictate() {
@@ -172,6 +204,17 @@ public final class MainActivity extends Activity {
 
     @Override protected void onActivityResult(int request, int result, Intent data) {
         super.onActivityResult(request, result, data);
+        if (request == SCAN_PAIRING) {
+            if (web != null || result != RESULT_OK || data == null) return;
+            String page = ScanIntentResult.parseActivityResult(result, data).getContents();
+            String address = Server.pairingOrigin(page);
+            if (address == null) {
+                Toast.makeText(this, "Use the Pair phone QR code from AgentVan on your computer.", Toast.LENGTH_LONG).show();
+            } else {
+                connect(address, page);
+            }
+            return;
+        }
         if (request == 8 && files != null) {
             ArrayList<Uri> selected = new ArrayList<>();
             if (result == RESULT_OK && data != null) {

@@ -3,6 +3,7 @@ import WebKit
 import WidgetKit
 import Speech
 import AVFoundation
+import VisionKit
 
 private struct Snapshot: Decodable {
     struct Row: Decodable, Identifiable {
@@ -38,11 +39,11 @@ private final class Connection: NSObject, ObservableObject, WKNavigationDelegate
         }
     }
 
-    func connect(_ url: URL) {
+    func connect(_ url: URL, pairingPage: URL? = nil) {
         origin = url
         UserDefaults.standard.set(url.absoluteString, forKey: "server")
         failed = false
-        web.load(URLRequest(url: url))
+        web.load(URLRequest(url: pairingPage ?? url))
     }
 
     func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction,
@@ -128,12 +129,85 @@ private struct PhoneView: UIViewRepresentable {
     func updateUIView(_ uiView: WKWebView, context: Context) {}
 }
 
+private struct PairingScanner: UIViewControllerRepresentable {
+    let finish: (String?) -> Void
+
+    class Coordinator: NSObject, DataScannerViewControllerDelegate {
+        var finish: ((String?) -> Void)?
+        func complete(_ text: String?) {
+            let callback = finish
+            finish = nil
+            callback?(text)
+        }
+        func dataScanner(_ scanner: DataScannerViewController, didAdd items: [RecognizedItem],
+                         allItems: [RecognizedItem]) {
+            for case .barcode(let code) in items {
+                complete(code.payloadStringValue ?? "")
+                return
+            }
+        }
+        func dataScanner(_ scanner: DataScannerViewController,
+                         becameUnavailableWithError error: DataScannerViewController.ScanningUnavailable) {
+            complete(nil)
+        }
+    }
+    func makeCoordinator() -> Coordinator {
+        let delegate = Coordinator()
+        delegate.finish = finish
+        return delegate
+    }
+    func makeUIViewController(context: Context) -> DataScannerViewController {
+        let scanner = DataScannerViewController(recognizedDataTypes: [.barcode(symbologies: [.qr])],
+                                                recognizesMultipleItems: false)
+        scanner.delegate = context.coordinator
+        let delegate = context.coordinator
+        Task { @MainActor in
+            guard delegate.finish != nil else { return }
+            do { try scanner.startScanning() } catch { delegate.complete(nil) }
+        }
+        return scanner
+    }
+    func updateUIViewController(_ scanner: DataScannerViewController, context: Context) {}
+    static func dismantleUIViewController(_ scanner: DataScannerViewController, coordinator: Coordinator) {
+        coordinator.finish = nil
+        scanner.stopScanning()
+    }
+}
+
 private struct Home: View {
     @StateObject private var connection = Connection()
     @Environment(\.scenePhase) var phase
     @State private var server = ""
     @State private var query = ""
     @State private var confirm = false
+    @State private var manual = false
+    @State private var scanning = false
+    @State private var scanError = ""
+
+    private func scan() async {
+        scanError = ""
+        guard DataScannerViewController.isSupported,
+              await AVCaptureDevice.requestAccess(for: .video),
+              DataScannerViewController.isAvailable else {
+            scanFinished(nil)
+            return
+        }
+        scanning = true
+    }
+
+    private func scanFinished(_ raw: String?) {
+        scanning = false
+        guard let raw else {
+            scanError = "Camera unavailable. Check camera access in Settings or enter the URL below."
+            manual = true
+            return
+        }
+        guard let link = PairingLink(raw) else {
+            scanError = "Use the Pair phone QR code from AgentVan on your computer."
+            return
+        }
+        connection.connect(link.origin, pairingPage: link.page)
+    }
 
     var body: some View {
         NavigationStack {
@@ -195,16 +269,37 @@ private struct Home: View {
                     }
                 }
             } else {
-                Form {
-                    Section("Connect your computer") {
-                        Text("Open Settings → Mobile approvals on desktop. Connect to the same Tailscale network and enter your private HTTPS address.")
-                        TextField("https://mac.example.ts.net:8443", text: $server)
-                            .keyboardType(.URL).textInputAutocapitalization(.never).autocorrectionDisabled()
-                        Button("Continue to pairing") {
-                            if let url = mobileOrigin(server) { connection.connect(url) }
-                        }.disabled(mobileOrigin(server) == nil)
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 20) {
+                        Image("AgentVan").resizable().frame(width: 88, height: 88).accessibilityHidden(true)
+                        Text("Connect to AgentVan").font(.largeTitle.bold())
+                        Text("Join the same Tailscale network as your computer. On your computer, open Settings → Mobile approvals → Pair phone.")
+                            .foregroundStyle(.secondary)
+                        Button { Task { await scan() } } label: {
+                            Label("Scan QR code", systemImage: "qrcode.viewfinder")
+                                .font(.headline).frame(maxWidth: .infinity)
+                        }.buttonStyle(.borderedProminent).controlSize(.large).foregroundStyle(.black)
+                        if !scanError.isEmpty { Text(scanError).foregroundStyle(.orange) }
+                        DisclosureGroup("Enter URL manually", isExpanded: $manual) {
+                            VStack(spacing: 12) {
+                                TextField("https://mac.example.ts.net:8443", text: $server)
+                                    .keyboardType(.URL).textInputAutocapitalization(.never).autocorrectionDisabled()
+                                    .textFieldStyle(.roundedBorder)
+                                Button("Continue to pairing") {
+                                    if let url = mobileOrigin(server) { connection.connect(url) }
+                                }.disabled(mobileOrigin(server) == nil)
+                            }.padding(.top, 12)
+                        }
+                    }.padding(24)
+                }
+                .sheet(isPresented: $scanning) {
+                    NavigationStack {
+                        PairingScanner(finish: scanFinished)
+                            .navigationTitle("Scan the Pair phone QR code")
+                            .navigationBarTitleDisplayMode(.inline)
+                            .toolbar { Button("Cancel") { scanning = false } }
                     }
-                }.navigationTitle("AgentVan")
+                }
             }
         }
         .task(id: phase) {

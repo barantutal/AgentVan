@@ -5,7 +5,11 @@
 <key>AgentVanGroup</key><string>$(AGENTVAN_GROUP)</string>
 <key>CFBundleURLTypes</key>
 <array><dict><key>CFBundleURLSchemes</key><array><string>agentvan</string></array></dict></array>
-<key>UILaunchScreen</key><dict/>
+<key>UILaunchScreen</key><dict>
+    <key>UIImageName</key><string>AgentVan</string>
+    <key>UIColorName</key><string>LaunchBackground</string>
+</dict>
+<key>NSCameraUsageDescription</key><string>Scan the Pair phone QR code on your computer to fill in the private server address and pairing code.</string>
 <key>UISupportedInterfaceOrientations~ipad</key>
 <array>
     <string>UIInterfaceOrientationPortrait</string>

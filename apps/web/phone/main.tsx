@@ -57,7 +57,8 @@ function Pair({ refresh }: { refresh: () => void }) {
       {appleBrowser && !native && (
         <aside>For alerts, tap Share → Add to Home Screen, then open AgentVan from there before pairing.</aside>
       )}
-      <p>On your computer, open Settings → Mobile approvals → Pair phone.</p>
+      {native && <p>Check that <strong>{location.host}</strong> matches your computer before pairing.</p>}
+      {!fragment.has('pair') && <p>On your computer, open Settings → Mobile approvals → Pair phone.</p>}
       <label>
         Device name
         <input

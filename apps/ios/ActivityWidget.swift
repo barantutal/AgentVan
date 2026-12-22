@@ -21,7 +21,10 @@ struct ActivityWidget: Widget {
     var body: some WidgetConfiguration {
         StaticConfiguration(kind: "AgentVanActivity", provider: Provider()) { entry in
             VStack(alignment: .leading, spacing: 6) {
-                Label("AgentVan", systemImage: "bubble.left.and.bubble.right.fill").font(.headline)
+                HStack(spacing: 4) {
+                    Image("AgentVan").resizable().frame(width: 24, height: 24).accessibilityHidden(true)
+                    Text("AgentVan").font(.headline)
+                }
                 Spacer()
                 if let status = entry.summary {
                     Text("\(status.waiting) need you").bold().foregroundStyle(Color(red: 0.84, green: 0.91, blue: 0.4))

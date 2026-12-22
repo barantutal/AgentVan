@@ -4,6 +4,23 @@
 	classes = {};
 	objectVersion = 56;
 	objects = {
+		000000000000000000000022 /* AppIcon.icon */ = {isa = PBXFileReference; path = AppIcon.icon; sourceTree = "<group>"; lastKnownFileType = folder.iconcomposer.icon; };
+		000000000000000000000023 /* Assets.xcassets */ = {isa = PBXFileReference; path = Assets.xcassets; sourceTree = "<group>"; lastKnownFileType = folder.assetcatalog; };
+		000000000000000000000024 /* AppIcon */ = {isa = PBXBuildFile; fileRef = 000000000000000000000022; };
+		000000000000000000000025 /* App assets */ = {isa = PBXBuildFile; fileRef = 000000000000000000000023; };
+		000000000000000000000026 /* Widget assets */ = {isa = PBXBuildFile; fileRef = 000000000000000000000023; };
+		000000000000000000000027 /* App resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (000000000000000000000024, 000000000000000000000025,);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		000000000000000000000028 /* Widget resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (000000000000000000000026,);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 		000000000000000000000006 /* Project */ = {
 			isa = PBXProject;
 			buildConfigurationList = 000000000000000000000001;
@@ -18,7 +35,7 @@
 		000000000000000000000002 /* Files */ = {
 			isa = PBXGroup;
 			sourceTree = "<group>";
-			children = (000000000000000000000007 /* AgentVan.swift */, 000000000000000000000008 /* Shared.swift */, 000000000000000000000009 /* ActivityWidget.swift */, 00000000000000000000000A /* AgentVan.plist */, 00000000000000000000000B /* ActivityWidget.plist */, 00000000000000000000000C /* Shared.entitlements */, 000000000000000000000021 /* Signing.xcconfig */, 000000000000000000000003 /* Products */,);
+			children = (000000000000000000000007 /* AgentVan.swift */, 000000000000000000000008 /* Shared.swift */, 000000000000000000000009 /* ActivityWidget.swift */, 00000000000000000000000A /* AgentVan.plist */, 00000000000000000000000B /* ActivityWidget.plist */, 00000000000000000000000C /* Shared.entitlements */, 000000000000000000000021 /* Signing.xcconfig */, 000000000000000000000022 /* AppIcon.icon */, 000000000000000000000023 /* Assets.xcassets */, 000000000000000000000003 /* Products */,);
 		};
 		000000000000000000000021 /* Signing.xcconfig */ = {
 			isa = PBXFileReference;
@@ -78,7 +95,7 @@
 			isa = PBXNativeTarget;
 			name = AgentVan;
 			buildConfigurationList = 00000000000000000000000F;
-			buildPhases = (000000000000000000000010 /* AgentVan sources */, 000000000000000000000011 /* Embed extension */,);
+			buildPhases = (000000000000000000000010 /* AgentVan sources */, 000000000000000000000027 /* Resources */, 000000000000000000000011 /* Embed extension */,);
 			dependencies = (000000000000000000000012 /* Dependency */,);
 			productName = AgentVan;
 			productReference = 00000000000000000000000D;
@@ -108,7 +125,7 @@
 			isa = PBXNativeTarget;
 			name = ActivityWidget;
 			buildConfigurationList = 000000000000000000000015;
-			buildPhases = (000000000000000000000016 /* ActivityWidget sources */,);
+			buildPhases = (000000000000000000000016 /* ActivityWidget sources */, 000000000000000000000028 /* Resources */,);
 			dependencies = ();
 			productName = ActivityWidget;
 			productReference = 00000000000000000000000E;
@@ -201,6 +218,7 @@
 				PRODUCT_BUNDLE_IDENTIFIER = "$(AGENTVAN_BUNDLE)";
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = AgentVan.plist;
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_ENTITLEMENTS = Shared.entitlements;
 				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks @executable_path/../../Frameworks";
 			};
@@ -213,6 +231,7 @@
 				PRODUCT_BUNDLE_IDENTIFIER = "$(AGENTVAN_BUNDLE)";
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = AgentVan.plist;
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_ENTITLEMENTS = Shared.entitlements;
 				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks @executable_path/../../Frameworks";
 			};
