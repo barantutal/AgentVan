@@ -13,6 +13,7 @@ import { taskRoutes, type TaskDeps } from './tasks.ts';
 import { chatRoutes } from './chats.ts';
 import { Continue, promptText } from './continue.ts';
 import { Approvals } from './approvals.ts';
+import { iosChannel } from './iosPush.ts';
 import { available, Devices, LIFETIME, projectNames, subscription, validOrigin } from './devices.ts';
 
 const COOKIE = '__Host-agentvan_phone';
@@ -123,6 +124,7 @@ export async function phoneServer(
           approvals: approvals.list().filter((a) => !a.questions || device.canContinue),
           publicKey: devices.publicKey,
           subscribed: !!device.push,
+          iosAlerts: !!device.push && 'ios' in device.push,
           battery: battery(now),
           usage,
           now,
@@ -196,6 +198,24 @@ export async function phoneServer(
         if (typeof req.body?.enabled !== 'boolean') return reply.code(400).send({ error: 'Choose a draft setting.' });
         devices.setDrafts(device.id, req.body.enabled);
         return { ok: true };
+      });
+      api.post('/push/ios', async (req, reply) => {
+        const push = iosChannel(req.body);
+        if (!push) return reply.code(400).send({ error: 'Invalid iOS channel.' });
+        const device = identify(req)!;
+        if (devices.active.some(d => d.id !== device.id && d.push && 'ios' in d.push && d.push.ios === push.ios))
+          return reply.code(409).send({ error: 'Channel already paired.' });
+        if (!device.push || !('ios' in device.push) || device.push.ios !== push.ios) devices.subscribe(device.id, push);
+        return { ok: true };
+      });
+      api.get<{ Params: { ref: string } }>('/push/ios/:ref', async (req, reply) => {
+        const device = identify(req)!;
+        const target = device.push && 'ios' in device.push ? devices.ios.resolve(device.push.ios, req.params.ref) : undefined;
+        if (target && ('chat' in target ? phoneChats(device).some(c => c.id === target.chat) :
+          'watch' in target ? device.watches?.some(w => w.key === target.watch &&
+            openSessions(deps).some(s => s.id === w.session && s.terminalId === w.terminal)) :
+          approvals.list().some(a => a.id === target.request && (!a.questions || device.canContinue)))) return target;
+        return reply.code(404).send({ error: 'Notification expired or unavailable.' });
       });
       api.post('/push', async (req, reply) => {
         const push = subscription(req.body);

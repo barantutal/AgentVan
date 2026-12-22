@@ -218,7 +218,7 @@ function App() {
       bridge.agentvanSnapshot = null;
     } else if (data) {
       const snapshot = mobileSnapshot(data.chats ?? [], Date.now());
-      bridge.agentvanSnapshot = isDemo ? snapshot : Object.assign(snapshot, { alert: alerts(data) });
+      bridge.agentvanSnapshot = isDemo ? snapshot : Object.assign(snapshot, { alert: alerts(data), iosAlerts: data.iosAlerts });
     }
     return () => { delete bridge.agentvanSnapshot; };
   }, [paired, data]);
@@ -287,6 +287,13 @@ function App() {
       history.replaceState(null, '', isDemo ? location.pathname : '/');
       navigate({ chat });
     };
+    const iosOpen = (event: Event) => {
+      const ref = (event as CustomEvent).detail;
+      if (typeof ref !== 'string' || !/^[a-f0-9]{32}$/.test(ref)) return;
+      void api<Parameters<typeof navigate>[0]>('/api/push/ios/' + ref).then(navigate,
+        () => setNotice('Notification expired or unavailable. Check your connection and shared chats.'));
+    };
+    if (native && !isDemo) window.addEventListener('agentvan-push', iosOpen);
     window.addEventListener('hashchange', hash);
     window.addEventListener('online', focus);
     if (native && !isDemo) window.addEventListener('agentvan-widget-sync', focus);
@@ -297,6 +304,7 @@ function App() {
       poll.stop();
       document.removeEventListener('visibilitychange', focus);
       window.removeEventListener('hashchange', hash);
+      window.removeEventListener('agentvan-push', iosOpen);
       window.removeEventListener('online', focus);
       window.removeEventListener('agentvan-widget-sync', focus);
       if (!isDemo) navigator.serviceWorker?.removeEventListener('message', open);
@@ -492,7 +500,7 @@ function App() {
               </small>
               <h1>{session.project}</h1>
               {session.title && <p>{session.title}</p>}
-              {!request && canPush && session.status !== 'ended' && (
+              {!request && (canPush || data.iosAlerts) && session.status !== 'ended' && (
                 <div className="actions follow">
                   <span>
                     Turn alerts
@@ -607,7 +615,7 @@ function App() {
                 <p>Replies and actions are simulated on this device. Exit Demo to clear this workspace and connect to your computer.</p>
               </footer> : <footer>
                 <small>Notifications</small>
-                {data.subscribed && canPush && (
+                {data.subscribed && (canPush || data.iosAlerts) && (
                   <button
                     disabled={busy || offline}
                     onClick={() => act(() => api('/api/push/test', 'POST'), 'Test sent. Check your notifications.')}
@@ -625,7 +633,10 @@ function App() {
                     {data.subscribed ? 'Turn off notifications' : 'Enable notifications'}
                   </button>
                 ) : (
-                  <p>{native ? navigator.userAgent.includes('ForegroundAlerts/1')
+                  <p>{navigator.userAgent.includes('AgentVanAPNs/1')
+                    ? data.iosAlerts ? 'iOS push notifications enabled. Follow chats or sessions for results.' :
+                      'Open the network menu and choose Push notifications to enable iOS alerts.'
+                    : native ? navigator.userAgent.includes('ForegroundAlerts/1')
                     ? 'In the network menu on iOS or the top More menu on Android, choose Foreground alerts for this app or Set up background alerts for Web Push.'
                     : 'For Web Push alerts, pair the phone web app separately in your browser.' :
                     'Add AgentVan to your Home Screen and open it there to use notifications on supported devices.'}</p>

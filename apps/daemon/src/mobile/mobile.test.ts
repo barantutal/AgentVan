@@ -34,6 +34,7 @@ import { Devices, subscription, validOrigin } from './devices.ts';
 import { git } from '../orchestration/workspace.ts';
 import { preview } from './review.ts';
 import { phoneServer } from './server.ts';
+import { IOSPush } from './iosPush.ts';
 
 const host = 'mac.alpha.ts.net:8443';
 const origin = 'https://' + host;
@@ -82,6 +83,52 @@ function fixture(t: TestContext, agentKind = 'codex') {
   const input = { tool_input: { command: 'npm test' } };
   return { db, config, store, sessions, search, devices, approvals, pushed, env, response, input };
 }
+
+test('iOS push binds private targets to one paired phone and revokes delivery', async (t) => {
+  const f = fixture(t);
+  const calls: { url: string; body: { ref: string } }[] = [];
+  let status = 204;
+  const devices = new Devices(f.config.home, undefined, new IOSPush(async (url, options) => {
+    assert.equal(options?.redirect, 'error');
+    calls.push({ url: String(url), body: JSON.parse(String(options?.body)) });
+    return new Response(null, { status });
+  }));
+  const app = await phoneServer(f, devices, f.approvals);
+  t.after(() => app.close());
+  const pair = () => ({ ...headers, cookie: '__Host-agentvan_phone=' + devices.pair(devices.invite().code, 'iOS') });
+  const first = pair(), second = pair();
+  const channel = 'a'.repeat(64);
+  const url = '/api/push/ios';
+  const register = (auth: typeof headers, value = channel) =>
+    app.inject({ url, method: 'POST', headers: auth, payload: { channel: value } });
+  assert.equal((await register(headers)).statusCode, 401);
+  assert.equal((await register({ ...first, origin: 'https://bad.org' })).statusCode, 403);
+  assert.equal((await register(first, 'invalid')).statusCode, 400);
+  assert.equal((await register(first)).statusCode, 200);
+  assert.equal((await register(second)).statusCode, 409);
+  const state = await app.inject({ url: '/api/state', headers: first });
+  assert.equal(state.json().iosAlerts, true);
+  assert.ok(!state.body.includes(channel));
+  const watch = (enabled: boolean) => app.inject({
+    url: '/api/sessions/' + id + '/watch', method: 'POST', headers: first, payload: { enabled },
+  });
+  assert.equal((await watch(true)).statusCode, 200);
+  devices.notifyTurn(id, terminalId, 'done');
+  const ref = calls[0]!.body.ref;
+  assert.match(ref, /^[0-9a-f]{32}$/);
+  assert.deepEqual(calls[0], { url: 'https://push.barantutal.com.tr/v1/send', body: { channel, ref, event: 'done' } });
+  const link = (auth: typeof headers) => app.inject({ url: url + '/' + ref, headers: auth });
+  assert.equal((await link(second)).statusCode, 404);
+  assert.equal((await link(first)).json().watch, devices.active[0]!.watches![0]!.key);
+  await watch(false);
+  assert.equal((await link(first)).statusCode, 404);
+  await app.inject({ url: '/api/push', headers: first, method: 'DELETE' });
+  assert.deepEqual(calls.at(-1), { url: 'https://push.barantutal.com.tr/v1/revoke', body: { channel } });
+  await register(second);
+  status = 410;
+  await app.inject({ method: 'POST', url: '/api/push/test', headers: second });
+  assert.equal((await app.inject({ url: '/api/state', headers: second })).json().iosAlerts, false);
+});
 
 test('private origin, bounded single-use invite, device storage and revocation', (t) => {
   const { devices, config } = fixture(t);

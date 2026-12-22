@@ -39,7 +39,7 @@
 		000000000000000000000002 /* Files */ = {
 			isa = PBXGroup;
 			sourceTree = "<group>";
-			children = (000000000000000000000007 /* AgentVan.swift */, 000000000000000000000008 /* Shared.swift */, 000000000000000000000009 /* ActivityWidget.swift */, 00000000000000000000000A /* AgentVan.plist */, 00000000000000000000000B /* ActivityWidget.plist */, 00000000000000000000000C /* Shared.entitlements */, 000000000000000000000021 /* Signing.xcconfig */, 000000000000000000000022 /* AppIcon.icon */, 000000000000000000000023 /* Assets.xcassets */, 000000000000000000000029 /* PrivacyInfo.xcprivacy */, 00000000000000000000002A /* Widget privacy */, 000000000000000000000037 /* DemoUITests.swift */, 000000000000000000000003 /* Products */,);
+			children = (000000000000000000000007 /* AgentVan.swift */, 000000000000000000000040 /* PushRelay.swift */, 000000000000000000000042 /* AgentVan.entitlements */, 000000000000000000000008 /* Shared.swift */, 000000000000000000000009 /* ActivityWidget.swift */, 00000000000000000000000A /* AgentVan.plist */, 00000000000000000000000B /* ActivityWidget.plist */, 00000000000000000000000C /* Shared.entitlements */, 000000000000000000000021 /* Signing.xcconfig */, 000000000000000000000022 /* AppIcon.icon */, 000000000000000000000023 /* Assets.xcassets */, 000000000000000000000029 /* PrivacyInfo.xcprivacy */, 00000000000000000000002A /* Widget privacy */, 000000000000000000000037 /* DemoUITests.swift */, 000000000000000000000003 /* Products */,);
 		};
 		000000000000000000000021 /* Signing.xcconfig */ = {
 			isa = PBXFileReference;
@@ -154,6 +154,9 @@
 			shellPath = /bin/sh;
 			shellScript = "set -eu\nexport PATH=\"$PATH:/opt/homebrew/bin:/usr/local/bin\"\n\"${NODE_BINARY:-node}\" \"$SRCROOT/../web/build-ios-demo.mjs\" \"$SCRIPT_OUTPUT_FILE_0\"\n";
 		};
+		000000000000000000000040 /* PushRelay.swift */ = {isa = PBXFileReference; path = PushRelay.swift; sourceTree = "<group>"; lastKnownFileType = sourcecode.swift; };
+		000000000000000000000041 /* PushRelay.swift */ = {isa = PBXBuildFile; fileRef = 000000000000000000000040; };
+		000000000000000000000042 /* AgentVan.entitlements */ = {isa = PBXFileReference; path = AgentVan.entitlements; sourceTree = "<group>"; lastKnownFileType = text.plist.entitlements; };
 		000000000000000000000013 /* AgentVan AgentVan.swift */ = {
 			isa = PBXBuildFile;
 			fileRef = 000000000000000000000007;
@@ -165,7 +168,7 @@
 		000000000000000000000010 /* AgentVan sources */ = {
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
-			files = (000000000000000000000013 /* AgentVan AgentVan.swift */, 000000000000000000000014 /* AgentVan Shared.swift */,);
+			files = (000000000000000000000013 /* AgentVan AgentVan.swift */, 000000000000000000000014 /* AgentVan Shared.swift */, 000000000000000000000041 /* PushRelay.swift */,);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
 		00000000000000000000000E /* ActivityWidget.appex */ = {
@@ -285,7 +288,8 @@
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = AgentVan.plist;
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
-				CODE_SIGN_ENTITLEMENTS = Shared.entitlements;
+				CODE_SIGN_ENTITLEMENTS = AgentVan.entitlements;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "$(inherited) PRODUCTION_PUSH";
 				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks @executable_path/../../Frameworks";
 			};
 		};

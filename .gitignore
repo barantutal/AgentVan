@@ -50,6 +50,7 @@ work/
 **/xcuserdata/
 **/DerivedData/
 apps/ios/Signing.local.xcconfig
+*.p8
 apps/android/.gradle/
 apps/android/build/
 apps/android/local.properties

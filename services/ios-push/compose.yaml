@@ -1,0 +1,25 @@
+services:
+  push:
+    build: .
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:17641:8080"
+    environment:
+      APNS_KEY_ID: ${APNS_KEY_ID:?required}
+      APNS_TEAM_ID: ${APNS_TEAM_ID:?required}
+      APNS_TOPIC: tr.com.barantutal.agentvan
+    volumes:
+      - /etc/agentvan-push/apns.p8:/run/secrets/apns.p8:ro
+      - /var/lib/agentvan-push:/data
+    read_only: true
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: [ALL]
+    mem_limit: 128m
+    pids_limit: 48
+    logging:
+      options: {max-size: "2m", max-file: "2"}
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8080/health').then(r=>process.exit(r.ok?0:1))"]
+      interval: 45s
+      timeout: 5s
+      retries: 3
