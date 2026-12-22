@@ -50,6 +50,10 @@ For replies, use Claude **Files** or Codex **Local** with manual permissions. Th
 
 The phone polls the dedicated listener for status and streams the open working turn using server-sent events. If streaming fails, the phone falls back to polling. It receives user and assistant text in pages of six turns, up to 4,000 characters per message. Assistant messages support Markdown. **Activity** shows the last 100 tool and decision labels for each turn. Tool logs and raw terminal input stay on desktop. Codex command and extra access approvals require desktop or web. Use the desktop for requests over 32,000 serialized characters, unsupported paths and decisions while approval routing is paused. Pausing routing leaves messaging and stop controls available. A phone decision uses the same pending request as the desktop. The first valid response wins. Decisions expire with the chat request. Phone access does not create a second approval timer.
 
+### Reading long conversations
+
+Use **Load earlier messages** at the top of a chat to read older turns. New replies follow the bottom while you are there. Scroll up to pause following, then tap **↓ Latest** to return to the latest reply and follow live output again.
+
 ## Verification
 
 Run `npm run check` for the protocol, chat controller and phone route tests. For live checks, use a disposable checkout with a single text file and the installed CLI accounts.
