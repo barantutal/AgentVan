@@ -39,7 +39,7 @@ brew install --cask barantutal/agentvan/agentvan
 npx https://github.com/barantutal/AgentVan/releases/latest/download/AgentVan-cli.tgz
 ```
 
-Open the private link printed in your terminal. Choose **Chats → New chat** to work in a project folder or **Sessions → +** to launch an interactive terminal.
+Open the private link printed in your terminal. Choose **Chats → New chat** to work in a project folder or **Sessions → New session** to launch an interactive terminal.
 
 ## Mobile approvals
 

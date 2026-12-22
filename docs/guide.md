@@ -164,7 +164,7 @@ Optional **Connected accounts** (**Settings → Integrations → Connected accou
 
 Run `npm run desktop:preview` to try this checkout alongside a running installation. It opens Electron on local port 4787 with a separate `~/.agentvan-chat-preview` profile and tmux socket. Automatic summaries and extraction start disabled. Both installations still use the same local CLI accounts, native transcripts and project files.
 
-In **Sessions**, **+** opens the **New session** terminal launcher. In **Chats**, **+** opens a new chat. To change how an empty workspace opens, use **Settings → Agents → New session defaults → Open new sessions in**. Existing chats, terminals and outstanding approvals stay in place.
+In **Sessions**, choose **New session** to open the terminal launcher. In **Chats**, **+** opens a new chat. To change how an empty workspace opens, use **Settings → Agents → New session defaults → Open new sessions in**. Existing chats, terminals and outstanding approvals stay in place.
 
 Open **Chats** to return to the last conversation you opened on this device. If you haven't opened one yet or the last one is archived or missing, a new chat opens. Choose **New chat** to start fresh. Choose a folder from **Recent**, browse or type a path, then select Claude Code or Codex and a model. The agent and model stay with the conversation. Press **Enter** to send and **Shift + Enter** for another line. Chat uses local CLI accounts. Codex requires a ChatGPT login. Gemini and Antigravity open the interactive terminal launcher. Antigravity chats created by earlier versions remain readable but cannot be continued in Chat; continue in an Antigravity terminal session instead.
 
