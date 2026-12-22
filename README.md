@@ -12,7 +12,7 @@ AgentVan brings **Claude Code, Codex, Gemini CLI and Antigravity CLI** together 
 
 ## Continue on your phone
 
-**New in 1.1.0** · Scan a QR code to open a desktop chat on your paired phone. Pin conversations, switch chats without losing drafts and dictate a reply.
+**New in 1.2.0** · Get approval and completion alerts on a paired iPhone with the 1.2.0 companion. Save encrypted reply drafts on your phone and reconnect after a network interruption.
 
 <p align="center">
   <img src="docs/assets/mobile-chats.png" width="29%" alt="Phone showing active chats and a pending question">
@@ -52,7 +52,7 @@ Keep AgentVan running on an awake computer. Your phone and computer must be on t
 | On your phone | How to get started |
 | --- | --- |
 | **Browser or Home Screen web app** | Open the private URL in Safari or Chrome. For iPhone push alerts, add it to the Home Screen before pairing. Enable notifications under **More**. |
-| **iOS and Android companions** | [Build from source](docs/20-mobile-apps.md) for in-app QR scanning, chat switching, dictation and a home screen widget. These are development builds. The 1.1.0 downloads include the desktop apps and CLI. |
+| **iOS and Android companions** | [Companion setup](docs/20-mobile-apps.md) covers QR pairing, dictation and widgets. Native push requires the iOS 1.2.0 distribution build. The desktop and CLI downloads include the phone web app. |
 
 Each app and browser pairs separately. Use **Needs you** to find pending decisions. For replies in shared chats, choose Claude **Files** or Codex **Local** with manual permissions. Some requests still require your computer.
 
