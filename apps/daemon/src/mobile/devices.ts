@@ -19,6 +19,7 @@ type Device = {
   reviews?: Project[];
   push?: PushSubscription;
   watches?: { session: string; terminal: string; key: string }[];
+  chatWatches?: { chat: string; grant: string }[];
 };
 type Settings = {
   origin: string;
@@ -214,19 +215,41 @@ export class Devices {
     if (!device?.chatProjects?.some(p => p.id === project && available(p))) return false;
     // Rotate the grant so disabling and re-enabling cannot revive a stale form.
     const chatProjects = device.chatProjects.map(p => p.id === project ? { ...p, id: randomUUID(), create } : p);
-    this.save({ ...this.data!, devices: this.active.map(d => d.id === id ? { ...d, chatProjects } : d) });
+    this.save({ ...this.data!, devices: this.active.map(d => d.id === id ?
+      { ...d, chatProjects, chatWatches: d.chatWatches?.filter(w => w.grant !== project) } : d) });
     return true;
   }
 
   removeProject(id: string, project: string, scope: 'projects' | 'reviews' | 'chatProjects' = 'projects') {
     this.save({
       ...this.data!,
-      devices: this.active.map((d) => (d.id === id ? { ...d, [scope]: d[scope]?.filter((p) => p.id !== project) } : d)),
+      devices: this.active.map((d) => (d.id === id ? {
+        ...d, [scope]: d[scope]?.filter((p) => p.id !== project),
+        chatWatches: scope === 'chatProjects' ? d.chatWatches?.filter(w => w.grant !== project) : d.chatWatches,
+      } : d)),
     });
   }
 
   subscribe(id: string, push?: PushSubscription) {
     this.save({ ...this.data!, devices: this.active.map((d) => (d.id === id ? { ...d, push } : d)) });
+  }
+
+  watchChat(id: string, chat: string, grant: string, enabled: boolean) {
+    const device = this.active.find(d => d.id === id);
+    if (!device?.push || !device.chatProjects?.some(p => p.id === grant && available(p))) return false;
+    const chatWatches = (device.chatWatches ?? []).filter(w => w.chat !== chat &&
+      device.chatProjects?.some(p => p.id === w.grant));
+    if (enabled) chatWatches.push({ chat, grant });
+    this.save({ ...this.data!, devices: this.active.map(d => d.id === id ? { ...d, chatWatches } : d) });
+    return true;
+  }
+
+  notifyChatResult(chat: string, cwd: string, result: TurnResult) {
+    for (const device of this.active) {
+      const watch = device.chatWatches?.find(w => w.chat === chat);
+      if (device.push && watch && device.chatProjects?.some(p => p.id === watch.grant && p.path === cwd && available(p)))
+        void this.send(device, { chat, result }).catch(() => console.warn('[mobile] Push delivery failed.'));
+    }
   }
 
   watch(id: string, target: PhoneSession, enabled: boolean, open: PhoneSession[]) {
@@ -278,7 +301,7 @@ export class Devices {
   private async send(device: Device, payload: object) {
     try {
       await this.deliver(device.push!, JSON.stringify(payload), {
-        TTL: 'watch' in payload ? 3600 : WAIT_SECONDS,
+        TTL: 'result' in payload ? 3600 : WAIT_SECONDS,
         urgency: 'high',
         timeout: 8000,
         vapidDetails: { subject: this.origin!, ...this.data!.keys },

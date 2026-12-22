@@ -1,0 +1,49 @@
+import { useState, useSyncExternalStore } from 'react';
+import type { PhoneChat } from '@agentvan/shared';
+import type { DraftFile } from './components/AnswerFiles.tsx';
+
+// Drafts stay in this tab. Never write prompts or raw attachment data to device storage.
+export type ChatDraft = { text: string; files: DraftFile[] };
+const empty: ChatDraft = { text: '', files: [] };
+const drafts = new Map<string, ChatDraft>();
+type AnswerDraft = { answers: (string | number[])[]; files: Record<number, DraftFile[]> };
+export const phoneAnswers = new Map<string, Map<string, AnswerDraft>>();
+const listeners = new Set<() => void>();
+function subscribe(listener: () => void) {
+  listeners.add(listener);
+  return () => { listeners.delete(listener); };
+}
+
+export function phoneDraftKey(chat: PhoneChat) {
+  return chat.grant + ':' + chat.id;
+}
+
+export function phoneQuestionKey(chat: PhoneChat) {
+  return phoneDraftKey(chat) + ':' + chat.turnId;
+}
+
+export function retainPhoneDrafts(chats: PhoneChat[]) {
+  const allowed = new Set(chats.map(phoneDraftKey));
+  for (const key of drafts.keys()) {
+    if (!allowed.has(key)) drafts.delete(key);
+  }
+  const pending = new Set(chats.filter(c => c.action === 'decide').map(phoneQuestionKey));
+  for (const key of phoneAnswers.keys()) {
+    if (!pending.has(key)) phoneAnswers.delete(key);
+  }
+}
+
+export function useChatDraft(key?: string) {
+  const [local, setLocal] = useState(empty);
+  const value = useSyncExternalStore(subscribe, () => key ? drafts.get(key) ?? empty : local);
+  function update(next: ChatDraft) {
+    if (!key) return setLocal(next);
+    // A late response from an unmounted composer must not erase a newer edit.
+    if ((drafts.get(key) ?? empty) !== value) return;
+    if (!next.text && !next.files.length) drafts.delete(key);
+    else drafts.set(key, next);
+    for (const listener of listeners) listener();
+  }
+  return { ...value, setText: (text: string) => update({ ...value, text }),
+    setFiles: (files: DraftFile[]) => update({ ...value, files }), clear: () => update(empty) };
+}

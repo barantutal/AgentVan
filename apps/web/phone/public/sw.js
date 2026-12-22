@@ -10,7 +10,7 @@ self.addEventListener('push', (event) => {
   const { id, question, watch, result, chat } = event.data?.json() ?? {};
   event.waitUntil(
     self.registration.showNotification('AgentVan', {
-      body: watch
+      body: watch || (chat && result)
         ? outcomes[result]
         : question
           ? 'An agent has a question.'

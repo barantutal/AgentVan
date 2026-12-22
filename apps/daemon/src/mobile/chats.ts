@@ -1,15 +1,23 @@
 import { randomUUID } from 'node:crypto';
 import { filesInProject } from '../chat/paths.ts';
 import { PassThrough } from 'node:stream';
-import type { FastifyInstance, FastifyRequest } from 'fastify';
-import { taskPrompt, type TaskDeps } from './tasks.ts';
-import { MODEL_CHOICES, type ChatRequest, type ChatSummary, type ChatTurn, type PhoneChat,
+import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
+import type { TaskDeps } from './tasks.ts';
+import { MODEL_CHOICES, phoneChatText, type ChatAttachment, type ChatRequest, type ChatSummary, type ChatTurn, type PhoneChat,
   type ChatAnswer, type PhoneChatRequest, type PhoneChatOptions, type PhoneChatPage } from '@agentvan/shared';
 import { ChatError, type ChatService } from '../chat/service.ts';
-import { promptText } from './continue.ts';
+import { AttachmentError, prepareAttachments } from '../chat/attachments.ts';
 import { available, projectNames, type Devices } from './devices.ts';
 
 type Device = NonNullable<ReturnType<Devices['identify']>>;
+
+function prompt(raw: unknown, attachments?: ChatAttachment[]) {
+  const text = phoneChatText(raw);
+  if (text === undefined || (!text && !attachments?.length))
+    throw new AttachmentError('Enter up to 4,000 characters or attach a file. CLI commands are disabled.');
+  if (attachments !== undefined) prepareAttachments(attachments);
+  return text;
+}
 
 // A phone can only review whole requests inside the pinned folder. Send no partial patch.
 function inProject(cwd: string, request: ChatRequest): request is PhoneChatRequest {
@@ -42,7 +50,16 @@ function messagesFor(turn: ChatTurn, grant: string): PhoneChatPage['messages'] {
       else if (item.label.startsWith('AskUserQuestion · ')) activity.push('Question resolved');
     } else messages.push({ kind: item.kind, text: item.text.slice(0, 4000), truncated: item.text.length > 4000 });
   }
-  if (messages[0]) messages[0].turnStart = true;
+  if (messages[0]) {
+    messages[0].turnStart = true;
+    messages[0].turnKey = turn.id;
+    if (turn.attachments?.length) {
+      const note = '📎 ' + turn.attachments.length + (turn.attachments.length === 1 ? ' file' : ' files');
+      const text = [note, messages[0].text].filter(Boolean).join('\n');
+      messages[0].truncated ||= text.length > 4000;
+      messages[0].text = text.slice(0, 4000);
+    }
+  }
   if (messages[0] && activity.length) messages[0].activity = activity.slice(-100);
   return messages;
 }
@@ -50,12 +67,16 @@ function messagesFor(turn: ChatTurn, grant: string): PhoneChatPage['messages'] {
 export function chatRoutes(api: FastifyInstance, chats: ChatService | undefined, devices: Devices,
   identify: (req: FastifyRequest) => Device | undefined, adapters: TaskDeps['adapters']) {
   const streams = new Set<PassThrough>();
-  const desktopOnly = (chat: ChatSummary) => !!chat.claudeProfile || !!chat.codexProfile || ['auto', 'full', 'accept-edits'].includes(chat.permission ?? '');
+  const offIdle = chats?.onIdle(chat => {
+    devices.notifyChatResult(chat.id, chat.cwd, chat.status === 'error' ? 'failed' : chat.status === 'stopped' ? 'stopped' : 'done');
+  });
+  const desktopOnly = (chat: ChatSummary) => chats?.phoneControls(chat).restriction;
   const unsubscribe = chats?.onRequest((chat, request) => {
     if (desktopOnly(chat)) return;
     if (inProject(chat.cwd, request)) devices.notifyChat(chat.id, chat.cwd, request.tool === 'AskUserQuestion');
   });
   api.addHook('preClose', async () => {
+    offIdle?.();
     unsubscribe?.();
     for (const stream of streams) stream.end();
   });
@@ -79,9 +100,15 @@ export function chatRoutes(api: FastifyInstance, chats: ChatService | undefined,
     return { projects, agents: projects.length ? agents : [], ticket } satisfies PhoneChatOptions;
   });
 
-  type Start = { ticket: string; project: string; agent: string; model: string; prompt: string };
-  api.post<{ Body: Start }>('/chats', { bodyLimit: 24576 }, async (req, reply) => {
-    const { ticket, project, agent, model, prompt } = req.body ?? {};
+  const upload = {
+    bodyLimit: 6 * 1024 * 1024,
+    onRequest: async (req: FastifyRequest, reply: FastifyReply) => {
+      if (!identify(req)) return reply.code(401).send({ error: 'Pair this device.' });
+    },
+  };
+  type Start = { ticket: string; project: string; agent: string; model: string; prompt: string; attachments?: ChatAttachment[] };
+  api.post<{ Body: Start }>('/chats', upload, async (req, reply) => {
+    const { ticket, project, agent, model, attachments } = req.body ?? {};
     const device = identify(req)!;
     const grant = creatable(device).find(p => p.id === project);
     if (!grant || !chats) return reply.code(403).send({ error: 'Check new chat access on desktop.' });
@@ -89,20 +116,19 @@ export function chatRoutes(api: FastifyInstance, chats: ChatService | undefined,
     if (!form || form.ticket !== ticket || form.expires <= Date.now() || !form.projects.some(p => p.id === project))
       return reply.code(409).send({ error: 'Form expired or already used. Check Chats before retrying.' });
     const choice = form.agents.find(a => a.agent === agent);
-    const text = taskPrompt(prompt);
     if (!choice || (model !== '' && !choice.models.some(m => m.value === model)) ||
-        Object.keys(req.body).some(key => !['ticket', 'project', 'agent', 'model', 'prompt'].includes(key)))
+        Object.keys(req.body).some(key => !['ticket', 'project', 'agent', 'model', 'prompt', 'attachments'].includes(key)))
       return reply.code(400).send({ error: 'Choose an available agent and model.' });
-    if (!text) return reply.code(400).send({ error: 'Use up to 4,000 characters of plain text. CLI commands are disabled.' });
-
-    // Consume before awaiting the Git baseline, then recheck permission just before launch.
-    forms.delete(device.id);
     try {
+      const text = prompt(req.body.prompt, attachments);
+      // Consume before awaiting the Git baseline, then recheck permission just before launch.
+      forms.delete(device.id);
       const chat = await chats.submit({ action: 'create', cwd: grant.path, turnId: randomUUID(),
-        agent: choice.agent, model, text, permission: 'ask' },
+        agent: choice.agent, model, text, attachments, permission: 'ask' },
         { grant: grant.id, authorized: () => !reply.raw.destroyed && creatable(identify(req)).some(p => p.id === grant.id) });
       return { id: chat.id };
-    } catch {
+    } catch (err) {
+      if (err instanceof AttachmentError) return reply.code(400).send({ error: err.message });
       return reply.code(409).send({ error: 'Could not confirm the launch. Check Chats and your desktop settings.' });
     }
   });
@@ -128,8 +154,18 @@ export function chatRoutes(api: FastifyInstance, chats: ChatService | undefined,
     let chat: ChatSummary;
     try { chat = chats.get(id); } catch { return; }
     const grant = device.chatProjects.find(g => g.path === chat.cwd && available(g));
-    if (grant) return { chat, grant, control: action(device, chat) };
+    if (grant) return { device, chat, grant, control: action(device, chat) };
   }
+
+  api.post<{ Params: { id: string }; Body: { grant: string; enabled: boolean } }>('/chat/:id/watch', async (req, reply) => {
+    const current = resolve(req, req.params.id);
+    if (!current || current.grant.id !== req.body?.grant)
+      return reply.code(403).send({ error: 'Check chat sharing on desktop.' });
+    if (typeof req.body.enabled !== 'boolean' ||
+        !devices.watchChat(current.device.id, current.chat.id, current.grant.id, req.body.enabled))
+      return reply.code(409).send({ error: 'Enable notifications under More first.' });
+    return { ok: true };
+  });
 
   api.get<{ Params: { id: string }; Querystring: { before?: string } }>('/chat/:id', async (req, reply) => {
     const current = resolve(req, req.params.id);
@@ -188,14 +224,9 @@ export function chatRoutes(api: FastifyInstance, chats: ChatService | undefined,
     return reply.type('text/event-stream').header('X-Accel-Buffering', 'no').send(stream);
   });
 
-  type Body = { grant: string; action: string; turnId: string; requestId?: string; allow?: boolean; choice?: number; answers?: ChatAnswer[]; text?: string };
-  api.post<{ Params: { id: string }; Body: Body }>('/chat/:id', {
-    bodyLimit: 6 * 1024 * 1024,
-    // Authenticate before buffering potentially large image uploads.
-    onRequest: async (req, reply) => {
-      if (!identify(req)) return reply.code(401).send({ error: 'Pair this device.' });
-    },
-  }, async (req, reply) => {
+  type Body = { grant: string; action: string; turnId: string; requestId?: string; allow?: boolean; choice?: number;
+    answers?: ChatAnswer[]; text?: string; attachments?: ChatAttachment[]; messageId?: string };
+  api.post<{ Params: { id: string }; Body: Body }>('/chat/:id', upload, async (req, reply) => {
     const current = resolve(req, req.params.id);
     const body = req.body;
     if (!chats || !current || !body || current.grant.id !== body.grant || !identify(req)?.canContinue || reply.raw.destroyed)
@@ -203,12 +234,24 @@ export function chatRoutes(api: FastifyInstance, chats: ChatService | undefined,
     const { chat, control } = current;
     const { id, turnId } = chat;
     const stale = () => reply.code(409).send({ error: 'The chat or permissions changed. Refresh before continuing.' });
-    if (!control || control !== body.action || body.turnId !== turnId) return stale();
+    if (!control || body.turnId !== turnId) return stale();
     try {
+      if (body.action === 'queue' || body.action === 'steer') {
+        if (control !== 'stop' || body.attachments !== undefined || typeof body.messageId !== 'string') return stale();
+        const deviceId = identify(req)!.id;
+        const grant = current.grant.id;
+        const cwd = chat.cwd;
+        await chats.submit({ action: body.action, id, turnId, messageId: body.messageId, text: prompt(body.text) }, {
+          grant, authorized: () => devices.active.some(d => d.id === deviceId && d.canContinue &&
+            d.chatProjects?.some(p => p.id === grant && p.path === cwd && available(p))),
+        });
+        return { ok: true };
+      }
+      if (control !== body.action) return stale();
       if (control === 'send') {
-        const text = promptText(body.text);
-        if (!text) return reply.code(400).send({ error: 'Use up to 1,000 characters of plain text.' });
-        chats.phoneCommand({ action: 'send', id, previous: turnId, turnId: randomUUID(), text }, current.grant.id);
+        const text = prompt(body.text, body.attachments);
+        chats.phoneCommand({ action: 'send', id, previous: turnId, turnId: randomUUID(), text,
+          attachments: body.attachments }, current.grant.id);
       } else if (control === 'stop') {
         chats.command({ action: 'stop', id, turnId });
       } else {
@@ -222,6 +265,7 @@ export function chatRoutes(api: FastifyInstance, chats: ChatService | undefined,
       }
       return { ok: true };
     } catch (err) {
+      if (err instanceof AttachmentError) return reply.code(400).send({ error: err.message });
       if (err instanceof ChatError) return stale();
       throw err;
     }
@@ -237,6 +281,9 @@ export function chatRoutes(api: FastifyInstance, chats: ChatService | undefined,
       const { id, title, updatedAt, status, agent, model, turnId } = chat;
       const control = action(device, chat);
       return [{ id, title, updatedAt, status, agent, model, turnId, grant: names[index]!.id, project: names[index]!.name,
+        archived: chat.archived || undefined,
+        following: (device.push && device.chatWatches?.some(w => w.chat === id && w.grant === names[index]!.id)) || undefined,
+        ...(device.canContinue ? chats.phoneControls(chat) : {}),
         action: control, question: control === 'decide' && chats.pending(id)?.tool === 'AskUserQuestion' }];
     });
   };

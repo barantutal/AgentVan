@@ -1295,14 +1295,20 @@ export interface PhoneChatOptions {
 }
 
 export interface PhoneChat extends Pick<ChatSummary, 'id' | 'agent' | 'model' | 'title' | 'status' | 'updatedAt' | 'turnId'> {
+  archived?: boolean;
+  following?: boolean;
   project: string;
   grant: string;
   action?: 'send' | 'stop' | 'decide';
+  restriction?: 'tools' | 'permissions';
+  canQueue?: boolean;
+  canSteer?: boolean;
+  queuedCount?: number;
   question?: boolean;
 }
 
 export interface PhoneChatPage {
-  messages: { kind: 'user' | 'assistant'; text: string; truncated: boolean; turnStart?: boolean; activity?: string[] }[];
+  messages: { kind: 'user' | 'assistant'; text: string; truncated: boolean; turnStart?: boolean; turnKey?: string; activity?: string[] }[];
   before?: number;
   turnId: string;
   pending?: PhoneChatRequest;
@@ -1310,6 +1316,7 @@ export interface PhoneChatPage {
 
 export interface PhoneState {
   chats: PhoneChat[];
+  canCreateChat?: boolean;
   battery?: HostBattery;
   usage: ProviderUsage[];
   reviews: { id: string; name: string }[];
@@ -1339,7 +1346,7 @@ export interface MobileSettings {
     paired: number;
     subscribed: boolean;
     canContinue: boolean;
-    chatProjects: { id: string; path: string; create?: boolean }[];
+    chatProjects: { id: string; path: string; create?: boolean; unavailable?: boolean }[];
     projects: { id: string; path: string }[];
     reviews: { id: string; path: string }[];
   }[];

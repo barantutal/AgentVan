@@ -6,7 +6,7 @@ import path from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { openDb } from '../db.ts';
 import { git } from '../orchestration/workspace.ts';
-import { chatCheckouts, checkout, fileDiff, ReviewError } from './changes.ts';
+import { chatCheckouts, chatFiles, checkout, fileDiff, ReviewError } from './changes.ts';
 import { ChatService, type ChatEvent } from './service.ts';
 
 async function fixture(t: TestContext) {
@@ -20,6 +20,23 @@ async function fixture(t: TestContext) {
   await git(root, ['commit', '-m', 'initial']);
   return { temp, root };
 }
+
+test('file mentions stay relative to the chat folder and skip ignored files and directory links', async t => {
+  const { temp, root } = await fixture(t);
+  const sub = path.join(root, 'src');
+  await fs.mkdir(sub);
+  await fs.writeFile(path.join(root, '.gitignore'), '*.log');
+  await fs.writeFile(path.join(sub, 'new file.ts'), 'content');
+  await fs.writeFile(path.join(sub, 'debug.log'), 'ignored');
+  assert.deepEqual(await chatFiles(sub), ['new file.ts']);
+  assert.ok((await chatFiles(root)).includes('sample'));
+  const plain = path.join(temp, 'plain');
+  await fs.mkdir(plain);
+  await fs.symlink(root, path.join(plain, 'external'));
+  await fs.writeFile(path.join(plain, 'readme'), '');
+  await fs.writeFile(path.join(plain, '.env'), '');
+  assert.deepEqual(await chatFiles(plain), ['readme']);
+});
 
 test('chat review uses the selected worktree, separates index and disk, and retains file history', async t => {
   const { temp, root } = await fixture(t);

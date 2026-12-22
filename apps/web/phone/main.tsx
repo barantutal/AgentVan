@@ -6,6 +6,8 @@ import { api, agents, Unpaired } from './api.ts';
 import { ProjectReview } from './ProjectReview.tsx';
 import { HostStatus } from './HostStatus.tsx';
 import { ChatDetail, ChatList } from './Chats.tsx';
+import { matchesChat, useChatPins } from '../src/chatTools.ts';
+import { retainPhoneDrafts } from '../src/chatDrafts.ts';
 import { Conversation } from './Conversation.tsx';
 import { SessionStats } from './SessionStats.tsx';
 import { NewTask } from './NewTask.tsx';
@@ -177,6 +179,8 @@ function App() {
   const [offline, setOffline] = useState(false);
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState('');
+  const [query, setQuery] = useState('');
+  const { pins, toggle } = useChatPins();
   const [tab, setTab] = useState<Tab>(fragment.has('request') || fragment.has('watch') ? 'Sessions' : 'Chats');
   const [selection, select] = useState<Selection | null>(
     fragment.has('chat')
@@ -196,14 +200,17 @@ function App() {
       const result = await api<PhoneState>('/api/state');
       if (n !== version.current) return;
       skew.current = result.now - Date.now();
+      retainPhoneDrafts(result.canContinue ? result.chats ?? [] : []);
       setData(result);
       setPaired(true);
       setOffline(false);
     } catch (e) {
       if (n !== version.current) return;
       if (e instanceof Unpaired) {
+        retainPhoneDrafts([]);
         setPaired(false);
-        select((current) => (current && 'request' in current ? current : null));
+        select((current) => (current && ('request' in current || 'chat' in current) ? current : null));
+        setQuery('');
         setData(undefined);
         setOffline(false);
       } else setOffline(true);
@@ -220,21 +227,25 @@ function App() {
     const focus = () => {
       if (!document.hidden) void refresh();
     };
-    const open = (event: MessageEvent) => {
-      if (event.data?.chat || event.data?.request || event.data?.watch) {
-        setTab(event.data.chat ? 'Chats' : 'Sessions');
-        select(
-          event.data.chat
-            ? { chat: event.data.chat }
-            : event.data.watch
-              ? { watch: event.data.watch }
-              : { request: event.data.request },
-        );
-        window.scrollTo(0, 0);
-        setNotice('');
-        void refresh();
-      }
+    const navigate = (target: { chat: string } | { watch: string } | { request: string }) => {
+      setTab('chat' in target ? 'Chats' : 'Sessions');
+      select(target);
+      window.scrollTo(0, 0);
+      setNotice('');
+      void refresh();
     };
+    const open = ({ data }: MessageEvent) => {
+      if (data?.chat) navigate({ chat: data.chat });
+      else if (data?.watch) navigate({ watch: data.watch });
+      else if (data?.request) navigate({ request: data.request });
+    };
+    const hash = () => {
+      const chat = new URLSearchParams(location.hash.slice(1)).get('chat');
+      if (!chat) return;
+      history.replaceState(null, '', '/');
+      navigate({ chat });
+    };
+    window.addEventListener('hashchange', hash);
     void tick();
     document.addEventListener('visibilitychange', focus);
     navigator.serviceWorker?.addEventListener('message', open);
@@ -242,6 +253,7 @@ function App() {
       stopped = true;
       clearTimeout(timer);
       document.removeEventListener('visibilitychange', focus);
+      window.removeEventListener('hashchange', hash);
       navigator.serviceWorker?.removeEventListener('message', open);
     };
   }, [paired]);
@@ -290,7 +302,10 @@ function App() {
       .sort((a, b) => b.updated.localeCompare(a.updated)) ?? [];
 
   const chats = data?.chats ?? [];
-  const recent = chats.filter((c) => c.action !== 'decide');
+  const results = chats.filter(c => c.action !== 'decide' && matchesChat(query, c.title, c.project, agents[c.agent] ?? c.agent));
+  const recent = results.filter(c => !c.archived && !pins.has(c.id));
+  const pinned = results.filter(c => !c.archived && pins.has(c.id));
+  const archived = results.filter(c => c.archived);
   const decisions = chats.filter((c) => c.action === 'decide');
   function openChat(id: string) {
     select({ chat: id });
@@ -351,16 +366,32 @@ function App() {
         !offline && <p>Connecting…</p>
       ) : selection ? (
         <>
-          <button
-            className="back"
-            onClick={() => {
-              select('review' in selection && selection.from ? { session: selection.from } : null);
-              window.scrollTo(0, 0);
-              setNotice('');
-            }}
-          >
-            {'review' in selection && selection.from ? '‹ Back to session' : '‹ ' + tab}
-          </button>
+          <div className={chat ? 'thread-actions' : undefined}>
+            <button
+              className="back"
+              onClick={() => {
+                select('review' in selection && selection.from ? { session: selection.from } : null);
+                window.scrollTo(0, 0);
+                setNotice('');
+              }}
+            >
+              {'review' in selection && selection.from ? '‹ Back to session' : '‹ ' + tab}
+            </button>
+            {chat && <>
+              {!chat.archived && <button aria-pressed={pins.has(chat.id)} onClick={() => toggle(chat.id)}>
+                {pins.has(chat.id) ? 'Unpin' : 'Pin'}
+              </button>}
+              {(data.subscribed || canPush) && <button aria-pressed={!!chat.following} disabled={busy || offline}
+                title="Notify me when this chat finishes, stops or fails"
+                onClick={() => void act(async () => {
+                  if (!data.subscribed) await push(data);
+                  await api('/api/chat/' + encodeURIComponent(chat.id) + '/watch', 'POST',
+                    { enabled: !chat.following, grant: chat.grant });
+                }, chat.following ? 'Chat alerts off.' : 'Following this chat for completion, errors and stops.', true)}>
+                {chat.following ? 'Following' : data.subscribed ? 'Follow' : 'Enable alerts'}
+              </button>}
+            </>}
+          </div>
           {'newChat' in selection ? (
             <NewTask
               chat
@@ -374,16 +405,15 @@ function App() {
           ) : 'chat' in selection ? (
             chat ? (
               <ChatDetail
-                key={chat.id + chat.grant + chat.turnId}
+                key={chat.id + chat.grant}
                 chat={chat}
-                now={data.now}
                 refresh={refresh}
                 canContinue={data.canContinue}
                 disabled={busy || offline}
                 act={(work, notice) => act(work, notice, true)}
               />
             ) : (
-              <p>Chat no longer shared with this phone.</p>
+              <p>{offline ? 'Waiting for connection to load this chat…' : 'Chat no longer shared with this phone.'}</p>
             )
           ) : 'review' in selection ? (
             <ProjectReview projects={data.reviews} initial={selection.project} />
@@ -545,7 +575,7 @@ function App() {
                 <h1>{tab}</h1>
                 <button
                   className="primary"
-                  disabled={offline || busy}
+                  disabled={offline || busy || (tab === 'Chats' && data.canCreateChat === false)}
                   onClick={() => {
                     setNotice('');
                     select(tab === 'Chats' ? { newChat: true } : { compose: true });
@@ -555,6 +585,8 @@ function App() {
                   {tab === 'Chats' ? '+ New chat' : '+ New task'}
                 </button>
               </div>
+              {tab === 'Chats' && data.canCreateChat === false && chats.length > 0 &&
+                <p>New chats require an available agent, Allow Continue and Allow new chats for a shared folder on desktop.</p>}
               {pending.length + decisions.length > 0 && (
                 <section className="needs">
                   <small>Needs you · {pending.length + decisions.length}</small>
@@ -567,12 +599,25 @@ function App() {
               )}
               {tab === 'Chats' ? (
                 chats.length ? (
-                  recent.length > 0 && (
-                    <section>
-                      <small>Recent chats</small>
-                      <ChatList chats={recent} open={openChat} now={data.now} />
-                    </section>
-                  )
+                  <>
+                    <input type="search" aria-label="Search chats" placeholder="Search chats, projects or agents"
+                      value={query} onChange={e => setQuery(e.target.value)} />
+                    {query.trim() && !results.length && <p>No matching chats outside Needs you.</p>}
+                    {pinned.length > 0 && <section>
+                      <small>Pinned</small>
+                      <ChatList chats={pinned} open={openChat} now={data.now} />
+                    </section>}
+                    {recent.length > 0 && (
+                      <section>
+                        <small>Recent chats</small>
+                        <ChatList chats={recent} open={openChat} now={data.now} />
+                      </section>
+                    )}
+                    {archived.length > 0 && <details open={!!query.trim()}>
+                      <summary>Archived · {archived.length}</summary>
+                      <ChatList chats={archived} open={openChat} now={data.now} />
+                    </details>}
+                  </>
                 ) : (
                   <section className="empty">
                     <h2>No shared chats yet</h2>

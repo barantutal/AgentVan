@@ -1,11 +1,59 @@
-import type { MobileSettings, PairingCode } from '@agentvan/shared';
+import { phoneChatRestriction, type ChatSummary, type MobileSettings, type PairingCode } from '@agentvan/shared';
 import { QRCodeSVG } from 'qrcode.react';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useStore } from '../store.ts';
 import { api } from '../api.ts';
 
 const button =
   'rounded-md border border-border bg-raised px-2.5 py-1.5 text-xs text-text hover:bg-hover disabled:opacity-50';
+
+function CopyButton({ value, label }: { value: string; label: string }) {
+  const [status, setStatus] = useState('');
+  return <button className={button} onClick={async () => {
+    try { await navigator.clipboard.writeText(value); setStatus('Copied'); }
+    catch { setStatus('Copy failed · Select the text'); }
+  }}>{status || label}</button>;
+}
+
+export function ContinueOnPhone({ chat }: { chat: ChatSummary }) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  const [state, setState] = useState<MobileSettings | null>();
+  const agents = useStore(s => s.chatAgents);
+  const devices = state?.devices.filter(d => d.chatProjects.some(p => !p.unavailable && p.path === chat.cwd));
+  const link = state?.running && state.origin && devices?.length
+    ? state.origin + '/#chat=' + encodeURIComponent(chat.id) : undefined;
+  const reply = chat.sessionId && chat.agent !== 'antigravity' && agents?.includes(chat.agent) &&
+    !phoneChatRestriction(chat.codexProfile ?? chat.claudeProfile, chat.permission);
+  return <>
+    <button aria-label="Continue on phone" title="Continue on phone" className="rounded-md p-2 hover:bg-hover"
+      onClick={() => {
+        setState(undefined);
+        dialog.current?.showModal();
+        api.mobile().then(setState, () => setState(null));
+      }}>
+      <svg width="16" height="16" viewBox="0 0 24 24" stroke="currentColor" fill="none" strokeWidth="1.8" aria-hidden>
+        <rect x="5" y="2" width="14" height="20" rx="3" /><path d="M10 18h4" />
+      </svg>
+    </button>
+    <dialog ref={dialog} aria-label="Continue on phone" className="m-auto w-96 max-w-[92vw] space-y-3 rounded-xl border border-border bg-panel p-5 text-sm text-text backdrop:bg-black/40">
+      <h2 className="font-semibold">Continue on phone</h2>
+      {state === undefined ? <p>Checking shared folders…</p> : !state ? <p>Could not load mobile settings.</p> :
+        link ? <>
+          <p>Scan with a paired phone. Opening this link still requires access to the shared folder.</p>
+          <QRCodeSVG value={link} size={192} marginSize={4} className="mx-auto rounded-lg" />
+          <code className="block select-all break-all text-xs text-muted">{link}</code>
+          {devices?.map(d => <p key={d.id} className="break-words">{d.name} · {d.canContinue && reply ? 'Replies enabled' : 'View only'}</p>)}
+        </> : <p>{!state.running || !state.devices.length ? 'Enable mobile access and pair your phone in Settings.' :
+          'Under your phone, open Chats and allow this folder. Enable Allow Continue to reply.'}</p>}
+      {!link && <code className="block break-all text-xs">{chat.cwd}</code>}
+      <div className="flex flex-wrap justify-end gap-2">
+        {link && <CopyButton value={link} label="Copy link" />}
+        <button className={button} onClick={() => { dialog.current?.close(); useStore.getState().setSettingsTab('mobile'); }}>Mobile settings</button>
+        <button className={button} onClick={() => dialog.current?.close()}>Close</button>
+      </div>
+    </dialog>
+  </>;
+}
 
 function ProjectAccess({
   device,
@@ -58,6 +106,8 @@ function ProjectAccess({
         <div key={p.id} className="mb-2 flex items-center justify-between gap-2">
           <div className="min-w-0">
             <code className="break-all text-text">{p.path} · {p.id.slice(0, 6)}</code>
+            {chat && device.chatProjects.find(g => g.id === p.id)?.unavailable &&
+              <p className="text-error">Folder unavailable. Check its location and share it again.</p>}
             {chat && <label className="mt-1 flex items-center gap-2">
               <input type="checkbox" checked={!!device.chatProjects.find(g => g.id === p.id)?.create}
                 onChange={e => change(e.target.checked ? 'allow-new-chats' : 'deny-new-chats', p.id)} />
@@ -155,10 +205,11 @@ export function MobilePanel() {
       {state && !state.running && (
         <>
           <p>
-            Connect both devices to your Tailscale network. Run this on your computer using a free HTTPS port, then
-            paste the private URL below.
+            1. Connect both devices to your Tailscale network. Run this on your computer using a free HTTPS port.
           </p>
           <code className="block select-all rounded-md bg-bg p-2 break-all">{command}</code>
+          {state && <CopyButton value={command} label="Copy command" />}
+          <p>2. Paste the private HTTPS URL printed by Tailscale, including the port.</p>
           <div className="flex gap-2">
             <input
               className="min-w-0 flex-1 rounded-md border border-border bg-bg px-2 text-text"
@@ -182,6 +233,8 @@ export function MobilePanel() {
       {state?.running && (
         <>
           <p className="break-all text-text">{state.origin}</p>
+          <p>{state.devices.length ? 'Open Chats under your phone to share a folder. Enable Allow Continue to reply.' :
+            '3. Choose Pair phone below, then scan the code on your phone.'}</p>
           <p>
             Paired phones can see battery status and provider usage limits. They can also browse indexed conversations
             and follow turns in open agent tabs. New Claude Code and Codex sessions can wait up to

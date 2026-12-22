@@ -1116,9 +1116,10 @@ async function chatFixture(t: TestContext, agent: ChatAgent = 'claude-code') {
   });
   const cwd = realpathSync(f.config.home);
   let emit!: (event: ChatEvent) => void;
+  const steered: string[] = [];
   const provider: ChatProvider = (_chat, _resume, _text, send) => {
     emit = send;
-    return { interrupt() {}, close() {} };
+    return { interrupt() {}, close() {}, async steer(_id, text) { steered.push(text); } };
   };
   const chats = new ChatService(f.db, { [agent]: provider }, () => {});
   const adapters = new Map([['codex', {
@@ -1138,8 +1139,142 @@ async function chatFixture(t: TestContext, agent: ChatAgent = 'claude-code') {
   const grant = () => devices.identify(token)?.chatProjects?.[0]?.id;
   const post = (body: object) => app.inject({ method: 'POST', url, headers: auth,
     payload: { grant: grant(), turnId: chat.turnId, ...body } });
-  return { chat, chats, auth, notifications, send: (e: ChatEvent) => emit(e), devices, device, cwd, get, list, grant, post, app, url };
+  return { chat, chats, auth, notifications, steered, send: (e: ChatEvent) => emit(e), devices, device, cwd, get, list, grant, post, app, url };
 }
+
+test('chat result alerts are opt-in, private, queue-aware and scoped to one grant', async t => {
+  const { devices, device, cwd, grant, chat, chats, send, notifications, app, auth, url, list } = await chatFixture(t);
+  const watch = (enabled: boolean, id = grant()) => app.inject({ method: 'POST', url: url + '/watch', headers: auth,
+    payload: { enabled, grant: id } });
+  assert.equal((await watch(true)).statusCode, 403);
+  devices.allowProject(device, cwd, 'chatProjects');
+  assert.equal((await watch(true)).statusCode, 409);
+  devices.subscribe(device, { endpoint: 'https://web.push.apple.com/test', keys: { auth: 'test', p256dh: 'test' } });
+  assert.equal((await watch(true)).statusCode, 200);
+  assert.equal((await list())[0]?.following, true);
+  chats.command({ action: 'queue', id: chat.id, turnId: chat.turnId, text: 'later', messageId: randomUUID() });
+  send({ type: 'end' });
+  assert.equal(notifications.length, 0);
+  send({ type: 'end' });
+  assert.deepEqual(notifications.map(n => n.payload), [{ chat: chat.id, result: 'done' }]);
+  devices.subscribe(device);
+  assert.ok(!(await list())[0]?.following);
+  devices.notifyChatResult(chat.id, cwd, 'done');
+  devices.subscribe(device, { endpoint: 'https://web.push.apple.com/test', keys: { auth: 'test', p256dh: 'test' } });
+  assert.ok((await list())[0]?.following);
+  assert.equal((await watch(false)).statusCode, 200);
+  devices.notifyChatResult(chat.id, cwd, 'failed');
+  assert.equal((await watch(true)).statusCode, 200);
+  const old = grant()!;
+  devices.removeProject(device, old, 'chatProjects');
+  devices.allowProject(device, cwd, 'chatProjects');
+  assert.equal((await watch(true, old)).statusCode, 403);
+  assert.ok(!(await list())[0]?.following);
+  devices.notifyChatResult(chat.id, cwd, 'stopped');
+  assert.equal(notifications.length, 1);
+});
+
+test('phone exposes archive state, stable turn keys and effective new chat permissions', async t => {
+  const { devices, device, cwd, grant, get, list, chats, chat, send } = await chatFixture(t);
+  const canCreate = async () => (await get('/api/state')).json<PhoneState>().canCreateChat;
+  devices.allowProject(device, cwd, 'chatProjects');
+  assert.equal(await canCreate(), false);
+  devices.setChatCreation(device, grant()!, true);
+  assert.equal(await canCreate(), false);
+  devices.setContinue(device, true);
+  assert.equal(await canCreate(), true);
+  send({ type: 'end' });
+  chats.setArchived({ chats: [{ id: chat.id, turnId: chat.turnId }], archived: true });
+  assert.equal((await list())[0]?.archived, true);
+  assert.equal((await get()).json().messages[0].turnKey, chat.turnId);
+});
+
+test('mobile steer and queue are turn-bound, idempotent and recheck access at dispatch', async t => {
+  const { devices, device, cwd, post, list, send, chats, chat, steered } = await chatFixture(t, 'codex');
+  devices.allowProject(device, cwd, 'chatProjects');
+  const steer = { action: 'steer', text: 'Bir\niki', messageId: randomUUID() };
+  assert.equal((await post(steer)).statusCode, 403);
+  devices.setContinue(device, true);
+  assert.equal((await list())[0]?.canSteer, true);
+  assert.equal((await post({ ...steer, turnId: randomUUID() })).statusCode, 409);
+  assert.equal((await post(steer)).statusCode, 200);
+  assert.equal((await post(steer)).statusCode, 200);
+  assert.deepEqual(steered, [steer.text]);
+  const queue = { action: 'queue', messageId: randomUUID(), text: 'later' };
+  assert.equal((await post({ ...queue, attachments: [] })).statusCode, 409);
+  assert.equal((await post(queue)).statusCode, 200);
+  assert.equal((await post(queue)).statusCode, 200);
+  assert.equal((await list())[0]?.queuedCount, 1);
+  devices.setContinue(device, false);
+  send({ type: 'end' });
+  assert.equal(chats.get(chat.id).status, 'error');
+  assert.equal(chats.page(chat.id).turns.length, 1);
+  assert.equal(chats.page(chat.id).turns[0]?.queued?.[0]?.text, 'later');
+});
+
+test('mobile queue runs after success, Claude refuses steering and approval blocks queue', async t => {
+  const { devices, device, cwd, post, send, list, chats, chat } = await chatFixture(t);
+  devices.allowProject(device, cwd, 'chatProjects');
+  devices.setContinue(device, true);
+  const queue = { action: 'queue', messageId: randomUUID(), text: 'next' };
+  assert.equal((await list())[0]?.canSteer, false);
+  assert.equal((await post({ ...queue, action: 'steer' })).statusCode, 409);
+  assert.equal((await post(queue)).statusCode, 200);
+  send({ type: 'end' });
+  assert.equal(chats.get(chat.id).turnId, queue.messageId);
+  send({ type: 'request', request: { tool: 'Write', id: 'p', path: 'file', after: 'change' }, answer() {} });
+  assert.equal((await post({ ...queue, turnId: queue.messageId, messageId: randomUUID() })).statusCode, 409);
+  send({ type: 'end' });
+});
+
+test('queued phone messages cannot inherit saved rules or follow a replacement grant', async t => {
+  const { devices, device, cwd, post, send, chats, chat, grant } = await chatFixture(t);
+  devices.allowProject(device, cwd, 'chatProjects');
+  devices.setContinue(device, true);
+  const file = join(cwd, 'queued.txt');
+  writeFileSync(file, 'before');
+  const request = { id: 'first', tool: 'Edit' as const, path: file, after: 'after' };
+  send({ type: 'request', request, answer: allowed => assert.ok(allowed) });
+  chats.command({ action: 'decide', id: chat.id, turnId: chat.turnId, requestId: request.id, allow: true, grant: 'project' });
+  const first = { action: 'queue', messageId: randomUUID(), text: 'first queued' };
+  const second = { ...first, messageId: randomUUID(), text: 'second queued' };
+  assert.equal((await post(first)).statusCode, 200);
+  assert.equal((await post(second)).statusCode, 200);
+  send({ type: 'end' });
+  send({ type: 'request', request: { ...request, id: 'second' }, answer: () => assert.fail('applied project rule') });
+  assert.equal(chats.pending(chat.id)?.id, 'second');
+  send({ type: 'cancel', id: 'second' });
+  devices.removeProject(device, grant()!, 'chatProjects');
+  devices.allowProject(device, cwd, 'chatProjects');
+  send({ type: 'end' });
+  assert.equal(chats.get(chat.id).turnId, first.messageId);
+  assert.equal(chats.page(chat.id).turns.at(-1)?.queued?.[0]?.id, second.messageId);
+});
+
+test('chat accepts multiline lists and attachments without exposing bytes or filenames to other devices', async t => {
+  const { devices, device, cwd, post, send, get, auth, grant, app, chats } = await chatFixture(t);
+  devices.allowProject(device, cwd, 'chatProjects');
+  devices.setContinue(device, true);
+  send({ type: 'end' });
+  const attachments = [{ name: 'private.txt', data: 'aGVsbG8=' }];
+  for (const text of ['a'.repeat(4001), '/clear', 'bad\u0000text'])
+    assert.equal((await post({ action: 'send', text, attachments })).statusCode, 400);
+  assert.equal((await post({ action: 'send', text: '', attachments: [{ name: 'x', data: '???' }] })).statusCode, 400);
+  const text = '- one\n- two\n\tindented';
+  assert.equal((await post({ action: 'send', text, attachments })).statusCode, 200);
+  const page = await get();
+  assert.ok(page.json().messages.at(-1).text.endsWith(text));
+  assert.doesNotMatch(page.body, /private.txt|aGVsbG8=/);
+  send({ type: 'end' });
+  devices.setChatCreation(device, grant()!, true);
+  const { ticket } = (await get('/api/chats/options')).json();
+  const payload = { ticket, project: grant(), agent: 'claude-code', model: '', prompt: '', attachments };
+  const start = await app.inject({ method: 'POST', url: '/api/chats', headers: auth, payload });
+  assert.equal(start.statusCode, 200);
+  assert.equal(chats.page(start.json().id).turns[0]?.attachments?.[0]?.bytes, 5);
+  assert.doesNotMatch((await get('/api/state')).body, /private.txt|aGVsbG8=/);
+  send({ type: 'end' });
+});
 
 test('phone chat sharing is opt-in, per device and directory, and read-only without Continue', async t => {
   const { devices, device, cwd, get, list, post, send, app, url, grant } = await chatFixture(t);

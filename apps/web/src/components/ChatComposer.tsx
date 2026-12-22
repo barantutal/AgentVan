@@ -2,12 +2,14 @@ import { useEffect, useRef, useState } from 'react';
 import {
   CHAT_FILE_LIMIT, type ChatCheckout, type ChatPermission, type ChatToolProfile,
 } from '@agentvan/shared';
-import { payload, readFiles, type DraftFile } from './AnswerFiles.tsx';
+import { payload, readFiles } from './AnswerFiles.tsx';
+import { useChatDraft } from '../chatDrafts.ts';
 import { api } from '../api.ts';
 import { Icon } from './Icon.tsx';
 
-export function useAttachments(setError: (message: string) => void) {
-  const [files, setFiles] = useState<DraftFile[]>([]);
+export function useAttachments(setError: (message: string) => void, id: string) {
+  const draft = useChatDraft(id);
+  const { files, setFiles } = draft;
   const [reading, setReading] = useState(false);
   const picker = useRef<HTMLInputElement>(null);
   async function add(list: FileList) {
@@ -19,8 +21,8 @@ export function useAttachments(setError: (message: string) => void) {
     } catch (e) { setError(e instanceof Error ? e.message : 'Could not read the selected file.'); }
     finally { setReading(false); }
   }
-  return { files, reading, picker, add, clear: () => setFiles([]),
-    remove: (index: number) => { setFiles(current => current.filter((_, i) => i !== index)); setError(''); },
+  return { ...draft, reading, picker, add,
+    remove: (index: number) => { setFiles(files.filter((_, i) => i !== index)); setError(''); },
     payload: payload(files) };
 }
 

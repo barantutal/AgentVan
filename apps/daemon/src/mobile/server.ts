@@ -13,7 +13,7 @@ import { taskRoutes, type TaskDeps } from './tasks.ts';
 import { chatRoutes } from './chats.ts';
 import { Continue, promptText } from './continue.ts';
 import { Approvals } from './approvals.ts';
-import { Devices, LIFETIME, projectNames, subscription, validOrigin } from './devices.ts';
+import { available, Devices, LIFETIME, projectNames, subscription, validOrigin } from './devices.ts';
 
 const COOKIE = '__Host-agentvan_phone';
 type Deps = Pick<ServerDeps, 'store' | 'sessions' | 'search' | 'config' | 'chats'> &
@@ -114,6 +114,7 @@ export async function phoneServer(
           s.watchId = device.watches?.find((w) => w.session === s.id && w.terminal === s.terminalId)?.key;
         return {
           chats: phoneChats(device),
+          canCreateChat: !!(device.canContinue && device.chatProjects?.some(p => p.create && available(p)) && deps.chats?.available().length),
           reviews: projectNames(reviews),
           sessions,
           canContinue: !!device.canContinue,
@@ -265,7 +266,7 @@ export function setupMobile(app: FastifyInstance, deps: Deps) {
         paired,
         subscribed: !!push,
         canContinue: !!canContinue,
-        chatProjects: (chatProjects ?? []).map(({ id, path, create }) => ({ id, path, create })),
+        chatProjects: (chatProjects ?? []).map(p => ({ id: p.id, path: p.path, create: p.create, unavailable: !available(p) || undefined })),
         reviews: (reviews ?? []).map(({ id, path }) => ({ id, path })),
         projects: (projects ?? []).map(({ id, path }) => ({ id, path })),
       })),

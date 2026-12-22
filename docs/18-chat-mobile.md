@@ -25,8 +25,12 @@ Use trusted projects in terminal mode. The agent runs under its CLI settings and
 
 1. [Pair the phone](../README.md#mobile-approvals) on the desktop. In **Settings → Mobile approvals**, open **Chats** under that device. Select a folder from recent sessions or chats and choose **Allow**.
 2. Open **Chats** on the phone. Each grant covers past and future chats started in exactly that folder. New tasks and Git review grants are independent. Without Continue, the phone can only read shared chats.
-3. Enable **Allow Continue** for that device to send a plain-text follow-up, stop an active turn, answer a listed question or review an eligible edit. A device with Continue already enabled gets those controls when the folder is shared. Existing Antigravity chat records remain read-only on the phone; Google tool reviews continue to apply to supported terminal hooks.
+3. Enable **Allow Continue** for that device to send a follow-up, stop an active turn, answer a listed question or review an eligible edit. A device with Continue already enabled gets those controls when the folder is shared. Existing Antigravity chat records remain read-only on the phone. Google tool reviews continue to apply to supported terminal hooks.
 4. Choose **Remove** to withdraw a folder or **Revoke** to disconnect the device. Existing sessions keep running on the computer.
+
+Open **Continue on phone** in a desktop chat to see which paired devices share the folder. Scan the QR or copy the link to a paired browser. The link identifies the chat and grants no access. When no phone has access, **Mobile settings** opens the pairing and folder controls.
+
+Search by title, project or agent. Pins are local to each browser. Archived chats appear in **Archived** and sending a new message restores them. **Quote** appends an assistant reply or selected text to your draft. **Use again** copies an earlier text prompt into the draft for editing. Neither action sends anything.
 
 Current shared Chat forms support multiple questions, Claude multiple selection, and custom text where permitted. A custom answer can include an image or UTF-8 text file, even with no typed response. Each phone can review answers and filenames it submitted under its current folder grant. Project defaults and saved approvals are managed on desktop or web. Following a phone prompt or decision, the daemon skips saved project approvals for the rest of that turn. In Accept edits, Auto or Full access mode, a phone can stop a working turn. Use desktop or web for new prompts and decisions in these modes.
 
@@ -34,9 +38,15 @@ Current shared Chat forms support multiple questions, Claude multiple selection,
 
 On desktop, enable **Allow Continue** for the phone. Expand **Chats** and check **Allow new chats** next to a shared folder. Creation starts disabled, including for previously shared folders. The New tasks grant only controls terminal launches.
 
-On the phone, open **Chats → + New chat**. Choose a folder, an available agent and a model, or keep the agent default. Enter a plain-text prompt of up to 4,000 characters and tap **Start chat**. New chats from a phone use Ask before edits and skip saved rules. Follow-ups accept one line of up to 1,000 characters. Refresh the options after changing permissions. If the connection drops during launch, check Chats before submitting again.
+On the phone, open **Chats → + New chat**. Choose a folder, an available agent and a model, or keep the agent default. Enter a message or attach files and tap **Start chat**. New chats from a phone use Ask before edits and skip saved rules. Refresh the options after changing permissions. If the connection drops during launch, check Chats before submitting again.
 
-**Needs you** appears on Chats and Sessions for actionable questions and reviews. Enable notifications under **More** to open the relevant conversation from an alert. Chat alerts require access to the folder, Continue and active approval routing.
+First messages and follow-ups accept up to 4,000 characters across multiple lines. Attach up to four PNG, JPEG, WebP or UTF-8 files, with a combined limit of 4 MiB and a text limit of 128 KiB. The provider receives their contents. In existing chats, drafts stay in memory across navigation and turn changes. Reloading the page or losing Continue or the folder grant clears them.
+
+For replies, use Claude **Files** or Codex **Local** with manual permissions. The desktop composer shows compatibility for the next message. While the agent works, **Queue** holds text for the next successful turn. **Steer** sends text to the current Codex turn when available. Both require Continue, the same shared folder and a working turn with no pending request. The daemon rechecks the phone grant before queued work starts. The phone shows the queue count. Review queued and unsent text on desktop.
+
+**Needs you** appears on Chats and Sessions for actionable questions and reviews. Enable notifications under **More** to open the relevant conversation from an alert. Approval and question alerts require access to the folder, Continue and active approval routing.
+
+**Follow** enables completion, stop and failure alerts for an individual shared chat. Read-only phones can also follow. Queued work sends one alert when the queue finishes or stops. Turning notifications off pauses alerts. Removing the folder or changing its **Allow new chats** setting clears associated follows. Tap **Follow** again after restoring access.
 
 The phone polls the dedicated listener for status and streams the open working turn using server-sent events. If streaming fails, the phone falls back to polling. It receives user and assistant text in pages of six turns, up to 4,000 characters per message. Assistant messages support Markdown. **Activity** shows the last 100 tool and decision labels for each turn. Tool logs and raw terminal input stay on desktop. Codex command and extra access approvals require desktop or web. Use the desktop for requests over 32,000 serialized characters, unsupported paths and decisions while approval routing is paused. Pausing routing leaves messaging and stop controls available. A phone decision uses the same pending request as the desktop. The first valid response wins. Decisions expire with the chat request. Phone access does not create a second approval timer.
 
