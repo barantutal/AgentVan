@@ -668,6 +668,42 @@ test('stopping or losing a provider retains unsent drafts without automatic deli
   }
 });
 
+test('older unsent prompts can be dismissed without changing a newer active turn', t => {
+  const { service, create, calls, subscribe } = fixture(t);
+  const { id, turnId } = service.command(create);
+  const messageId = randomUUID();
+  const dismiss = { action: 'dismiss-unsent', id, turnId, messageId } as const;
+  service.command({ ...dismiss, action: 'queue', text: 'recover this' });
+  assert.throws(() => service.command(dismiss), ChatError);
+  service.command({ action: 'stop', id, turnId });
+  calls[0]!.emit({ type: 'end' });
+  const next = service.command({ action: 'send', id, previous: turnId, turnId: randomUUID(), text: 'another' });
+  const { frames } = subscribe(id);
+  assert.equal(service.page(id).turns[0]?.queued?.[0]?.text, 'recover this');
+  let updates = 0;
+  const off = service.followTurn(id, () => updates++);
+  service.command(dismiss);
+  assert.equal(updates, 1);
+  off?.();
+  assert.equal(service.get(id).turnId, next.turnId);
+  assert.equal(service.page(id).turns[0]?.queued?.length, 0);
+  assert.equal(frames.at(-1)?.type, 'turn');
+  assert.throws(() => service.command(dismiss), ChatError);
+});
+
+test('phones cannot queue or steer with desktop-only tools or automatic approvals', async t => {
+  const { service, create, calls } = fixture(t);
+  for (const options of [{ codexProfile: 'full' }, { codexProfile: 'core' }, { permission: 'auto' },
+    { permission: 'accept-edits' }, { permission: 'full', confirmFull: true }] as const) {
+    const chat = service.command({ ...create, agent: 'codex', ...options, turnId: randomUUID() });
+    assert.ok(service.phoneControls(chat).restriction);
+    for (const action of ['queue', 'steer'] as const)
+      await assert.rejects(service.submit({ action, id: chat.id, turnId: chat.turnId, messageId: randomUUID(), text: 'not allowed' },
+        { grant: 'phone', authorized: () => true }), ChatError);
+    calls.at(-1)!.emit({ type: 'end' });
+  }
+});
+
 test('Accept edits checks every project path and still reviews command access', t => {
   const { service, create, calls } = fixture(t);
   const { id } = service.command({ ...create, agent: 'codex', permission: 'accept-edits' });

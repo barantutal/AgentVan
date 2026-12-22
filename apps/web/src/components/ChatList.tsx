@@ -6,6 +6,7 @@ import { chatAgentLabel } from '../chatModels.ts';
 import { projectLabels, relativeTime } from '../format.ts';
 import { newChatPane, useStore } from '../store.ts';
 import { Icon } from './Icon.tsx';
+import { matchesChat, useChatPins } from '../chatTools.ts';
 
 const action = 'grid size-7 shrink-0 place-items-center rounded-md text-muted hover:bg-hover hover:text-text disabled:opacity-40';
 
@@ -16,7 +17,10 @@ export function ChatList() {
   const connected = useStore(s => s.connected);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
-  const ordered = Object.values(chats).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+  const [query, setQuery] = useState('');
+  const { pins, toggle } = useChatPins();
+  const ordered = Object.values(chats).filter(c => matchesChat(query, c.title, c.cwd, chatAgentLabel(c.agent)))
+    .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
   const pending = ordered.filter(c => c.status === 'approval');
   const projects = projectLabels(ordered.map(c => c.cwd));
   const current = ordered.filter(c => !c.archived && c.status !== 'approval');
@@ -53,7 +57,7 @@ export function ChatList() {
             <h3 className="flex min-w-0 flex-1 items-center gap-2 text-xs font-medium text-muted" title={cwd}>
               <Icon name="folder" size={15} className="shrink-0" /><span className="truncate">{name}</span>
             </h3>
-            {count > 0 && <button type="button" disabled={!connected || busy} className={action} title={label} aria-label={label}
+            {count > 0 && !query.trim() && <button type="button" disabled={!connected || busy} className={action} title={label} aria-label={label}
               onClick={() => {
                 if (window.confirm(label + '?\n\n' + (archive
                   ? 'Active chats stay in the list. You can restore archived chats at any time.'
@@ -78,6 +82,11 @@ export function ChatList() {
                   <span className="shrink-0">{relativeTime(c.updatedAt)}</span>
                 </span>
               </button>
+              {archive && <button type="button" aria-pressed={pins.has(c.id)} onClick={() => toggle(c.id)}
+                title={pins.has(c.id) ? 'Unpin chat' : 'Pin chat'} aria-label={(pins.has(c.id) ? 'Unpin ' : 'Pin ') + c.title}
+                className={action + ' pointer-fine:opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 aria-pressed:text-accent aria-pressed:opacity-100'}>
+                <Icon name="pin" size={14} />
+              </button>}
               {canArchiveChat(c.status) && <button type="button" disabled={!connected || busy} onClick={() => void move([c], archive)}
                 aria-label={verb + ' ' + c.title} title={verb + ' chat'}
                 className={action + (archive ? ' pointer-fine:opacity-0 group-hover:opacity-100 group-focus-within:opacity-100' : '')}>
@@ -96,7 +105,9 @@ export function ChatList() {
         <Icon name="plus" size={16} /> New chat
       </button>
       {error && <p role="alert" className="sticky top-0 z-10 mb-2 rounded-lg bg-error-soft p-2 text-xs text-error">{error}</p>}
-      {!ordered.length && <p className="px-2 text-xs leading-relaxed text-muted">Your chats will appear here, grouped by project.</p>}
+      <input type="search" aria-label="Search chats" placeholder="Search chats, folders, agents" value={query}
+        onChange={e => setQuery(e.target.value)} className="mb-4 w-full rounded-lg border border-border bg-panel px-3 py-2 text-xs" />
+      {!ordered.length && <p className="px-2 text-xs leading-relaxed text-muted">{query ? 'No matching chats.' : 'Your chats will appear here, grouped by project.'}</p>}
       {pending.length > 0 && (
         <section className="mb-4">
           <h3 className="mb-1 px-2 text-xs font-semibold text-attention">Needs you · {pending.length}</h3>
@@ -109,8 +120,13 @@ export function ChatList() {
           ))}
         </section>
       )}
-      {folders(current, true)}
-      {archived.length > 0 && <details className="group/archive border-t border-border pb-3">
+      {current.some(c => pins.has(c.id)) && <>
+        <h3 className="mb-2 px-2 text-xs font-semibold text-accent">Pinned</h3>
+        {folders(current.filter(c => pins.has(c.id)), true)}
+        {current.some(c => !pins.has(c.id)) && <h3 className="mb-2 px-2 text-xs font-semibold text-muted">Recent</h3>}
+      </>}
+      {folders(current.filter(c => !pins.has(c.id)), true)}
+      {archived.length > 0 && <details open={!!query.trim()} className="group/archive border-t border-border pb-3">
         <summary className="flex cursor-pointer list-none items-center gap-2 px-2 py-3 text-xs font-medium text-muted hover:text-text">
           <Icon name="archive" size={15} /> Archived
           <span className="text-faint">{archived.length}</span>

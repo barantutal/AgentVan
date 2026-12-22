@@ -12,6 +12,21 @@ export const CHAT_BYTE_LIMIT = 4 * 1024 * 1024;
 export const CHAT_TEXT_LIMIT = 128 * 1024;
 export type ChatPermission = 'ask' | 'deny-edits' | 'supervised' | 'accept-edits' | 'auto' | 'full';
 export type ProjectMode = Exclude<ChatPermission, 'full'>;
+
+/** Tool profiles and automatic approvals are independent restrictions. */
+export function phoneChatRestriction(profile?: ChatToolProfile, permission?: ChatPermission): 'tools' | 'permissions' | undefined {
+  if (profile && profile !== 'files') return 'tools';
+  if (permission === 'accept-edits' || permission === 'auto' || permission === 'full') return 'permissions';
+}
+
+// Chat prompts go to the provider as structured input, never to a terminal.
+export function phoneChatText(raw: unknown): string | undefined {
+  if (typeof raw !== 'string' || raw.length > 4000 ||
+      /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f\u2028\u2029\u202a-\u202e\u2066-\u2069]/.test(raw)) return;
+  const text = raw.replace(/\r\n?/g, '\n').trim();
+  if (/^[!/?#\\]/.test(text.normalize('NFKC')) || text.endsWith('\\')) return;
+  return text;
+}
 export interface ChatPreferences {
   projectId: string;
   mode?: ProjectMode;
@@ -154,6 +169,7 @@ export type ChatCommand =
   | { action: 'stop'; id: string; turnId: string }
   | { action: 'queue' | 'steer'; id: string; turnId: string; messageId: string; text: string }
   | { action: 'dequeue'; id: string; turnId: string; messageId: string }
+  | { action: 'dismiss-unsent'; id: string; turnId: string; messageId: string }
   | { action: 'decide'; id: string; turnId: string; requestId: string; allow: boolean; answer?: string; answers?: ChatAnswer[]; grant?: 'once' | 'turn' | 'project' };
 
 export interface ChatChanges {

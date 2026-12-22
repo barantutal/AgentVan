@@ -1,4 +1,4 @@
-import { codexAgentsEnabled, type ChatToolProfile, type SessionChatPreview, type ChatAgent, type ChatAnswer, type ChatCommand, type ChatPermission, type ChatFrame, type ChatRequest, type ChatSummary, type ChatTurn } from '@agentvan/shared';
+import { codexAgentsEnabled, phoneChatRestriction, type ChatToolProfile, type SessionChatPreview, type ChatAgent, type ChatAnswer, type ChatCommand, type ChatPermission, type ChatFrame, type ChatRequest, type ChatSummary, type ChatTurn } from '@agentvan/shared';
 import { memo, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { api, ApiError, wsUrl } from '../api.ts';
 import { activityLabel, chatStatusLabel, groupActivity, toolTitle } from '../chatActivity.ts';
@@ -16,6 +16,9 @@ import { ProjectDirectory } from './ProjectDirectory.tsx';
 import { ModelPicker, type ModelChoice } from './ModelPicker.tsx';
 import { ChatQuestions, type QuestionDraft } from './ChatQuestions.tsx';
 import { Item } from './TranscriptView.tsx';
+import { quoteText, selectionOrMessage } from '../chatTools.ts';
+import { useChatShortcuts } from './ChatShortcuts.tsx';
+import { ContinueOnPhone } from './MobilePanel.tsx';
 
 
 const column = 'mx-auto w-full max-w-[clamp(48rem,76cqi,76rem)] px-3 @min-[560px]/chat:px-5';
@@ -61,7 +64,7 @@ function useConversation(id: string) {
   return { data, online, missing };
 }
 
-const Turn = memo(function Turn({ turn }: { turn: ChatTurn }) {
+const Turn = memo(function Turn({ turn, quote }: { turn: ChatTurn; quote: React.RefObject<(source: string) => void> }) {
   return (
     <article className="space-y-3">
       {turn.history && <EarlierMessages messages={turn.history} />}
@@ -104,6 +107,13 @@ const Turn = memo(function Turn({ turn }: { turn: ChatTurn }) {
             </p>)}
           </div>)}
         </section>
+      ) : item.kind === 'assistant' ? (
+        <div key={item.id} className="group/reply">
+          <Item item={item} terms={[]} target={false} />
+          <button type="button" title="Quote this reply or the selected text" onMouseDown={e => e.preventDefault()}
+            className="ml-3 mt-1 rounded px-1 py-1 text-xs text-muted hover:text-accent pointer-fine:opacity-0 group-hover/reply:opacity-100 focus:opacity-100"
+            onClick={e => quote.current(selectionOrMessage(e.currentTarget.previousElementSibling!, item.text))}>Quote</button>
+        </div>
       ) : <Item key={item.id} item={item} terms={[]} target={false} />)}
       {turn.error && <p role="alert" className="mx-3 rounded-lg bg-error-soft px-3 py-2 text-sm text-error">{turn.error}</p>}
     </article>
@@ -255,11 +265,11 @@ export function ChatView({ id, origin, initialCwd }: { id: string; origin?: Sess
   const [selected, setSelected] = useState<ChatAgent>(initial.agent);
   const installed = useStore(s => s.chatAgents);
   const [picking, setPicking] = useState(false);
-  const [text, setText] = useState('');
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const [retry, setRetry] = useState<ChatCommand>();
-  const draft = useAttachments(setError);
+  const draft = useAttachments(setError, id);
+  const { text, setText } = draft;
   const [dragging, setDragging] = useState(false);
   const [mode, setMode] = useState<{ turnId?: string; key: string; value: ChatPermission }>();
   const [tools, setTools] = useState<{ turnId?: string; key: string; value: ChatToolProfile }>();
@@ -272,10 +282,20 @@ export function ChatView({ id, origin, initialCwd }: { id: string; origin?: Sess
   const pending = data?.pending;
   const questionDrafts = useRef(new Map<string, QuestionDraft>());
   useEffect(() => { questionDrafts.current.clear(); }, [chat?.turnId]);
-  const queued = data?.turns.at(-1)?.queued;
+  const queued = data?.turns.flatMap(turn => turn.queued?.map(m => ({ ...m, turnId: turn.id })) ?? []);
   const sidebarOpen = useStore(s => s.sidebarOpen);
   const closeSidebar = () => useStore.getState().setSidebarOpen(false);
   const locked = busy || picking || !!retry || draft.reading || summarizing;
+  const shortcuts = useChatShortcuts(chat?.cwd ?? cwd.trim(), data?.turns, input, text, setText, locked);
+  const quote = useRef<(source: string) => void>(() => {});
+  quote.current = source => {
+    if (locked) return;
+    const next = quoteText(text, source, 64000);
+    if (!next) return setError('Select a shorter passage to quote.');
+    shortcuts.reset();
+    setText(next);
+    input.current?.focus();
+  };
   const legacyAntigravity = chat?.agent === 'antigravity';
   const agent: ChatAgent = chat?.agent === 'antigravity' ? 'claude-code' : chat?.agent ?? selected;
   const project = useProjectPermissions(chat?.cwd ?? cwd.trim(), agent);
@@ -286,6 +306,7 @@ export function ChatView({ id, origin, initialCwd }: { id: string; origin?: Sess
     : chat?.claudeProfile;
   const selectedTools = tools && tools.turnId === chat?.turnId && tools.key === project.key ? tools.value : savedTools;
   const toolProfile = chatToolProfile(!id, permission, selectedTools);
+  const restriction = phoneChatRestriction(toolProfile, permission);
   const claudeProfile = agent === 'claude-code' ? toolProfile : undefined;
   const codexProfile = agent === 'codex' && toolProfile !== 'files' ? toolProfile : undefined;
   const label = chat ? chatAgentLabel(chat.agent) : agents[agent];
@@ -325,6 +346,7 @@ export function ChatView({ id, origin, initialCwd }: { id: string; origin?: Sess
     setError('');
     try {
       const response = await api.chat(cmd);
+      if (['send', 'create', 'queue', 'steer'].includes(cmd.action)) shortcuts.reset();
       setRetry(undefined);
       if (cmd.action === 'decide') {
         questionDrafts.current.delete(cmd.requestId);
@@ -334,7 +356,6 @@ export function ChatView({ id, origin, initialCwd }: { id: string; origin?: Sess
         input.current?.focus();
       } else if (cmd.action === 'create' || cmd.action === 'send') {
         pinned.current = true;
-        setText('');
         draft.clear();
         setMode(undefined);
         setTools(undefined);
@@ -392,6 +413,7 @@ export function ChatView({ id, origin, initialCwd }: { id: string; origin?: Sess
             {chat?.from && <button aria-label="Original chat" title="Original chat" onClick={() => open(chat.from!.id)}
               className="rounded-md p-2 hover:bg-hover"><Icon name="switch" size={15} /></button>}
             {chat && <>
+              <ContinueOnPhone chat={chat} />
               <button aria-label="Shell" title="Shell" aria-pressed={shell} onClick={() => setShell(!shell)}
                 className="rounded-md p-2 hover:bg-hover aria-pressed:bg-hover aria-pressed:text-accent"><Icon name="terminal" size={15} /></button>
               <button aria-label="Changes" title="Changes, context and handoff" aria-expanded={!!tab}
@@ -412,7 +434,7 @@ export function ChatView({ id, origin, initialCwd }: { id: string; origin?: Sess
           }} className="min-h-0 flex-1 overflow-y-auto">
             <div className={column + ' space-y-6 py-6 @min-[900px]/chat:space-y-8'}>
               {origin && <EarlierMessages messages={origin.preview.messages} />}
-              {data?.turns.map(turn => <Turn key={turn.id} turn={turn} />)}
+              {data?.turns.map(turn => <Turn key={turn.id} turn={turn} quote={quote} />)}
               {id && <div role="status" className="flex items-center gap-2 px-3 text-xs text-muted">
                 {running && <span className="size-2 animate-pulse rounded-full bg-accent" />}
                 {missing ? 'Chat unavailable. Start a new chat.' : !online ? 'Connecting…' : chat?.archived ? 'Sending a message will restore this chat.' : chat && chatStatusLabel[chat.status]}
@@ -461,13 +483,21 @@ export function ChatView({ id, origin, initialCwd }: { id: string; origin?: Sess
             </div>
           </>}
           {chat && !!queued?.length && <section aria-label="Message queue" className="mb-2 max-h-28 overflow-auto rounded-lg border border-border bg-bg text-xs">
-            {queued.map(m => <div className="flex items-center gap-2 px-3 py-2" key={m.id}>
-              <span className="text-accent">{running ? 'Queued' : 'Unsent'}</span>
+            {queued.map(m => {
+              const active = running && m.turnId === chat.turnId;
+              return <div className="flex items-center gap-2 px-3 py-2" key={m.turnId + m.id}>
+              <span className="text-accent">{active ? 'Queued' : 'Unsent'}</span>
               <span className="min-w-0 flex-1 truncate" title={m.text}>{m.text}</span>
-              {running ? <button className="text-muted hover:text-text" disabled={disabled || chat.status === 'stopping'}
-                onClick={() => void command({ action: 'dequeue', id, turnId: chat.turnId, messageId: m.id })}>Remove</button>
-                : <button className="text-accent" disabled={disabled || locked} onClick={() => setText(old => [old, m.text].filter(Boolean).join('\n'))}>Add to draft</button>}
-            </div>)}
+              {!active && <button className="text-accent" disabled={disabled || locked} onClick={() => {
+                const next = [text, m.text].filter(Boolean).join('\n');
+                if (next.length > 64000) return setError('Send or shorten the current draft first.');
+                shortcuts.reset();
+                setText(next);
+                input.current?.focus();
+              }}>Add to draft</button>}
+              <button className="text-muted hover:text-text" disabled={disabled || (active && chat.status === 'stopping')}
+                onClick={() => void command({ action: active ? 'dequeue' : 'dismiss-unsent', id, turnId: m.turnId, messageId: m.id })}>Remove</button>
+            </div>})}
           </section>}
           {error && <div role="alert" className="mb-2 text-xs text-error">{error}
             {retry && <button disabled={disabled} className={button} onClick={() => void command(retry)}>Retry</button>}
@@ -484,15 +514,19 @@ export function ChatView({ id, origin, initialCwd }: { id: string; origin?: Sess
             }}>
             {dragging && <div className="pointer-events-none absolute inset-0 z-10 grid place-items-center rounded-2xl bg-panel/95 text-sm text-accent">Drop files to attach</div>}
             <DraftFiles draft={draft} disabled={locked} />
+            {shortcuts.menu}
             <textarea ref={input} rows={3} maxLength={64000} aria-label={'Message ' + (agent === 'claude-code' ? 'Claude' : label)} placeholder={running ? 'Queue a follow-up with Enter…' : 'Ask ' + label + ' to explain or change something…'}
+              title="@ to reference a project file · ↑ in an empty draft to recall previous prompts"
               className="focus-visible:outline-none! max-h-52 min-h-16 w-full resize-y bg-transparent px-1 text-sm leading-6 outline-none placeholder:text-faint"
               onPaste={e => {
                 if (!e.clipboardData.files.length) return;
                 e.preventDefault();
                 if (!locked) void draft.add(e.clipboardData.files);
               }}
-              value={text} readOnly={busy || !!retry} onChange={e => setText(e.target.value)}
+              value={text} readOnly={busy || draft.reading || !!retry} onChange={e => shortcuts.change(e.target.value, e.target.selectionStart)}
+              onClick={shortcuts.reset}
               onKeyDown={e => {
+                if (shortcuts.keyDown(e)) return;
                 if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
                   e.preventDefault();
                   if (!e.repeat) submit();
@@ -536,6 +570,11 @@ export function ChatView({ id, origin, initialCwd }: { id: string; origin?: Sess
               <ProjectPermissions key={project.key} project={project} disabled={locked || (!!id && !online)} />
             </div>
           </div>
+          {!legacyAntigravity && <p className="mt-1 px-2 text-[11px] text-muted">
+            {restriction === 'tools' ? 'Phone · View only. For replies, choose ' + (agent === 'codex' ? 'Local' : 'Files') + ' tools and a manual permission mode.'
+              : restriction === 'permissions' ? 'Phone · View only. Choose a manual permission mode for replies.'
+              : 'Phone · Replies supported with folder sharing and Allow Continue.'}
+          </p>}
           {!id && project.error && !override && <p role="alert" className="px-2 text-xs text-error">{project.error}
             <button className="ml-2 underline" onClick={() => void project.update()}>Retry</button></p>}
           {!id && project.data?.mode && !override && <p className="px-2 text-xs text-muted">Using the project default for {label}</p>}

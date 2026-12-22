@@ -210,6 +210,10 @@ Open **Chats** to return to the last conversation you opened on this device. If 
 
 **While the agent works**, press Enter or select **Queue** to send a text follow-up after a successful turn. Remove waiting messages from the queue above the composer. Stopping or interrupting the turn leaves unsent messages available to add to your draft. **Steer** sends text to the current Codex turn when no blocking decision is pending. Queue and Steer accept text only.
 
+**Drafts.** Switch between existing chats in the same window without losing text or selected files. Drafts stay in memory until sent, cleared or the page closes or reloads. After an interruption, **Unsent** entries remain available on desktop even after another turn. **Add to draft** copies the text. **Remove** dismisses the entry.
+
+**Find and reuse.** Search by chat title, folder or agent. Pin frequent chats on each device. Choose **Quote** to append a reply or selected passage to your draft. On desktop, use ↑ and ↓ in an empty message to recall earlier prompts. Type `@` and part of a filename, then use Tab to insert a project-relative path. This inserts text only. Use the paperclip to attach file contents.
+
 **Questions** can contain up to four prompts. Review options, select multiple answers when supported, or write a custom answer where allowed. With the form focused, use number keys to select options and Cmd/Ctrl + Enter to advance or submit. Choose **Attach to answer** inside a custom answer to send images or UTF-8 files, with or without text. The whole form shares the four-file, 4 MiB and 128 KiB text limits. Use **Back** to revise earlier answers. Answers are stored with their questions in the conversation. Never enter secrets.
 
 Find questions and approvals under **Needs you**. Requests that pause work take priority over background questions. Review each request separately. Answering a question never grants access. **Stop** interrupts the current turn. Completed edits remain in place. Open a conversation under **Chats** or choose **Open chat** from History. If the daemon restarted during work, review the project, enter a new message and choose **Resume & send**.
@@ -333,7 +337,11 @@ Mobile access starts disabled. Use the installed web app on your phone while Age
 
 **Chat sharing.** Under the paired device on desktop, open **Chats** and allow an exact project folder to share its past and future chats. **Allow Continue** enables messages, stop, answers and eligible file decisions for shared chats.
 
-**Start a new chat.** Enable **Allow Continue** for the phone and **Allow new chats** beside the shared folder on desktop. On the phone, select **Chats → + New chat**, choose the project, Claude Code or Codex, and a model. Enter a message and tap **Start chat**. The conversation also appears on desktop. Expand **Activity** to see tool names. Tap a chat notification to review a pending question or edit. See [phone controls and restrictions](docs/18-chat-mobile.md#share-an-existing-chat-with-a-phone).
+**Start a new chat.** Enable **Allow Continue** for the phone and **Allow new chats** beside the shared folder on desktop. On the phone, select **Chats → + New chat**, choose the project, Claude Code or Codex, and a model. Enter a message or attach files and tap **Start chat**. The conversation also appears on desktop. Expand **Activity** to see tool names. Tap a chat notification to review a pending question or edit. See [phone controls and restrictions](docs/18-chat-mobile.md#share-an-existing-chat-with-a-phone).
+
+**Continue in Chat.** For phone replies, choose Claude **Files** or Codex **Local** with manual permissions on desktop before sending. Chat accepts multiple lines and up to four images or text files. During compatible working turns, tap **Queue** for the next turn or **Steer** to guide Codex immediately. Both take text only. Terminal sessions keep their separate single-line controls.
+
+**Continue on phone.** Choose the phone icon in a desktop chat to open its link or QR code. The phone must already have access to the folder. Tap **Follow** or **Enable alerts** to receive a notification when the chat finishes, stops or fails. Tap **Following** to turn off alerts for that chat. [Phone access and alerts](docs/18-chat-mobile.md#share-an-existing-chat-with-a-phone) explains how device permissions apply.
 
 <details>
 <summary>Preview Chats on a phone</summary>

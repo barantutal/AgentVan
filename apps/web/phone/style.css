@@ -648,6 +648,34 @@ nav b {
   margin: -6px 0 0;
   color: var(--lime);
 }
+.thread-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 6px;
+}
+.thread-actions button, .thread .insert {
+  width: auto;
+  min-height: 44px;
+  padding: 6px 10px;
+  font-size: 13px;
+}
+.thread-actions .back {
+  padding-left: 0;
+  margin-top: 0;
+  margin-right: auto;
+}
+.thread-actions button {
+  min-width: 44px;
+}
+.thread-actions [aria-pressed=true], .thread .insert {
+  color: var(--lime);
+}
+.thread .insert {
+  background: transparent;
+  border: 0;
+  padding-inline: 0 14px;
+}
 .thread-title {
   color: var(--muted);
   font-size: 13px;
@@ -658,6 +686,9 @@ nav b {
   color: #f1f3f7;
   font-size: 22px;
   margin: 0 0 4px;
+  text-overflow: ellipsis;
+  overflow: hidden;
+  white-space: nowrap;
 }
 .thread .conversation {
   flex: 1 1 auto;
@@ -696,6 +727,34 @@ nav b {
 .chat-controls .compose button {
   min-height: 44px;
   padding-block: 8px;
+  padding-inline: 12px;
+}
+.chat-controls .actions {
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.chat-controls .actions span {
+  margin-right: auto;
+}
+.chat-controls .answer-files > div, .task .answer-files > div {
+  flex-wrap: wrap;
+}
+.chat-controls .answer-files small, .task .answer-files small, .chat-controls .compose small {
+  margin: 4px 0;
+  font-size: 12px;
+  letter-spacing: normal;
+  text-transform: none;
+  font-weight: 400;
+}
+.chat-controls .answer-files .custom, .task .answer-files .custom {
+  padding-inline: 0;
+  margin-left: 0;
+}
+.chat-controls .answer-files textarea {
+  margin-bottom: 0;
+}
+.chat-controls button.stop {
+  margin-top: 8px;
 }
 .activity {
   margin-top: -8px;

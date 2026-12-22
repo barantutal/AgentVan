@@ -1,19 +1,29 @@
-import React, { useState } from 'react';
+import React, { useLayoutEffect, useState } from 'react';
+import { phoneAnswers } from '../src/chatDrafts.ts';
 import { CustomAnswer, type DraftFile } from '../src/components/AnswerFiles.tsx';
 import type { PhoneQuestion, PhoneSession } from '@agentvan/shared';
 
 export function AnswerQuestions({
-  questions, attachments,
+  questions, attachments, draftKey, requestId,
   disabled,
   send,
 }: {
   questions: (PhoneQuestion & { allowCustom?: boolean; recommended?: number })[];
   disabled: boolean;
   attachments?: boolean;
+  draftKey?: string;
+  requestId?: string;
   send: (answers: (number[] | string)[], files: Record<number, DraftFile[]>) => void;
 }) {
-  const [answers, setAnswers] = useState<(number[] | string)[]>(() => questions.map((q) => q.options.length ? [] : ''));
-  const [files, setFiles] = useState<Record<number, DraftFile[]>>({});
+  const saved = draftKey && requestId ? phoneAnswers.get(draftKey)?.get(requestId) : undefined;
+  const [answers, setAnswers] = useState<(number[] | string)[]>(() => saved?.answers ?? questions.map((q) => q.options.length ? [] : ''));
+  const [files, setFiles] = useState<Record<number, DraftFile[]>>(saved?.files ?? {});
+  useLayoutEffect(() => {
+    if (!draftKey || !requestId) return;
+    const drafts = phoneAnswers.get(draftKey) ?? new Map();
+    drafts.set(requestId, { answers, files });
+    phoneAnswers.set(draftKey, drafts);
+  }, [draftKey, requestId, answers, files]);
   const [reading, setReading] = useState(false);
   disabled ||= reading;
   const update = (index: number, value: number[] | string) => {
@@ -90,12 +100,10 @@ export function AnswerQuestions({
 }
 
 export function Continue({
-  chat = false,
   session,
   disabled,
   send,
 }: {
-  chat?: boolean;
   session: Pick<PhoneSession, 'action'>;
   disabled: boolean;
   send: (text?: string) => Promise<boolean>;
@@ -140,11 +148,10 @@ export function Continue({
       }}
     >
       <label>
-        {chat ? null : 'Continue this session'}
+        Continue this session
         <textarea
           value={draft}
-          rows={chat ? 2 : 3}
-          aria-label={chat ? 'Message' : undefined}
+          rows={3}
           maxLength={1000}
           disabled={disabled}
           placeholder="What should the agent do next?"
@@ -154,7 +161,7 @@ export function Continue({
       <div className="actions">
         <span>{command ? 'Use plain text only.' : draft.length + ' / 1,000'}</span>
         <button className="primary" disabled={!text || command || disabled}>
-          {chat ? 'Send' : 'Send message'}
+          Send message
         </button>
       </div>
     </form>

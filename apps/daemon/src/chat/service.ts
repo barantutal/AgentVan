@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { EventEmitter } from 'node:events';
 import {
-  canArchiveChat, codexAgentsEnabled, type ChatArchiveRequest,
+  canArchiveChat, codexAgentsEnabled, phoneChatRestriction, type ChatArchiveRequest,
   EFFORT_CHOICES, MODEL_CHOICES, type ChatAgent, type ChatChanges, type ChatFileInfo, type ChatPreferenceRequest, type ChatCommand, type ChatFrame, type ChatRequest,
   type ChatStatus, type ChatSummary, type ChatTurn, type TranscriptItem,
 } from '@agentvan/shared';
@@ -35,6 +35,7 @@ export type ChatEvent =
 export type ChatProvider = (chat: ChatSummary, resume: boolean, text: string, emit: (event: ChatEvent) => void, images: ChatImage[]) => ChatRuntime;
 
 type Pending = Extract<ChatEvent, { type: 'request' }> & { timer: NodeJS.Timeout };
+type PhoneInput = { grant: string; authorized: () => boolean };
 const background = (r: ChatRequest) => r.tool === 'AskUserQuestion' && r.blocking === false;
 
 interface Live {
@@ -78,6 +79,8 @@ function decode(raw: string): ChatSummary {
 export class ChatService {
   private live = new Map<string, Live>();
   private events = new EventEmitter();
+  // Only live queue entries can auto-run. Never serialize device credentials or callbacks.
+  private phoneQueue = new WeakMap<object, PhoneInput>();
 
   constructor(
     private db: DB,
@@ -181,17 +184,34 @@ export class ChatService {
     return () => { this.events.off('request', listener); };
   }
 
+  onIdle(listener: (chat: ChatSummary) => void) {
+    this.events.on('idle', listener);
+    return () => { this.events.off('idle', listener); };
+  }
+
   // Unlike the desktop subscription, only expose the in-progress turn to the caller.
   followTurn(id: string, listener: (frame: Extract<ChatFrame, { type: 'turn' }>) => void) {
     const live = this.live.get(id);
     if (!live) return;
     listener({ type: 'turn', chat: live.chat, turn: live.turn });
-    this.events.on(id, listener);
-    return () => { this.events.off(id, listener); };
+    const current = (frame: Extract<ChatFrame, { type: 'turn' }>) => {
+      if (frame.turn.id === live.turn.id) listener(frame);
+    };
+    this.events.on(id, current);
+    return () => { this.events.off(id, current); };
   }
 
   pending(id: string) {
     return this.live.get(id)?.queue[0]?.request;
+  }
+
+  phoneControls(chat: ChatSummary) {
+    const live = this.live.get(chat.id);
+    const restriction = phoneChatRestriction(live?.turn.codexProfile ?? chat.codexProfile ?? chat.claudeProfile, chat.permission);
+    const canQueue = !restriction && chat.agent !== 'antigravity' && chat.status === 'working' &&
+      !!live && live.turn.id === chat.turnId && !live.queue.length;
+    return { restriction, canQueue, canSteer: canQueue && chat.agent === 'codex' && !!live?.runtime?.steer,
+      queuedCount: live?.turn.queued?.length };
   }
 
   page(id: string, before = Number.MAX_SAFE_INTEGER) {
@@ -258,15 +278,18 @@ export class ChatService {
     this.publish(live, error ? 'error' : stopped ? 'stopped' : 'ready');
     if (next) {
       try {
+        const phone = this.phoneQueue.get(next);
+        if (phone && !phone.authorized()) throw new ChatError(stale);
         this.command({ action: 'send', id: live.chat.id, previous: live.turn.id, turnId: next.id, text: next.text,
           claudeProfile: live.chat.claudeProfile, codexProfile: live.chat.codexProfile },
-          undefined, queued!.slice(1));
+          undefined, queued!.slice(1), phone?.grant);
       } catch {
         live.turn.queued = queued;
         live.turn.error = 'Could not start the queued message. Review and send it again.';
         this.publish(live, 'error');
+        this.events.emit('idle', live.chat);
       }
-    }
+    } else if (error !== lost) this.events.emit('idle', live.chat);
   }
 
   private deadline(live: Live, ms: number) {
@@ -424,7 +447,18 @@ export class ChatService {
     return handoffPrompt(messages, null, status);
   }
 
-  async submit(cmd: ChatCommand, phone?: { authorized: () => boolean; grant: string }) {
+  async submit(cmd: ChatCommand, phone?: PhoneInput) {
+    if (phone && (cmd?.action === 'queue' || cmd?.action === 'steer')) {
+      const controls = this.phoneControls(this.get(cmd.id));
+      if (!phone.authorized() || !controls.canQueue || (cmd.action === 'steer' && !controls.canSteer))
+        throw new ChatError(stale);
+      if (cmd.action === 'queue') {
+        const chat = this.command(cmd);
+        const message = this.live.get(cmd.id)?.turn.queued?.find(m => m.id === cmd.messageId);
+        if (message && !this.phoneQueue.has(message)) this.phoneQueue.set(message, phone);
+        return chat;
+      }
+    }
     if (cmd?.action === 'steer') {
       const live = this.live.get(cmd.id);
       if (!live || live.turn.id !== cmd.turnId || live.chat.status === 'stopping' || live.queue.some(p => !background(p.request)) ||
@@ -434,6 +468,7 @@ export class ChatService {
       if (existing?.kind === 'user' && existing.text === cmd.text) return live.chat;
       if (existing || live.turn.queued?.some(m => m.id === cmd.messageId)) throw new ChatError(stale);
       live.steering = cmd.messageId;
+      if (phone) live.project = undefined;
       try {
         await live.runtime.steer(cmd.messageId, cmd.text);
       } catch {
@@ -459,6 +494,21 @@ export class ChatService {
   command(cmd: ChatCommand, baseline?: ChatChanges, queued?: ChatTurn['queued'], phoneGrant?: string): ChatSummary {
     if (!cmd || typeof cmd.turnId !== 'string' || !uuid.test(cmd.turnId)) throw new ChatError('Invalid turn.');
     if (cmd.action !== 'create' && typeof cmd.id !== 'string') throw new ChatError('Invalid chat.');
+    if (cmd.action === 'dismiss-unsent') {
+      const chat = this.get(cmd.id);
+      if (this.live.get(chat.id)?.turn.id === cmd.turnId) throw new ChatError(stale);
+      const turn = this.readTurn(cmd.turnId);
+      const index = turn.queued?.findIndex(m => m.id === cmd.messageId) ?? -1;
+      if (!turn.queued || index < 0) throw new ChatError(stale);
+      turn.queued.splice(index, 1);
+      const updated = this.db.prepare('UPDATE chat_turns SET data = ? WHERE id = ? AND chat_id = ?')
+        .run(JSON.stringify(turn), turn.id, chat.id);
+      if (!updated.changes) throw new ChatError(stale);
+      const live = this.live.get(chat.id);
+      this.events.emit(chat.id, { type: 'turn', chat, turn, pending: live?.queue[0]?.request,
+        pendingCount: live?.queue.length ?? 0 } satisfies ChatFrame);
+      return chat;
+    }
     if (cmd.action === 'queue' || cmd.action === 'dequeue') {
       const live = this.live.get(cmd.id);
       if (!live || live.turn.id !== cmd.turnId || live.chat.status === 'stopping' || !uuid.test(cmd.messageId)) throw new ChatError(stale);
@@ -628,7 +678,8 @@ export class ChatService {
         source, from, permission, checkoutRoot: baseline?.root,
         id, agent, sessionId: agent === 'claude-code' ? id : undefined, cwd, model: cmd.model,
         effort: effort || undefined, fast: cmd.fast || undefined,
-        title: (cmd.text.trim() || files.info.map(f => f.name).join(', ')).replace(/\s+/g, ' ').slice(0, 90), turnId: cmd.turnId, status: 'working', updatedAt: now(),
+        title: (cmd.text.trim() || (phoneGrant ? 'Review attached files' : files.info.map(f => f.name).join(', ')))
+          .replace(/\s+/g, ' ').slice(0, 90), turnId: cmd.turnId, status: 'working', updatedAt: now(),
       };
     } else {
       chat = previous!;

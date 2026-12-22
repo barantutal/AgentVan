@@ -74,6 +74,7 @@ const reviews = '/api/agentvan-memory/reviews';
 export const api = {
   chatPreferences: (body: ChatPreferenceRequest) => request<ChatPreferences>('/api/chat-preferences', { method: 'POST', body }),
   chatCheckouts: (cwd: string) => request<ChatCheckout[]>('/api/chat-checkouts', { method: 'POST', body: { cwd } }),
+  chatFiles: (cwd: string) => request<string[]>('/api/chat-files', { method: 'POST', body: { cwd } }),
   chat: (body: ChatCommand) => request<ChatSummary>('/api/chats', { method: 'POST', body }),
   archiveChats: (body: ChatArchiveRequest) => request<{ ok: true }>('/api/chats/archive', { method: 'POST', body }),
   chatChanges: (id: string, file?: string) => request<ChatChanges>(

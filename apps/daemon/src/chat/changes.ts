@@ -12,8 +12,37 @@ async function git(cwd: string, args: string[], maxBuffer = limit) {
   const { stdout } = await run('git', [
     '--no-optional-locks', '--literal-pathspecs', '-c', 'core.fsmonitor=false',
     '-c', 'core.hooksPath=/dev/null', '-c', 'core.quotePath=false', ...args,
-  ], { cwd, timeout: 3500, maxBuffer });
+  ], { cwd, timeout: 3500, maxBuffer, env: { ...process.env, LC_ALL: 'C' } });
   return stdout;
+}
+
+// Desktop path mentions only. Never read file contents or follow directory links.
+export async function chatFiles(folder: string): Promise<string[]> {
+  if (!path.isAbsolute(folder)) return [];
+  const safe = (file: string) => !!file && !/[\x00-\x1f\x7f]/.test(file) &&
+    !file.split('/').some(part => part === '..' || part === '.git' || part === 'node_modules');
+  try {
+    const names = await git(folder, ['ls-files', '--cached', '--others', '--exclude-standard', '-z', '--', '.'], 4 * 1024 * 1024);
+    return [...new Set(names.split('\0').filter(safe))].slice(0, 30000);
+  } catch (error) {
+    // Never expose ignored files when Git times out or its output exceeds the buffer.
+    if (!(error instanceof Error) || !error.message.includes('not a git repository')) throw error;
+    // Also support small non-Git projects. Bound the traversal even for a home directory.
+    const files: string[] = [];
+    const dirs = [''];
+    for (let i = 0; i < dirs.length && i < 150; i++) {
+      const dir = dirs[i]!;
+      const entries = await fs.readdir(path.join(folder, dir), { withFileTypes: true }).catch(() => []);
+      for (const entry of entries) {
+        const file = dir + entry.name;
+        if (!safe(file) || entry.name.startsWith('.')) continue;
+        if (entry.isDirectory() && dirs.length < 150) dirs.push(file + '/');
+        if (entry.isFile()) files.push(file);
+        if (files.length === 5000) return files;
+      }
+    }
+    return files;
+  }
 }
 
 // List existing worktrees without changing branches, creating directories or running hooks.

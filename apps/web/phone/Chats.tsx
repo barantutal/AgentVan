@@ -1,8 +1,10 @@
 import { Fragment, useEffect, useLayoutEffect, useRef, useState } from 'react';
-import type { ChatAnswer, PhoneChatRequest, PhoneChat, PhoneChatPage } from '@agentvan/shared';
-import { agents, api } from './api.ts';
+import { phoneChatText, type ChatAnswer, type PhoneChatRequest, type PhoneChat, type PhoneChatPage } from '@agentvan/shared';
+import { agents, api, PhoneError, Unpaired } from './api.ts';
 import { Markdown } from '../src/components/Markdown.tsx';
-import { payload } from '../src/components/AnswerFiles.tsx';
+import { mergeChatPage, quoteText, selectionOrMessage } from '../src/chatTools.ts';
+import { FileInput, payload } from '../src/components/AnswerFiles.tsx';
+import { phoneAnswers, phoneDraftKey, phoneQuestionKey, useChatDraft } from '../src/chatDrafts.ts';
 import { AnswerQuestions, Continue } from './Continue.tsx';
 
 const label = {
@@ -49,17 +51,19 @@ export function ChatList({ chats, open, now }: { chats: PhoneChat[]; open: (id: 
 
 function Decision({
   request,
+  draftKey,
   disabled,
   decide,
 }: {
   request: PhoneChatRequest;
+  draftKey: string;
   disabled: boolean;
   decide: (allow: boolean, answers?: ChatAnswer[]) => void;
 }) {
   if (request.tool === 'AskUserQuestion')
     return (
       <section>
-        <AnswerQuestions attachments questions={request.questions} disabled={disabled}
+        <AnswerQuestions attachments draftKey={draftKey} requestId={request.id} questions={request.questions} disabled={disabled}
           send={(values, files) => decide(true, values.map((value, i) => ({
             id: request.questions[i]!.id, value, attachments: payload(files[i]),
           })))} />
@@ -109,7 +113,6 @@ function Decision({
 
 export function ChatDetail({
   chat,
-  now,
   disabled,
   act,
   refresh,
@@ -118,42 +121,60 @@ export function ChatDetail({
   refresh: () => Promise<void>;
   canContinue: boolean;
   chat: PhoneChat;
-  now: number;
   disabled: boolean;
   act: (work: () => Promise<unknown>, notice: string) => Promise<boolean>;
 }) {
   const url = '/api/chat/' + encodeURIComponent(chat.id);
   const [page, setPage] = useState<PhoneChatPage>();
-  const [older, setOlder] = useState<PhoneChatPage[]>([]);
+  const anchor = useRef<{ height: number; top: number; before: number } | undefined>(undefined);
+  const draft = useChatDraft(phoneDraftKey(chat));
+  const [insertError, setInsertError] = useState('');
+  const controls = useRef<HTMLDivElement>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState(false);
+  const [olderError, setOlderError] = useState(false);
   const pane = useRef<HTMLDivElement>(null);
   const pinned = useRef(true);
   const [fallback, setFallback] = useState(false);
-  const polling = (chat.status === 'working' && fallback) || chat.status === 'approval' || error;
-  const update = polling ? now : chat.updatedAt;
+  const polling = (chat.status === 'working' && fallback) || chat.status === 'approval';
   const refreshRef = useRef(refresh);
   refreshRef.current = refresh;
   useEffect(() => {
     let live = true;
-    api<PhoneChatPage>(url).then(
-      (result) => {
+    let timer: ReturnType<typeof setTimeout>;
+    async function read() {
+      try {
+        const result = await api<PhoneChatPage>(url);
         if (!live) return;
-        setPage(result);
-        setError(false);
-      },
-      () => {
-        if (live) {
-          setPage(undefined);
-          setOlder([]);
-          setError(true);
+        if (result.turnId !== chat.turnId) {
+          void refreshRef.current();
+          return;
         }
-      },
-    );
+        setPage(previous => mergeChatPage(previous, result));
+        setError(false);
+        if (!polling) return;
+      } catch (e) {
+        if (!live) return;
+        if (e instanceof Unpaired || (e instanceof PhoneError && [403, 404].includes(e.status))) {
+          setPage(undefined);
+          anchor.current = undefined;
+          void refreshRef.current();
+        }
+        setError(true);
+      }
+      // Only schedule after completion. A slow response must outlive unrelated state polls.
+      timer = setTimeout(tick, 3500);
+    }
+    function tick() {
+      if (document.hidden) timer = setTimeout(tick, 3500);
+      else void read();
+    }
+    void read();
     return () => {
       live = false;
+      clearTimeout(timer);
     };
-  }, [url, update, chat.turnId, chat.action, chat.status]);
+  }, [url, polling, chat.updatedAt, chat.turnId, chat.action, chat.status]);
 
   // Stream only the current turn, preserving earlier pages and the reader's scroll position.
   const live = chat.status === 'working' && page?.turnId === chat.turnId && !fallback;
@@ -185,11 +206,19 @@ export function ChatDetail({
     return () => events.close();
   }, [live, url, chat.turnId]);
   useEffect(() => {
-    setOlder([]);
-    pinned.current = true;
+    setOlderError(false);
+    setFallback(false);
+    setInsertError('');
   }, [chat.turnId]);
   useLayoutEffect(() => {
-    if (pinned.current && pane.current) pane.current.scrollTop = pane.current.scrollHeight;
+    const el = pane.current;
+    const saved = anchor.current;
+    anchor.current = undefined;
+    if (!el) return;
+    if (saved && page?.before !== saved.before) {
+      pinned.current = false;
+      el.scrollTop = saved.top + el.scrollHeight - saved.height;
+    } else if (pinned.current) el.scrollTop = el.scrollHeight;
   }, [page]);
   useLayoutEffect(() => {
     const element = pane.current;
@@ -200,18 +229,21 @@ export function ChatDetail({
     observer.observe(element);
     return () => observer.disconnect();
   }, [!!page]);
-  const before = older.length ? older[0]?.before : page?.before;
+  const before = page?.before;
   async function load() {
     if (!before || loading) return;
     setLoading(true);
+    setOlderError(false);
     try {
       const result = await api<PhoneChatPage>(url + '?before=' + before);
-      if (result.turnId === page?.turnId) {
-        pinned.current = false;
-        setOlder((prev) => [result, ...prev]);
+      const el = pane.current;
+      if (el && result.turnId === page?.turnId) {
+        anchor.current = { height: el.scrollHeight, top: el.scrollTop, before };
+        setPage(prev => prev?.before === before && prev.turnId === result.turnId
+          ? { ...prev, before: result.before, messages: [...result.messages, ...prev.messages] } : prev);
       }
     } catch {
-      setError(true);
+      setOlderError(true);
     } finally {
       setLoading(false);
     }
@@ -219,7 +251,15 @@ export function ChatDetail({
   function post(fields: object) {
     return api(url, 'POST', { action: chat.action, grant: chat.grant, turnId: chat.turnId, ...fields });
   }
-  const current = page?.turnId === chat.turnId && !error;
+  const current = page?.turnId === chat.turnId;
+  const canInsert = current && (chat.action === 'send' || chat.canQueue);
+  function insert(source: string, quote: boolean) {
+    const next = quote ? quoteText(draft.text, source, 4000) : (draft.text ? draft.text + '\n\n' : '') + source;
+    if (!next || next.length > 4000) return setInsertError('Message too long. Select a shorter passage or shorten your draft.');
+    setInsertError('');
+    draft.setText(next);
+    controls.current?.querySelector('textarea')?.focus();
+  }
   const pending = current && chat.action === 'decide' ? page?.pending : undefined;
   const decision = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
@@ -228,16 +268,16 @@ export function ChatDetail({
   return (
     <>
       <div className="thread-title">
-        <h1>{chat.project}</h1>
+        <h1>{chat.title || chat.project}</h1>
         <span>
-          {agents[chat.agent]}
+          {chat.project} · {agents[chat.agent]}
           {chat.model && ' · ' + chat.model} · {chat.action === 'decide' ? 'Needs you' : label[chat.status]}
+          {chat.archived && (chat.action === 'send' ? ' · Archived · Sending restores this chat' : ' · Archived')}
         </span>
       </div>
-      {error ? (
-        <aside>Chat unavailable. Retrying…</aside>
-      ) : !current ? (
-        <p>Loading conversation…</p>
+      {error && <aside role="status">Could not refresh chat. Retrying…</aside>}
+      {!page ? (
+        !error && <p>Loading conversation…</p>
       ) : (
         <div
           className="conversation"
@@ -250,14 +290,12 @@ export function ChatDetail({
           }}
         >
           {before && (
-            <button disabled={loading} onClick={() => void load()}>
-              Load earlier messages
+            <button disabled={loading || !current || disabled} onClick={() => void load()}>
+              {olderError ? 'Could not load earlier messages · Retry' : 'Load earlier messages'}
             </button>
           )}
-          {[...older, page]
-            .flatMap((p) => p!.messages)
-            .map((m, i) => (
-              <Fragment key={i}>
+          {page.messages.map((m, i) => (
+              <Fragment key={m.turnKey ?? i}>
                 <article className={m.kind}>
                   <small>{m.kind === 'user' ? 'You' : agents[chat.agent]}</small>
                   {m.kind === 'assistant' ? (
@@ -267,6 +305,11 @@ export function ChatDetail({
                   ) : (
                     <div>{m.text}</div>
                   )}
+                  {canInsert && m.text && (m.kind === 'assistant' || (m.turnStart && !m.truncated && !m.text.startsWith('📎 '))) &&
+                    <button className="insert" disabled={disabled || error} onMouseDown={e => e.preventDefault()}
+                      onClick={e => insert(selectionOrMessage(e.currentTarget.previousElementSibling!, m.text), m.kind === 'assistant')}>
+                      {m.kind === 'assistant' ? 'Quote' : 'Use again'}
+                    </button>}
                   {m.truncated && <p>Message shortened. Read the full text on desktop.</p>}
                 </article>
                 {m.activity?.length ? (
@@ -285,12 +328,15 @@ export function ChatDetail({
       )}
       {pending && (
         <div ref={decision} className="decision">
-          <Decision key={pending.id}
+          <Decision key={chat.turnId + pending.id} draftKey={phoneQuestionKey(chat)}
             request={pending}
-            disabled={disabled}
+            disabled={disabled || error}
             decide={(allow, answers) =>
               void act(
-                () => post({ requestId: pending.id, allow, answers }),
+                async () => {
+                  await post({ requestId: pending.id, allow, answers });
+                  phoneAnswers.get(phoneQuestionKey(chat))?.delete(pending.id);
+                },
                 allow ? 'Decision sent.' : pending.tool === 'AskUserQuestion' ? 'Skipped.' : 'Request declined.',
               )
             }
@@ -299,26 +345,68 @@ export function ChatDetail({
       )}
       {chat.status === 'approval' && !chat.action && <aside>Handle this request on desktop.</aside>}
       {current && (chat.action === 'send' || chat.action === 'stop') && (
-        <div className="chat-controls">
+        <div className="chat-controls" ref={controls}>
+          {insertError && <p role="alert">{insertError}</p>}
           {chat.status === 'error' && (
             <aside>Check the project on desktop before resuming this interrupted chat.</aside>
           )}
-          <Continue
-            chat
-            key={chat.turnId + chat.action}
-            disabled={disabled}
-            session={{ action: { kind: chat.action === 'send' ? 'message' : 'stop', token: chat.turnId } }}
-            send={(text) => act(() => post({ text }), text ? 'Message sent.' : 'Stop requested.')}
-          />
+          {(chat.action === 'send' || chat.canQueue) && <ChatInput key={chat.turnId} chat={chat} disabled={disabled || error}
+            send={(fields, notice) => act(() => post(fields), notice)} />}
+          {chat.action === 'stop' && <Continue key={chat.turnId} disabled={disabled}
+            session={{ action: { kind: 'stop', token: chat.turnId } }}
+            send={() => act(() => post({}), 'Stop requested.')} />}
         </div>
       )}
       {!chat.action && chat.status !== 'approval' && chat.status !== 'stopping' && (
         <p>
-          {canContinue
+          {chat.restriction === 'tools'
+            ? 'Read only · On desktop, use ' + (chat.agent === 'codex' ? 'Local' : 'Files') + ' tools with manual permissions for the next message.'
+            : chat.restriction === 'permissions'
+            ? 'Read only · Select manual permissions on desktop for the next message.'
+            : canContinue
             ? 'Read only · Continue on desktop.'
             : 'Read only · Enable Allow Continue for this phone on desktop to reply.'}
         </p>
       )}
     </>
   );
+}
+
+function ChatInput({ chat, disabled, send }: {
+  chat: PhoneChat; disabled: boolean; send: (fields: object, notice: string) => Promise<boolean>;
+}) {
+  const draft = useChatDraft(phoneDraftKey(chat));
+  const [reading, setReading] = useState(false);
+  const working = chat.action === 'stop';
+  const invalid = phoneChatText(draft.text) === undefined;
+  const blocked = disabled || reading || invalid || (!draft.text.trim() && !draft.files.length) ||
+    (working && !!draft.files.length);
+  const submission = useRef<{ text: string; action: string; id: string } | undefined>(undefined);
+  async function submit(action: 'send' | 'queue' | 'steer') {
+    if (blocked) return;
+    const text = draft.text;
+    if (submission.current?.text !== text || submission.current.action !== action)
+      submission.current = { text, action, id: crypto.randomUUID() };
+    const sent = await send({ action, text, ...(action === 'send'
+      ? { attachments: payload(draft.files) } : { messageId: submission.current.id }) },
+      action === 'queue' ? 'Queued for the next turn.' : action === 'steer' ? 'Sent to the current turn.' : 'Message sent.');
+    if (sent) {
+      submission.current = undefined;
+      draft.clear();
+    }
+  }
+  return <form className="compose" onSubmit={e => { e.preventDefault(); void submit(working ? 'queue' : 'send'); }}>
+    <FileInput message value={draft.text} edit={draft.setText} files={draft.files} all={draft.files}
+      change={draft.setFiles} reading={reading} busy={setReading} disabled={disabled || reading} />
+    {invalid && <p>Use plain text without CLI commands.</p>}
+    {working && <small>{draft.files.length ? 'Send files after this turn.' :
+      'Queue for the next turn' + (chat.canSteer ? ' · Steer this turn' : '')}</small>}
+    <div className="actions">
+      <span>{draft.text.length} / 4,000</span>
+      {chat.canSteer && <button type="button" disabled={blocked} onClick={() => void submit('steer')}>Steer</button>}
+      <button className="primary" disabled={blocked || (working && (chat.queuedCount ?? 0) >= 10)}>
+        {working ? 'Queue' + (chat.queuedCount ? ' (' + chat.queuedCount + ')' : '') : 'Send'}
+      </button>
+    </div>
+  </form>;
 }

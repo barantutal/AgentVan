@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
-import type { PhoneChatOptions, PhoneTaskOptions } from '@agentvan/shared';
+import { phoneChatText, type PhoneChatOptions, type PhoneTaskOptions } from '@agentvan/shared';
+import { FileInput, payload, type DraftFile } from '../src/components/AnswerFiles.tsx';
 import { agents, api, PhoneError } from './api.ts';
 
 export function NewTask({
@@ -21,6 +22,8 @@ export function NewTask({
   const [project, setProject] = useState('');
   const [agent, setAgent] = useState('');
   const [prompt, setPrompt] = useState('');
+  const [files, setFiles] = useState<DraftFile[]>([]);
+  const [reading, setReading] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [reload, setReload] = useState(0);
@@ -70,7 +73,7 @@ export function NewTask({
     try {
       const body = { ticket: options.ticket, project, agent, prompt };
       const id = chat
-        ? (await api<{ id: string }>(base, 'POST', { ...body, model })).id
+        ? (await api<{ id: string }>(base, 'POST', { ...body, model, attachments: payload(files) })).id
         : (await api<{ terminalId: string }>(base, 'POST', body)).terminalId;
       await started(id);
     } catch (e) {
@@ -145,7 +148,8 @@ export function NewTask({
             <label htmlFor="prompt">{chat ? 'Message' : 'Task'}</label>
             <span>{prompt.length} / 4000</span>
           </div>
-          <textarea
+          {chat ? <FileInput message id="prompt" value={prompt} edit={setPrompt} files={files} all={files}
+            change={setFiles} reading={reading} busy={setReading} disabled={busy || reading} /> : <textarea
             id="prompt"
             disabled={busy}
             rows={5}
@@ -153,7 +157,8 @@ export function NewTask({
             value={prompt}
             onChange={(e) => setPrompt(e.target.value)}
             placeholder="What should the agent work on?"
-          />
+          />}
+          {chat && phoneChatText(prompt) === undefined && <p>Use plain text without CLI commands.</p>}
           <p>
             {chat
               ? 'Starts a conversation on your computer. Review proposed edits here or on desktop.'
@@ -166,7 +171,8 @@ export function NewTask({
       )}
       {error && <aside role="alert">{error}</aside>}
       {ready && !stale ? (
-        <button className="primary" disabled={offline || busy || !project || !agent || !prompt.trim()} onClick={start}>
+        <button className="primary" disabled={offline || busy || reading || !project || !agent ||
+          (!prompt.trim() && !files.length) || (chat && phoneChatText(prompt) === undefined)} onClick={start}>
           {busy ? 'Starting…' : chat ? 'Start chat' : 'Start task'}
         </button>
       ) : (
