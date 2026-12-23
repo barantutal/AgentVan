@@ -57,6 +57,8 @@ em{font-style:normal;color:var(--lime)}
 .steps li:before{content:attr(data-n);position:absolute;top:22px;left:0;color:var(--lime);font:14px ui-monospace,monospace}
 .steps b{display:block;color:var(--text);font-size:18px;font-weight:620;margin-bottom:3px}
 .more{display:inline-flex;align-items:center;gap:8px;font-weight:600;color:var(--lime);margin-top:12px}
+.store-link{color:var(--lime);font-weight:600}
+.store-link:hover,.more:hover{color:var(--text)}
 footer{border-top:1px solid var(--line)}
 .foot{padding:30px 0;gap:22px;flex-wrap:wrap;font-size:13px;color:var(--muted)}
 .foot div{display:flex;gap:20px;flex-wrap:wrap}
