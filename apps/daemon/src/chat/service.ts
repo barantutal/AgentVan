@@ -5,8 +5,9 @@ import { EventEmitter } from 'node:events';
 import {
   canArchiveChat, codexAgentsEnabled, phoneChatRestriction, type ChatArchiveRequest,
   EFFORT_CHOICES, MODEL_CHOICES, type ChatAgent, type ChatChanges, type ChatFileInfo, type ChatPreferenceRequest, type ChatCommand, type ChatFrame, type ChatRequest,
-  type ChatStatus, type ChatSummary, type ChatTurn, type TranscriptItem,
+  type ChatSlashCommand, type ChatStatus, type ChatSubagentTranscript, type ChatSummary, type ChatTurn, type TranscriptItem,
 } from '@agentvan/shared';
+import { readAntigravitySubagentTranscript } from '../adapters/antigravity/subagents.ts';
 import type { SessionSource } from './source.ts';
 import type { DB } from '../db.ts';
 import { filesInProject } from './paths.ts';
@@ -27,8 +28,9 @@ export type ChatEvent =
   | { type: 'session'; id: string }
   | { type: 'text'; text: string; separate?: boolean }
   | { type: 'edited'; paths: string[] }
-  | { type: 'tool'; name: string; detail: string; key?: string; files?: string[] }
-  | { type: 'result'; key: string; status: string; files?: string[] }
+  | { type: 'tool'; name: string; detail: string; key?: string; files?: string[]; subagentId?: string }
+  | { type: 'result'; key: string; status: string; files?: string[]; subagentId?: string }
+  | { type: 'commands'; commands: ChatSlashCommand[] }
   | { type: 'request'; request: ChatRequest; answer: (allow: boolean, answers?: string[][], automatic?: boolean, ownsImage?: (file: string) => boolean) => void }
   | { type: 'cancel'; id: string }
   | { type: 'end'; error?: string };
@@ -76,11 +78,21 @@ function decode(raw: string): ChatSummary {
   return chat;
 }
 
+const DEFAULT_ANTIGRAVITY_COMMANDS: ChatSlashCommand[] = [
+  { name: 'plan', description: 'Plan carefully before executing changes' },
+  { name: 'goal', description: 'Pursue an objective autonomously until verified', hint: '<objective>' },
+  { name: 'boost', description: 'Deep planning, multiple perspectives and verification' },
+  { name: 'compact', description: 'Compact conversation context' },
+  { name: 'clear', description: 'Start a fresh session' },
+];
+
 export class ChatService {
   private live = new Map<string, Live>();
   private events = new EventEmitter();
   // Only live queue entries can auto-run. Never serialize device credentials or callbacks.
   private phoneQueue = new WeakMap<object, PhoneInput>();
+  private chatCommands = new Map<string, ChatSlashCommand[]>();
+  private agentCommands = new Map<ChatAgent, ChatSlashCommand[]>();
 
   constructor(
     private db: DB,
@@ -88,10 +100,40 @@ export class ChatService {
     private changed: (chat: ChatSummary, request?: ChatRequest) => void,
     private resolveSource?: (id: string) => SessionSource | undefined,
     private uploadRoot?: string,
+    private antigravityBrainDir?: string,
   ) {}
 
+  commandsFor(chatId?: string, agent?: ChatAgent): ChatSlashCommand[] {
+    if (chatId) {
+      const own = this.chatCommands.get(chatId);
+      if (own?.length) return own;
+    }
+    if (agent) {
+      const cached = this.agentCommands.get(agent);
+      if (cached?.length) return cached;
+      if (agent === 'antigravity') return DEFAULT_ANTIGRAVITY_COMMANDS;
+    }
+    return [];
+  }
+
+  async subagentTranscript(chatId: string, childId: string): Promise<ChatSubagentTranscript> {
+    const chat = this.get(chatId);
+    if (chat.agent !== 'antigravity' || !uuid.test(childId)) throw new ChatError('Subagent transcript unavailable.');
+    const live = this.live.get(chatId);
+    const hasChild = (turn: ChatTurn) => turn.items.some(item => item.kind === 'tool' && item.subagentId === childId);
+    let owns = !!live && hasChild(live.turn);
+    if (!owns) {
+      const rows = this.db.prepare<[string], string>('SELECT data FROM chat_turns WHERE chat_id = ?').pluck().all(chatId);
+      owns = rows.some(raw => hasChild(JSON.parse(raw) as ChatTurn));
+    }
+    if (!owns) throw new ChatError('Subagent transcript unavailable.');
+    const transcript = await readAntigravitySubagentTranscript(childId, this.antigravityBrainDir);
+    if (!transcript) throw new ChatError('Subagent transcript is not ready yet.');
+    return transcript;
+  }
+
   preferences(cmd: ChatPreferenceRequest) {
-    if (!cmd || (cmd.agent !== 'codex' && cmd.agent !== 'claude-code')) throw new ChatError('Choose a chat agent.');
+    if (!cmd || (cmd.agent !== 'codex' && cmd.agent !== 'claude-code' && cmd.agent !== 'antigravity')) throw new ChatError('Choose a chat agent.');
     const project = projectIdentity(projectDirectory(cmd.cwd), cmd.agent);
     const result = preferences(this.db, project, cmd);
     if (!result) throw new ChatError('Check the project folder and permission mode.');
@@ -111,7 +153,7 @@ export class ChatService {
   }
 
   available(): ChatAgent[] {
-    return (['claude-code', 'codex'] as const).filter(agent => this.providers[agent]);
+    return (['claude-code', 'codex', 'antigravity'] as const).filter(agent => this.providers[agent]);
   }
 
   activeChats() {
@@ -178,7 +220,15 @@ export class ChatService {
     const turns = this.db.prepare<[string], string>('SELECT data FROM chat_turns WHERE chat_id = ? ORDER BY rowid')
       .pluck().all(id).map(raw => JSON.parse(raw) as ChatTurn);
     if (live) turns[turns.length - 1] = live.turn;
-    send({ type: 'snapshot', chat, turns, pending: live?.queue[0]?.request, pendingCount: live?.queue.length ?? 0 });
+    const commands = this.commandsFor(id, chat.agent);
+    send({
+      type: 'snapshot',
+      chat,
+      turns,
+      pending: live?.queue[0]?.request,
+      pendingCount: live?.queue.length ?? 0,
+      ...(commands.length ? { commands } : {}),
+    });
     this.events.on(id, send);
     return () => { this.events.off(id, send); };
   }
@@ -211,10 +261,12 @@ export class ChatService {
 
   phoneControls(chat: ChatSummary) {
     const live = this.live.get(chat.id);
-    const restriction = phoneChatRestriction(live?.turn.codexProfile ?? chat.codexProfile ?? chat.claudeProfile, chat.permission);
-    const canQueue = !restriction && chat.agent !== 'antigravity' && chat.status === 'working' &&
+    const profile = live?.turn.antigravityProfile ?? chat.antigravityProfile ??
+      live?.turn.codexProfile ?? chat.codexProfile ?? chat.claudeProfile;
+    const restriction = phoneChatRestriction(profile, chat.permission);
+    const canQueue = !restriction && chat.status === 'working' &&
       !!live && live.turn.id === chat.turnId && !live.queue.length;
-    return { restriction, canQueue, canSteer: canQueue && chat.agent === 'codex' && !!live?.runtime?.steer,
+    return { restriction, canQueue, canSteer: canQueue && (chat.agent === 'codex' || chat.agent === 'antigravity') && !!live?.runtime?.steer,
       queuedCount: live?.turn.queued?.length };
   }
 
@@ -245,7 +297,15 @@ export class ChatService {
       if (next) this.events.emit('request', chat, next);
       live.notified = pending?.id;
     }
-    this.events.emit(chat.id, { type: 'turn', chat, turn, pending, pendingCount: queue.length } satisfies ChatFrame);
+    const commands = this.commandsFor(chat.id, chat.agent);
+    this.events.emit(chat.id, {
+      type: 'turn',
+      chat,
+      turn,
+      pending,
+      pendingCount: queue.length,
+      ...(commands.length ? { commands } : {}),
+    } satisfies ChatFrame);
   }
 
   private clearQueue(live: Live) {
@@ -260,7 +320,7 @@ export class ChatService {
       ? entry.request.questions.map((q, i) => ({ question: q.question, answer: answers?.[i]?.join(', '),
         ...(metadata?.[i]?.length && { attachments: metadata[i] }) })) : undefined;
     live.turn.items.push({ kind: 'marker', id: randomUUID(), at: now(), responses, phoneGrant: responses ? phoneGrant : undefined,
-      label: responses ? label : (entry.request.tool === 'ClaudeTool' || entry.request.tool === 'CodexTool' ? entry.request.name : entry.request.tool) + ' · ' + label });
+      label: responses ? label : (entry.request.tool === 'ClaudeTool' || entry.request.tool === 'CodexTool' || entry.request.tool === 'AntigravityTool' ? entry.request.name : entry.request.tool) + ' · ' + label });
     if (!live.queue.length) this.deadline(live, 5 * 60_000);
     this.publish(live, live.queue.length ? 'approval' : 'working');
   }
@@ -285,7 +345,7 @@ export class ChatService {
         const phone = this.phoneQueue.get(next);
         if (phone && !phone.authorized()) throw new ChatError(stale);
         this.command({ action: 'send', id: live.chat.id, previous: live.turn.id, turnId: next.id, text: next.text,
-          claudeProfile: live.chat.claudeProfile, codexProfile: live.chat.codexProfile },
+          claudeProfile: live.chat.claudeProfile, codexProfile: live.chat.codexProfile, antigravityProfile: live.chat.antigravityProfile },
           undefined, queued!.slice(1), phone?.grant);
       } catch {
         live.turn.queued = queued;
@@ -341,9 +401,10 @@ export class ChatService {
         return;
       }
       const invalidTool = (tool === 'CodexTool' && (live.chat.agent !== 'codex' || live.chat.codexProfile !== 'full')) ||
-        (tool === 'ClaudeTool' && (live.chat.agent !== 'claude-code' || !live.chat.claudeProfile));
+        (tool === 'ClaudeTool' && (live.chat.agent !== 'claude-code' || !live.chat.claudeProfile)) ||
+        (tool === 'AntigravityTool' && (live.chat.agent !== 'antigravity' || !live.chat.antigravityProfile));
       if (invalidTool || (live.chat.permission === 'deny-edits' && tool !== 'AskUserQuestion') ||
-          (elevated && (live.chat.agent !== 'codex' || !['supervised', 'accept-edits', 'auto', 'full'].includes(live.chat.permission ?? '')))) {
+          (elevated && (!['codex', 'antigravity'].includes(live.chat.agent) || !['supervised', 'accept-edits', 'auto', 'full'].includes(live.chat.permission ?? '')))) {
         const hint = invalidTool ? 'Tool unavailable in this profile' : live.chat.permission === 'deny-edits' ? 'Read only' : 'choose Supervised for the next message';
         const label = tool + ' · Blocked by AgentVan · ' + hint;
         const key = JSON.stringify({ ...event.request, id: undefined, reason: undefined });
@@ -386,8 +447,21 @@ export class ChatService {
       if (entry) this.resolve(live, entry, 'Cancelled');
       return;
     }
+    if (event.type === 'commands') {
+      this.chatCommands.set(live.chat.id, event.commands);
+      this.agentCommands.set(live.chat.agent, event.commands);
+      this.publish(live);
+      return;
+    }
     if (event.type === 'tool') {
-      const item = { ...base, kind: 'tool' as const, name: event.name, summary: live.uploads.display(event.detail), files: event.files };
+      const item = {
+        ...base,
+        kind: 'tool' as const,
+        name: event.name,
+        summary: live.uploads.display(event.detail),
+        files: event.files,
+        ...(event.subagentId ? { subagentId: event.subagentId } : {}),
+      };
       if (event.key) live.tools.set(event.key, item);
       items.push(item);
     } else if (event.type === 'result') {
@@ -395,6 +469,7 @@ export class ChatService {
       if (item) {
         item.status = event.status;
         if (event.files) item.files = event.files;
+        if (event.subagentId) item.subagentId = event.subagentId;
         live.tools.delete(event.key);
       }
     } else if (!event.separate && last?.kind === 'assistant') {
@@ -476,7 +551,8 @@ export class ChatService {
       try {
         await live.runtime.steer(cmd.messageId, cmd.text);
       } catch {
-        throw new ChatError('Codex did not confirm delivery. Check the conversation before resending.');
+        const name = live.chat.agent === 'antigravity' ? 'Antigravity' : 'Codex';
+        throw new ChatError(name + ' did not confirm delivery. Check the conversation before resending.');
       } finally { live.steering = undefined; }
       if (this.live.get(cmd.id) !== live) throw new ChatError(stale);
       live.turn.items.push({ kind: 'user', id: cmd.messageId, at: now(), text: cmd.text });
@@ -556,7 +632,7 @@ export class ChatService {
         } else if (cmd.answers !== undefined || cmd.answer !== undefined) throw new ChatError(stale);
         // Older clients must never be able to approve new rights with a generic "allow".
         const tool = pending.request.tool;
-        const toolApproval = tool === 'ClaudeTool' || tool === 'CodexTool';
+        const toolApproval = tool === 'ClaudeTool' || tool === 'CodexTool' || tool === 'AntigravityTool';
         if (phoneGrant && toolApproval) throw new ChatError(stale);
         const scope = tool === 'Permissions' ? 'turn' : tool === 'Command' || toolApproval ? 'once' : undefined;
         const saveRule = cmd.grant === 'project';
@@ -595,33 +671,35 @@ export class ChatService {
       throw new ChatError('Enter a message up to 64,000 characters or attach a file.');
     }
     const previous = cmd.action === 'send' ? this.get(cmd.id) : undefined;
-    if (previous?.agent === 'antigravity') {
-      throw new ChatError('Antigravity chats are no longer available in Chat. Continue in a terminal session.');
-    }
     const agent = cmd.action === 'create' ? cmd.agent ?? 'claude-code' : previous!.agent;
-    if (agent !== 'claude-code' && agent !== 'codex') throw new ChatError('Unsupported chat agent.');
+    if (agent !== 'claude-code' && agent !== 'codex' && agent !== 'antigravity') throw new ChatError('Unsupported chat agent.');
     if (cmd.claudeProfile !== undefined && (agent !== 'claude-code' ||
         !['files', 'core', 'lean', 'full'].includes(cmd.claudeProfile))) throw new ChatError('Invalid Claude tool profile.');
     const { codexProfile } = cmd;
     if (codexProfile !== undefined && (agent !== 'codex' || !['core', 'lean', 'full'].includes(codexProfile))) {
       throw new ChatError('Invalid Codex tool profile.');
     }
+    if (cmd.antigravityProfile !== undefined && (agent !== 'antigravity' ||
+        !['files', 'core', 'lean', 'full'].includes(cmd.antigravityProfile))) throw new ChatError('Invalid Antigravity tool profile.');
     // Missing fields from older clients always launch the original tool set.
     const claudeProfile = cmd.claudeProfile === 'files' ? undefined : cmd.claudeProfile;
+    const antigravityProfile = cmd.antigravityProfile === 'files' ? undefined : cmd.antigravityProfile;
     if (phoneGrant) {
       // Never inherit desktop tools, automatic approvals or a saved project rule.
-      if (claudeProfile || codexProfile || (cmd.permission && cmd.permission !== 'ask')) throw new ChatError(stale);
+      if (claudeProfile || codexProfile || antigravityProfile || (cmd.permission && cmd.permission !== 'ask')) throw new ChatError(stale);
       if (previous && this.phoneControls(previous).restriction && cmd.permission !== 'ask') throw new ChatError(stale);
       if (previous?.permission === 'deny-edits' && cmd.permission) throw new ChatError(stale);
     }
-    if (cmd.permission && ['supervised', 'auto', 'full'].includes(cmd.permission) && agent !== 'codex') throw new ChatError('This mode requires Codex.');
+    if (cmd.permission && ['supervised', 'auto', 'full'].includes(cmd.permission) && agent !== 'codex' && agent !== 'antigravity') {
+      throw new ChatError('This mode requires Codex or Antigravity.');
+    }
     if (cmd.permission === 'full' && cmd.confirmFull !== true) throw new ChatError('Confirm full access for this turn.');
     // A retry may follow a lost HTTP response. Never launch the turn twice.
     const owner = this.db.prepare<[string], string>('SELECT chat_id FROM chat_turns WHERE id = ?').pluck().get(cmd.turnId);
     if (owner) {
       if (cmd.action === 'send' && owner !== cmd.id) throw new ChatError(stale);
       const turn = this.readTurn(cmd.turnId);
-      if (turn.claudeProfile !== claudeProfile || turn.codexProfile !== codexProfile ||
+      if (turn.claudeProfile !== claudeProfile || turn.codexProfile !== codexProfile || turn.antigravityProfile !== antigravityProfile ||
           JSON.stringify(turn.attachments ?? []) !== JSON.stringify(files.info) ||
           (cmd.permission && cmd.permission !== (turn.permission ?? 'ask'))) throw new ChatError(stale);
       const first = turn.items[0];
@@ -637,7 +715,7 @@ export class ChatService {
       return existing;
     }
     const provider = this.providers[agent];
-    const label = agent === 'codex' ? 'Codex' : 'Claude Code';
+    const label = agent === 'codex' ? 'Codex' : agent === 'antigravity' ? 'Antigravity' : 'Claude Code';
     if (!provider) throw new ChatError('Install ' + label + ' and restart AgentVan to use this chat.');
     let chat: ChatSummary;
     let history: ChatTurn['history'];
@@ -645,7 +723,7 @@ export class ChatService {
       const cwd = projectDirectory(cmd.cwd);
       if (typeof cmd.model !== 'string' || (cmd.model !== '' && (agent === 'claude-code'
         ? !MODEL_CHOICES.some(m => m.value === cmd.model)
-        : !/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,99}$/.test(cmd.model)))) throw new ChatError('Invalid model.');
+        : !/^[a-zA-Z0-9][a-zA-Z0-9._\-\[\]]{0,99}$/.test(cmd.model)))) throw new ChatError('Invalid model.');
       // Only Codex exposes a faster tier to its app server.
       const effort = cmd.effort ?? '';
       if (typeof effort !== 'string' || (effort !== '' && (agent === 'claude-code'
@@ -672,7 +750,7 @@ export class ChatService {
       let from: ChatSummary['from'];
       const project = projectIdentity(cwd, agent);
       if (cmd.projectId !== undefined && cmd.projectId !== project) throw new ChatError('The project folder changed. Select it again.');
-      let permission = cmd.permission ?? defaultMode(this.db, project, agent) ?? (agent === 'codex' ? 'supervised' : 'ask');
+      let permission = cmd.permission ?? defaultMode(this.db, project, agent) ?? (agent === 'claude-code' ? 'ask' : 'supervised');
       if (cmd.from !== undefined) {
         if (typeof cmd.from?.id !== 'string') throw new ChatError(stale);
         const source = this.get(cmd.from.id);
@@ -701,7 +779,9 @@ export class ChatService {
     }
     if (claudeProfile && chat.permission === 'deny-edits') throw new ChatError('Read only requires the Files profile.');
     if (codexProfile && chat.permission === 'deny-edits') throw new ChatError('Read only requires the Local profile.');
+    if (antigravityProfile && chat.permission === 'deny-edits') throw new ChatError('Read only requires the Files profile.');
     chat.claudeProfile = claudeProfile;
+    chat.antigravityProfile = antigravityProfile;
     // Codex persists a disabled multi_agent_version across resume and fork.
     // Retain the original session and profile until the new thread is confirmed.
     const restartingCodex = cmd.action === 'send' && codexAgentsEnabled(codexProfile) && !codexAgentsEnabled(chat.codexProfile);
@@ -709,7 +789,7 @@ export class ChatService {
     if (!restartingCodex) chat.codexProfile = codexProfile;
     const user: TranscriptItem = { kind: 'user', id: cmd.turnId, text: cmd.text, at: now() };
     const live: Live = { chat, restartingCodex, project: phoneGrant ? undefined : projectIdentity(chat.cwd, agent), uploads: new AnswerFiles(this.uploadRoot),
-      queue: [], tools: new Map(), blocked: new Map(), turn: { queued, id: cmd.turnId, items: [user], history, permission: chat.permission, claudeProfile, codexProfile,
+      queue: [], tools: new Map(), blocked: new Map(), turn: { queued, id: cmd.turnId, items: [user], history, permission: chat.permission, claudeProfile, codexProfile, antigravityProfile,
       attachments: files.info.length ? files.info : undefined } };
     this.publish(live, 'working');
     if (baseline) this.recordFiles(chat, baseline.files.map(f => path.join(baseline.root, f.path)), true);

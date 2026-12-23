@@ -65,7 +65,7 @@ Each app and browser pairs separately. Use **Needs you** to find pending decisio
 
 ## Chat
 
-Use **Claude Code** or **Codex** for project chats. Type `@` to insert a file path, attach images or text, and review edits in **Changes**. Choose **Queue** for the next turn or **Steer** to guide a running Codex turn. [Chat controls and permissions](docs/guide.md#chat)
+Use **Claude Code**, **Codex** or **Antigravity** for project chats. Type `@` to insert a file path, attach images or text, and review edits in **Changes**. Choose **Queue** for the next turn or **Steer** to guide a running Codex or Antigravity turn. [Chat controls and permissions](docs/guide.md#chat)
 
 All four agents also run in persistent terminals. Search previous sessions, resume a conversation or run multiple agents in separate Git worktrees.
 

@@ -21,7 +21,7 @@ function prompt(raw: unknown, attachments?: ChatAttachment[]) {
 
 // A phone can only review whole requests inside the pinned folder. Send no partial patch.
 function inProject(cwd: string, request: ChatRequest): request is PhoneChatRequest {
-  if (request.tool === 'Command' || request.tool === 'Permissions' || request.tool === 'ClaudeTool' || request.tool === 'CodexTool') return false;
+  if (request.tool === 'Command' || request.tool === 'Permissions' || request.tool === 'ClaudeTool' || request.tool === 'CodexTool' || request.tool === 'AntigravityTool') return false;
   if (JSON.stringify(request).length > 32000) return false;
   if (request.tool === 'AskUserQuestion') return true;
   return filesInProject(cwd, request);
@@ -88,9 +88,12 @@ export function chatRoutes(api: FastifyInstance, chats: ChatService | undefined,
   api.get('/chats/options', async req => {
     const device = identify(req)!;
     const enabled = creatable(device).length ? chats?.available() ?? [] : [];
-    const codex = enabled.includes('codex') ? await adapters?.get('codex')?.listModels?.().catch(() => []) : [];
+    const [codex, antigravity] = await Promise.all([
+      enabled.includes('codex') ? adapters?.get('codex')?.listModels?.().catch(() => []) : [],
+      enabled.includes('antigravity') ? adapters?.get('antigravity')?.listModels?.().catch(() => []) : [],
+    ]);
     const agents = enabled.map(agent => ({
-      agent, models: (agent === 'claude-code' ? MODEL_CHOICES : codex ?? []).map(({ value, label }) => ({ value, label })),
+      agent, models: (agent === 'claude-code' ? MODEL_CHOICES : agent === 'antigravity' ? antigravity ?? [] : codex ?? []).map(({ value, label }) => ({ value, label })),
     }));
     const projects = projectNames(creatable(identify(req)));
     const ticket = randomUUID();
@@ -140,7 +143,7 @@ export function chatRoutes(api: FastifyInstance, chats: ChatService | undefined,
       const pending = chats.pending(chat.id);
       if (devices.routing && pending && inProject(chat.cwd, pending)) return 'decide';
     } else if (chat.status === 'working') return 'stop';
-    else if (chat.status !== 'stopping' && chat.sessionId && chat.agent !== 'antigravity' &&
+    else if (chat.status !== 'stopping' && chat.sessionId &&
         chats.available().includes(chat.agent)) {
       // A restricted turn can only be continued by an explicit, online downgrade.
       if (!desktopOnly(chat)) return 'send';

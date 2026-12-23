@@ -45,6 +45,11 @@ export function fileMention(text: string, caret: number) {
   if (match) return { start: caret - match[1]!.length - 1, end: caret, query: match[1]! };
 }
 
+export function slashMention(text: string, caret: number) {
+  const match = /^\/([^\s/]*)$/.exec(text.slice(0, caret));
+  if (match) return { start: 0, end: caret, query: match[1]! };
+}
+
 // Prepending history must not move the identity of a reply or its expanded activity.
 export function messageKeys(messages: PhoneChatPage['messages']) {
   let turn = 'initial', offset = 0;

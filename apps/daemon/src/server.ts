@@ -315,6 +315,26 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
     catch (err) { return reply.code(409).send({ error: (err as Error).message }); }
   });
 
+  app.get<{ Querystring: { agent?: string } }>('/api/chat-commands', async (req) => {
+    const agent = req.query.agent;
+    if (!deps.chats || (agent !== 'claude-code' && agent !== 'codex' && agent !== 'antigravity')) return [];
+    return deps.chats.commandsFor(undefined, agent);
+  });
+
+  app.get<{ Params: { id: string; childId: string } }>(
+    '/api/chats/:id/subagent/:childId',
+    async (req, reply) => {
+      reply.header('cache-control', 'no-store');
+      if (!deps.chats) return reply.code(503).send({ error: 'Chat is unavailable.' });
+      try {
+        return await deps.chats.subagentTranscript(req.params.id, req.params.childId);
+      } catch (err) {
+        if (err instanceof ChatError) return reply.code(404).send({ error: err.message });
+        throw err;
+      }
+    },
+  );
+
   app.get<{ Params: { id: string; view: string }; Querystring: { file?: string } }>(
     '/api/chats/:id/:view', async (req, reply) => {
       reply.header('cache-control', 'no-store');

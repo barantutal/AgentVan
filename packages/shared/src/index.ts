@@ -479,7 +479,7 @@ export interface LaunchResponse {
 export type TranscriptItem =
   | { kind: 'user'; id: string; at: string | null; text: string }
   | { kind: 'assistant'; id: string; at: string | null; text: string; model?: string }
-  | { kind: 'tool'; id: string; at: string | null; name: string; summary: string; status?: string; files?: string[] }
+  | { kind: 'tool'; id: string; at: string | null; name: string; summary: string; status?: string; files?: string[]; subagentId?: string }
   | { kind: 'marker'; id: string; at: string | null; label: string; phoneGrant?: string; responses?: { question: string; answer?: string; attachments?: ChatFileInfo[] }[] };
 
 export interface TranscriptResponse {

@@ -14,7 +14,7 @@ export function projectIdentity(cwd: string, agent: string) {
 
 function validMode(agent: ChatAgent, value: unknown): value is ProjectMode {
   return value === 'ask' || value === 'deny-edits' || value === 'accept-edits' ||
-    (agent === 'codex' && (value === 'supervised' || value === 'auto'));
+    ((agent === 'codex' || agent === 'antigravity') && (value === 'supervised' || value === 'auto'));
 }
 
 export function defaultMode(db: DB, project: string, agent: ChatAgent) {
@@ -48,7 +48,7 @@ export function projectRule(chat: ChatSummary, project: string | undefined, requ
     if (fs.realpathSync(cwd) !== cwd || projectIdentity(cwd, agent) !== project) return;
     if (request.tool === 'Command') {
       const { command, network, environment, reason } = request;
-      if (agent !== 'codex' || chat.permission === 'ask' || network || request.cwd !== cwd) return;
+      if ((agent !== 'codex' && agent !== 'antigravity') || chat.permission === 'ask' || network || request.cwd !== cwd) return;
       // Keep shell expansion, pipelines and arbitrary arguments out of saved approvals.
       const literal = command.match(/^(?:\/(?:bin|usr\/bin)\/(?:zsh|bash|sh) -lc '([^']+)')$/)?.[1] ?? command;
       if (!/^(?:(?:npm|pnpm|yarn|bun) (?:run )?(?:test|check|lint|typecheck|build)|git (?:status|diff|log|branch)(?: --(?:short|stat|oneline|show-current))?)$/.test(literal)) return;

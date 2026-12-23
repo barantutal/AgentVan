@@ -386,6 +386,40 @@ export interface AntigravityAdapterOptions {
   summariesDbPath?: string;
   /** Override Antigravity plugin install directory (default: ~/.gemini/config/plugins/agentvan) */
   pluginDir?: string;
+  /** Optional disk cache path for `agy models` so New Chat / New Session open instantly after restart */
+  modelsCachePath?: string;
+}
+
+function readModelsCache(filePath: string | undefined): AgentModelChoice[] | null {
+  if (!filePath) return null;
+  try {
+    const raw = JSON.parse(fs.readFileSync(filePath, 'utf8'));
+    if (!Array.isArray(raw) || !raw.length) return null;
+    const valid = raw.filter(
+      (item): item is AgentModelChoice =>
+        !!item &&
+        typeof item === 'object' &&
+        typeof item.value === 'string' &&
+        typeof item.label === 'string' &&
+        Array.isArray(item.efforts) &&
+        item.efforts.every((e: unknown) => typeof e === 'string'),
+    );
+    return valid.length ? valid : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeModelsCache(filePath: string | undefined, list: AgentModelChoice[]): void {
+  if (!filePath || !list.length) return;
+  try {
+    fs.mkdirSync(path.dirname(filePath), { recursive: true });
+    const tmp = `${filePath}.${process.pid}.tmp`;
+    fs.writeFileSync(tmp, JSON.stringify(list));
+    fs.renameSync(tmp, filePath);
+  } catch {
+    // Best-effort cache write; live memory cache still works.
+  }
 }
 
 export function createAntigravityAdapter(opts: AntigravityAdapterOptions): AgentAdapter {
@@ -398,11 +432,37 @@ export function createAntigravityAdapter(opts: AntigravityAdapterOptions): Agent
   let detected = false;
   let pluginWritten = false;
   let lastInstallCtx: InstallContext | null = null;
-  let cachedModels: { at: number; list: AgentModelChoice[] } | null = null;
+  const initialDiskModels = readModelsCache(opts.modelsCachePath);
+  // Seed from disk with `at: 0` so the first request returns instantly while triggering one background refresh.
+  let cachedModels: { at: number; list: AgentModelChoice[] } | null = initialDiskModels
+    ? { at: 0, list: initialDiskModels }
+    : null;
+  let inFlightModels: Promise<AgentModelChoice[]> | null = null;
 
   function ensurePlugin(ctx: InstallContext): void {
     writeAntigravityPlugin(pluginDir, ctx.port);
     pluginWritten = true;
+  }
+
+  async function refreshModels(adapter: AgentAdapter): Promise<AgentModelChoice[]> {
+    if (inFlightModels) return inFlightModels;
+    inFlightModels = (async () => {
+      if (!detected && !(await adapter.detect()).installed) return cachedModels?.list ?? [];
+      try {
+        const { stdout, stderr } = await run(bin, ['models'], { timeout: 15_000 });
+        const list = parseModelsOutput(`${stdout}\n${stderr}`);
+        if (list.length > 0) {
+          cachedModels = { at: Date.now(), list };
+          writeModelsCache(opts.modelsCachePath, list);
+        }
+        return cachedModels?.list ?? [];
+      } catch {
+        return cachedModels?.list ?? [];
+      } finally {
+        inFlightModels = null;
+      }
+    })();
+    return inFlightModels;
   }
 
   return {
@@ -440,15 +500,12 @@ export function createAntigravityAdapter(opts: AntigravityAdapterOptions): Agent
 
     async listModels() {
       if (cachedModels && Date.now() - cachedModels.at < MODELS_TTL_MS) return cachedModels.list;
-      if (!detected && !(await this.detect()).installed) return [];
-      try {
-        const { stdout, stderr } = await run(bin, ['models'], { timeout: 15_000 });
-        const list = parseModelsOutput(`${stdout}\n${stderr}`);
-        if (list.length > 0) cachedModels = { at: Date.now(), list };
-        return list;
-      } catch {
-        return cachedModels?.list ?? [];
+      if (cachedModels && cachedModels.list.length > 0) {
+        // Stale-while-revalidate: return cached models immediately and refresh in background.
+        void refreshModels(this);
+        return cachedModels.list;
       }
+      return refreshModels(this);
     },
 
     async install(ctx) {

@@ -22,8 +22,8 @@ export function ContinueOnPhone({ chat }: { chat: ChatSummary }) {
   const devices = state?.devices.filter(d => d.chatProjects.some(p => !p.unavailable && p.path === chat.cwd));
   const link = state?.running && state.origin && devices?.length
     ? state.origin + '/#chat=' + encodeURIComponent(chat.id) : undefined;
-  const reply = chat.sessionId && chat.agent !== 'antigravity' && agents?.includes(chat.agent) &&
-    !phoneChatRestriction(chat.codexProfile ?? chat.claudeProfile, chat.permission);
+  const reply = chat.sessionId && agents?.includes(chat.agent) &&
+    !phoneChatRestriction(chat.antigravityProfile ?? chat.codexProfile ?? chat.claudeProfile, chat.permission);
   return <>
     <button aria-label="Continue on phone" title="Continue on phone" className="rounded-md p-2 hover:bg-hover"
       onClick={() => {

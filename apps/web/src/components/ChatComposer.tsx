@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import {
-  CHAT_FILE_LIMIT, type ChatCheckout, type ChatPermission, type ChatToolProfile,
+  CHAT_FILE_LIMIT, type ChatAgent, type ChatCheckout, type ChatPermission, type ChatToolProfile,
 } from '@agentvan/shared';
 import { payload, readFiles } from './AnswerFiles.tsx';
 import { useChatDraft } from '../chatDrafts.ts';
@@ -111,11 +111,12 @@ export function CheckoutPicker({ cwd, change, browse, disabled }: {
   </div>;
 }
 
-export function ChatTools({ value, change, disabled, readOnly, codex }: {
-  codex: boolean;
+export function ChatTools({ value, change, disabled, readOnly, agent }: {
+  agent: ChatAgent;
   value: ChatToolProfile; change: (profile: ChatToolProfile) => void; disabled: boolean; readOnly: boolean;
 }) {
-  const label = codex ? 'Codex' : 'Claude';
+  const codex = agent === 'codex';
+  const label = codex ? 'Codex' : agent === 'antigravity' ? 'Antigravity' : 'Claude';
   return <div className={control + ' shrink-0'} title={readOnly ? 'Read only limits tools to local inspection' : label + ' tools for this chat'}>
     <Icon name="terminal" size={14} />
     <span className="capitalize">{codex && value === 'files' ? 'Local' : value}</span>
@@ -124,8 +125,8 @@ export function ChatTools({ value, change, disabled, readOnly, codex }: {
       onChange={e => change(e.target.value as ChatToolProfile)}>
       <option value="files">{codex ? 'Local · Files and shell' : 'Files · Files and questions'}</option>
       <option value="core">Core · Files, shell and web search</option>
-      <option value="lean">Lean · Core plus subagents{!codex && ' and Chrome'}</option>
-      <option value="full">Full · Lean plus {codex ? 'browser, apps, plugins and MCP' : 'configured MCP servers'}</option>
+      <option value="lean">Lean · Core plus subagents{agent === 'claude-code' && ' and Chrome'}</option>
+      <option value="full">Full · Lean plus {codex ? 'browser, apps, plugins and MCP' : agent === 'antigravity' ? 'skills, rules and configured MCP servers' : 'configured MCP servers'}</option>
     </select>
   </div>;
 }
@@ -133,11 +134,11 @@ export function ChatTools({ value, change, disabled, readOnly, codex }: {
 export const modes = { supervised: 'Supervised', ask: 'Ask before edits', 'deny-edits': 'Read only',
   'accept-edits': 'Accept edits', auto: 'Auto', full: 'Full access' };
 
-export function PermissionPicker({ value, change, disabled, codex }: {
-  value: ChatPermission; change: (mode: ChatPermission) => void; disabled: boolean; codex: boolean;
+export function PermissionPicker({ value, change, disabled, supervisedCapable }: {
+  value: ChatPermission; change: (mode: ChatPermission) => void; disabled: boolean; supervisedCapable: boolean;
 }) {
 
-  const hint = codex && value === 'ask' ? 'Only patches can be approved. Choose Supervised to review commands and extra access.'
+  const hint = supervisedCapable && value === 'ask' ? 'Only edits can be approved. Choose Supervised to review commands and extra access.'
     : 'Permissions for the next message and follow-ups';
   return <div className={control + ' shrink-0'} title={hint}>
     <Icon name="shield" size={14} className="shrink-0" />
@@ -145,12 +146,12 @@ export function PermissionPicker({ value, change, disabled, codex }: {
     <Icon name="chevron" size={11} className="rotate-90" />
     <select aria-label="Permissions" className={select} disabled={disabled} value={value}
       onChange={e => change(e.target.value as ChatPermission)}>
-      {codex && <option value="supervised">{modes.supervised}</option>}
+      {supervisedCapable && <option value="supervised">{modes.supervised}</option>}
       <option value="ask">{modes.ask}</option>
       <option value="deny-edits">{modes['deny-edits']}</option>
       <option value="accept-edits">{modes['accept-edits']}</option>
-      {codex && <option value="auto">{modes.auto}</option>}
-      {codex && <option value="full">{modes.full} · one turn</option>}
+      {supervisedCapable && <option value="auto">{modes.auto}</option>}
+      {supervisedCapable && <option value="full">{modes.full} · one turn</option>}
     </select>
   </div>;
 }
