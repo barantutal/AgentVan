@@ -300,6 +300,9 @@ export function ActivityTimeline({
               void fetchInitial(filter);
             }}
           >
+            <svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+              <path d="M20 11a8 8 0 1 0-2 6M20 4v7h-7" />
+            </svg>
             Refresh
           </button>
         )}
@@ -321,7 +324,8 @@ export function ActivityTimeline({
           {hasAwayActivity ? (
             <>
               <div className="away-head">
-                <small>While you were away · {formatAwayDuration(away.since, effectiveNow)}</small>
+                <small>While you were away</small>
+                <span className="away-since">{formatAwayDuration(away.since, effectiveNow)}</span>
               </div>
               <div className="away-stats">
                 {away.completed > 0 && (
@@ -362,7 +366,7 @@ export function ActivityTimeline({
                       setFilter('attention');
                     }}
                   >
-                    <strong>{away.needsAttention}</strong> needs your attention
+                    <strong>{away.needsAttention}</strong> pending
                   </button>
                 )}
                 {!awayHasTypedCounts && away.unreadCount > 0 && (
@@ -373,6 +377,7 @@ export function ActivityTimeline({
               </div>
               {away.unreadCount > 0 && (
                 <div className="away-footer">
+                  <span>{away.unreadCount} unread</span>
                   <button
                     type="button"
                     className="mark-read-btn"
@@ -387,7 +392,7 @@ export function ActivityTimeline({
             </>
           ) : (
             <div className="away-head quiet">
-              <span>All caught up</span>
+              <span className="away-clear"><EventIcon type="task_completed" /> All caught up</span>
               <span className="away-since">
                 Last checked {lastCheckedLabel === 'Just now' ? 'just now' : lastCheckedLabel}
               </span>
@@ -481,7 +486,7 @@ export function ActivityTimeline({
         <>
           {groups.map((group) => (
             <section className="activity-group" key={group.key}>
-              <small>{group.label}</small>
+              <small>{group.label} <span>{group.events.length}</span></small>
               <div className="activity-list">
                 {group.events.map((event) => {
                   const meta = eventMeta(event.type);
