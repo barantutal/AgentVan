@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { phoneChatText, type PhoneChatOptions, type PhoneTaskOptions } from '@agentvan/shared';
 import { FileInput, payload, type DraftFile } from '../src/components/AnswerFiles.tsx';
+import { PromptTemplates } from '../src/components/PromptTemplates.tsx';
 import { Dictation } from './Dictation.tsx';
 import { agents, api, isDemo, PhoneError } from './api.ts';
 
@@ -67,12 +68,13 @@ export function NewTask({
     };
   }, [reload, chat, base]);
 
-  async function start() {
-    if (!options || busy || stale || offline) return;
+  const canStart = !offline && !busy && !stale && !reading && !!project && !!agent;
+  async function start(text: string) {
+    if (!options || !canStart || (!text.trim() && !files.length) || (chat && phoneChatText(text) === undefined)) return;
     setBusy(true);
     setError('');
     try {
-      const body = { ticket: options.ticket, project, agent, prompt };
+      const body = { ticket: options.ticket, project, agent, prompt: text };
       const id = chat
         ? (await api<{ id: string }>(base, 'POST', { ...body, model, attachments: payload(files) })).id
         : (await api<{ terminalId: string }>(base, 'POST', body)).terminalId;
@@ -145,6 +147,8 @@ export function NewTask({
               </select>
             </label>
           )}
+          <PromptTemplates draft={prompt} attached={!!files.length} locked={busy || reading}
+            ready={canStart} insert={setPrompt} start={start} />
           <div className="actions">
             <label htmlFor="prompt">{chat ? 'Message' : 'Task'}</label>
             <span>{prompt.length} / 4000</span>
@@ -174,8 +178,8 @@ export function NewTask({
       )}
       {error && <aside role="alert">{error}</aside>}
       {ready && !stale ? (
-        <button className="primary" disabled={offline || busy || reading || !project || !agent ||
-          (!prompt.trim() && !files.length) || (chat && phoneChatText(prompt) === undefined)} onClick={start}>
+        <button className="primary" disabled={!canStart ||
+          (!prompt.trim() && !files.length) || (chat && phoneChatText(prompt) === undefined)} onClick={() => start(prompt)}>
           {busy ? 'Starting…' : chat ? 'Start chat' : 'Start task'}
         </button>
       ) : (

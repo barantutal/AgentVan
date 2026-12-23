@@ -27,6 +27,7 @@ import { IS_MAC } from '../format.ts';
 import { type LauncherPreset, useStore } from '../store.ts';
 import { AgentLogo } from './AgentLogo.tsx';
 import { ProjectDirectory } from './ProjectDirectory.tsx';
+import { PromptTemplates } from './PromptTemplates.tsx';
 import { ContextNotice } from './ContextNotice.tsx';
 import { Dropdown, MenuHeading, MenuOption, MenuSeparator } from './Dropdown.tsx';
 import { Icon } from './Icon.tsx';
@@ -347,7 +348,7 @@ export function Launcher({ preset }: { preset: LauncherPreset }) {
   const canStart = !busy && !picking && Boolean(cwd.trim()) &&
     (!handoff || (draft !== 'loading' && draft !== 'failed' && !selectedAgentMissing && Boolean(prompt.trim())));
 
-  const submit = async (event?: FormEvent) => {
+  const submit = async (event?: FormEvent, text = prompt) => {
     event?.preventDefault();
     if (!canStart) return;
     setBusy(true);
@@ -368,7 +369,7 @@ export function Launcher({ preset }: { preset: LauncherPreset }) {
             codexDisplayMode: codex ? codexDisplayMode : undefined,
             profile: claude ? profile : 'full',
             load: claude && profile === 'custom' ? current : undefined,
-            prompt: resuming ? undefined : prompt.trim() || undefined,
+            prompt: resuming ? undefined : text.trim() || undefined,
             resumeSessionId: preset.resumeSessionId,
           }, resuming ? null : group?.id ?? null);
       try {
@@ -437,6 +438,9 @@ export function Launcher({ preset }: { preset: LauncherPreset }) {
         <ProjectDirectory cwd={cwd} change={path => { setError(null); setCwd(path); }}
           autoFocus={shell || !initialCwd} readOnly={!!handoff} showRecent={!resuming && !handoff}
           browse={pickDirectory} picking={picking} />
+
+        {!shell && !resuming && !handoff && <PromptTemplates draft={prompt} locked={busy || picking}
+          ready={canStart && !selectedAgentMissing} insert={setPrompt} start={text => submit(undefined, text)} />}
 
         {/* ② Prompt and ③ configuration toolbar */}
         {!shell && (
