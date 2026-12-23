@@ -224,6 +224,19 @@ The list refreshes while **Machines** is open. Remote messages use the paired in
 
 Use **Forget** to remove a local pairing. Revoke the corresponding device on the host to invalidate access. Neither action stops work on that computer.
 
+### Cross-machine handoff
+
+Use the desktop app to continue a task on this computer, on a paired computer or between two paired computers. Update AgentVan on the participating machines and check that the destination already has the right checkout. Remote machines need **Allow Continue**. On a remote destination, enable **Allow new chats** for the project folder as well.
+
+1. Finish or stop the current turn and resolve any queued messages. In a local chat, open **Handoff → Continue on another machine**. In **Machines**, use the machines icon beside a local chat or open a remote chat and select **Continue on another machine**.
+2. Choose a different computer, agent, model and project folder. If the agent differs from the original, check the selection before sending.
+3. Review the editable message. AgentVan uses the original request and recent conversation excerpts, up to 4,000 characters. It masks common secret patterns. Remove any remaining sensitive details and add missing context or instructions.
+4. Select **Start on destination**. AgentVan checks the source again and opens a new chat with your reviewed message. A read-only chat starts in read-only mode on the destination. Other handoffs start in Ask mode.
+
+The original chat stays available. The handoff excludes attachments, tool logs, agent sessions, Git changes and running processes. Text you leave in the message, including any pasted code or paths, goes to the destination agent. If delivery is uncertain, check the destination before using **Retry handoff** in the same dialog.
+
+Open **Machines → Overview → Recent handoffs** to revisit either chat while both are accessible. This desktop remembers up to 20 pairs of machine and chat IDs and shows up to five matching pairs. Forgetting a machine clears its links here.
+
 ---
 
 ## Memory & Session Summaries

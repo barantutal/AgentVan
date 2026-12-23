@@ -41,7 +41,8 @@ function Review({ request, disabled, act }: {
   </section>;
 }
 
-export function RemoteChat({ machine, chat, refresh, drafts }: {
+export function RemoteChat({ machine, chat, refresh, drafts, handoff }: {
+  handoff?: () => void;
   machine: Machine; chat: PhoneChat; refresh: () => void; drafts: Map<string, string>;
 }) {
   const id = machine.id;
@@ -136,6 +137,8 @@ export function RemoteChat({ machine, chat, refresh, drafts }: {
   const keys = messageKeys(page?.messages ?? []);
   return <div className="flex h-full min-h-0 flex-col">
     <header className="border-b border-border px-6 py-4">
+      {handoff && <button className="float-right ml-3 text-xs text-accent hover:underline disabled:opacity-50"
+        disabled={disabled} onClick={handoff}>Continue on another machine</button>}
       <div className="truncate text-xs font-medium text-accent">{machineLabel(machine.origin)} · {chat.project}</div>
       <h2 className="mt-1 truncate text-base font-semibold">{chat.title || chat.project}</h2>
       <p className="truncate text-xs text-muted">{chatAgentLabel(chat.agent)} · {chat.model || 'Default model'}</p>

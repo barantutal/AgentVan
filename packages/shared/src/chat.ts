@@ -206,6 +206,12 @@ export type ChatFrame =
   | { type: 'snapshot'; chat: ChatSummary; turns: ChatTurn[]; pending?: ChatRequest; pendingCount?: number; commands?: ChatSlashCommand[] }
   | { type: 'turn'; chat: ChatSummary; turn: ChatTurn; pending?: ChatRequest; pendingCount?: number; commands?: ChatSlashCommand[] };
 
+export interface MachineDraft {
+  turnId: string;
+  prompt: string;
+  readOnly: boolean;
+}
+
 interface ChatPrompt {
   text: string;
   claudeProfile?: ChatToolProfile;
@@ -218,7 +224,7 @@ interface ChatPrompt {
 }
 
 export type ChatCommand =
-  | (ChatPrompt & { action: 'create'; projectId?: string; source?: ChatSource; agent?: ChatAgent; from?: ChatSummary['from']; cwd: string; model: string; effort?: string; fast?: boolean })
+  | (ChatPrompt & { action: 'create'; portable?: true; projectId?: string; source?: ChatSource; agent?: ChatAgent; from?: ChatSummary['from']; cwd: string; model: string; effort?: string; fast?: boolean })
   | (ChatPrompt & { action: 'send'; id: string; previous: string; model?: string; effort?: string; fast?: boolean })
   | { action: 'stop'; id: string; turnId: string }
   | { action: 'queue' | 'steer'; id: string; turnId: string; messageId: string; text: string }

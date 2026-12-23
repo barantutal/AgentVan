@@ -7,6 +7,7 @@ import { relativeTime } from '../format.ts';
 import { machineCall, machineLabel, problem, watchMachine, type Machine, type Snapshot } from '../machines.ts';
 import { newChatPane, useStore } from '../store.ts';
 import { Icon } from './Icon.tsx';
+import { MachineHandoff, handoffEvent, handoffReady, type Origin } from './MachineHandoff.tsx';
 import { NewRemoteChat, RemoteChat } from './RemoteChat.tsx';
 
 const primary = 'flex items-center justify-center gap-2 rounded-lg bg-accent px-3 py-2 text-sm font-medium text-accent-text hover:opacity-90 disabled:opacity-40';
@@ -17,6 +18,17 @@ const label = (m: Machine) => m === local ? 'This computer' : machineLabel(m.ori
 type View = { kind: 'pair'; replace?: Machine } | { kind: 'chat'; host: string; chat: string } |
   { kind: 'new'; host: string } | { kind: 'overview' };
 type Pairing = { id: string; machines: Machine[] };
+
+// Never store prompts, folder paths, grant tokens or host names in the renderer.
+type Link = [source: string, original: string, destination: string, continuation: string];
+const linksKey = 'agentvan.machineHandoffs';
+function readLinks(): Link[] {
+  try {
+    const saved = JSON.parse(localStorage.getItem(linksKey) ?? '[]');
+    return saved.filter((link: unknown) => Array.isArray(link) && link.length === 4 &&
+      link.every(id => typeof id === 'string')).slice(0, 20);
+  } catch { return []; }
+}
 
 function Pair({ replace, done, cancel }: { replace?: Machine; done: (data: Pairing) => void; cancel: () => void }) {
   const [origin, setOrigin] = useState(replace?.origin ?? '');
@@ -50,7 +62,13 @@ function Pair({ replace, done, cancel }: { replace?: Machine; done: (data: Pairi
   </form>;
 }
 
-function MachineDialog({ close, drafts }: { close: () => void; drafts: Map<string, string> }) {
+function MachineDialog({ close, drafts, initial }: { close: () => void; drafts: Map<string, string>; initial?: Origin }) {
+  const [transfer, setTransfer] = useState<Origin>();
+  const [links, setLinks] = useState(readLinks);
+  function saveLinks(next: Link[]) {
+    setLinks(next);
+    try { localStorage.setItem(linksKey, JSON.stringify(next)); } catch { /* session only */ }
+  }
   const dialog = useRef<HTMLDialogElement>(null);
   const chats = useStore(s => s.chats);
   const connected = useStore(s => s.connected);
@@ -65,6 +83,23 @@ function MachineDialog({ close, drafts }: { close: () => void; drafts: Map<strin
   const current = 'host' in view ? machines.find(m => m.id === view.host) : undefined;
   const chosen = current && view.kind === 'chat' ? states[current.id]?.overview?.chats.find(c => c.id === view.chat) : undefined;
   const localChats = Object.values(chats);
+  function linkedChat(host: string, id: string) {
+    const machine = host === local.id ? local : machines.find(m => m.id === host);
+    const chat = machine === local ? chats[id] : states[host]?.overview?.chats.find(c => c.id === id);
+    if (!machine || !chat || chat.archived) return;
+    return <button className="min-w-0 flex-1 truncate text-left hover:underline"
+      onClick={() => { overview(host); open(machine, id); }}>
+      <span className="block truncate text-xs text-muted">{label(machine)}</span>
+      {chat.title || 'Untitled chat'}
+    </button>;
+  }
+  const recent = links.flatMap(([from, original, to, next]) => {
+    if (filter && from !== filter && to !== filter) return [];
+    const a = linkedChat(from, original), b = linkedChat(to, next);
+    return a && b ? [<div key={to + '/' + next} className="flex items-center gap-4 text-sm">
+      {a}<span className="text-muted">→</span>{b}
+    </div>] : [];
+  });
   const rows = visible.flatMap(machine => {
     const list = machine === local ? localChats.map(c => ({ ...c, project: c.cwd.split(/[\\/]/).pop() || c.cwd })) :
       states[machine.id]?.overview?.chats ?? [];
@@ -75,6 +110,7 @@ function MachineDialog({ close, drafts }: { close: () => void; drafts: Map<strin
 
   useEffect(() => {
     dialog.current?.showModal();
+    setTransfer(initial);
     let live = true;
     machineCall<Machine[]>({ op: 'list' }).then(data => {
       if (live) setMachines(data);
@@ -114,6 +150,7 @@ function MachineDialog({ close, drafts }: { close: () => void; drafts: Map<strin
     search('');
   }
   function removeDrafts(id: string) {
+    saveLinks(links.filter(([from, , to]) => from !== id && to !== id));
     for (const key of drafts.keys()) if (key.startsWith(id + '/')) drafts.delete(key);
   }
   async function forget(machine: Machine) {
@@ -166,7 +203,7 @@ function MachineDialog({ close, drafts }: { close: () => void; drafts: Map<strin
     </article>;
   }
 
-  return createPortal(<dialog ref={dialog} aria-label="Machines" onCancel={close}
+  return createPortal(<dialog ref={dialog} aria-label="Machines" onCancel={e => { if (e.target === e.currentTarget) close(); }}
     className="fixed inset-0 m-auto h-[88vh] max-h-[900px] w-[94vw] max-w-[1200px] overflow-hidden rounded-2xl border border-border bg-bg text-text shadow-2xl backdrop:bg-black/50">
     <div className="flex h-full flex-col">
       <header className="flex items-center gap-3 border-b border-border bg-panel px-4 py-3">
@@ -190,8 +227,9 @@ function MachineDialog({ close, drafts }: { close: () => void; drafts: Map<strin
             {!rows.length && <p className="p-3 text-sm text-muted">{query ? 'No matches' : 'No active chats'}</p>}
             {rows.map(({ machine, chat }) => {
               const selected = machine === current && chat.id === chosen?.id;
-              return <button key={machine.id + '/' + chat.id} aria-current={selected} onClick={() => open(machine, chat.id)}
-                className={'mb-1 block w-full rounded-lg p-3 text-left ' + (selected ? 'bg-working-soft' : 'hover:bg-raised')}>
+              return <div key={machine.id + '/' + chat.id} className="mb-1 flex items-center gap-1">
+              <button aria-current={selected} onClick={() => open(machine, chat.id)}
+                className={'min-w-0 flex-1 rounded-lg p-3 text-left ' + (selected ? 'bg-working-soft' : 'hover:bg-raised')}>
                 <span className="flex items-center gap-2 text-xs text-muted">
                   <span className="min-w-0 flex-1 truncate" title={label(machine)}>{label(machine)}</span>
                   <span>{relativeTime(chat.updatedAt)}</span>
@@ -200,7 +238,11 @@ function MachineDialog({ close, drafts }: { close: () => void; drafts: Map<strin
                 <span className="flex gap-2 text-xs text-muted"><span className="flex-1 truncate">{chat.project} · {chatAgentLabel(chat.agent)}</span>
                   <span className={chat.status === 'approval' ? 'text-attention' : chat.status === 'working' ? 'text-working' : ''}>{chatStatusLabel[chat.status]}</span>
                 </span>
-              </button>;
+              </button>
+              {machine === local && handoffReady(chat.status) && <button title="Continue on another machine"
+                aria-label={'Hand off ' + chat.title} className="rounded-lg p-2 text-muted hover:bg-raised hover:text-text"
+                onClick={() => setTransfer({ host: machine.id, chat })}><Icon name="machines" size={16} /></button>}
+              </div>;
             })}
           </div>
         </aside>
@@ -212,6 +254,8 @@ function MachineDialog({ close, drafts }: { close: () => void; drafts: Map<strin
               overview(id);
             }} /> :
           current && chosen ? <RemoteChat key={[current.id, chosen.grant, chosen.id].join('/')} machine={current}
+            handoff={states[current.id]?.overview?.canContinue && handoffReady(chosen.status)
+              ? () => setTransfer({ host: current.id, chat: chosen, grant: chosen.grant }) : undefined}
             chat={chosen} drafts={drafts} refresh={() => void watchers.current.get(current.id)?.refresh()} /> :
           current && view.kind === 'new' && states[current.id]?.overview?.canCreate ?
             <NewRemoteChat key={current.id} machine={current} drafts={drafts} opened={id => {
@@ -222,6 +266,10 @@ function MachineDialog({ close, drafts }: { close: () => void; drafts: Map<strin
             <section className="space-y-4 overflow-auto p-6">
               <h2 className="text-lg font-semibold">{filter ? 'Machine details' : 'Machine overview'}</h2>
               {current && <p className="text-sm text-muted">Waiting for this shared chat. Check access on the host if it does not appear.</p>}
+              {recent.length > 0 && <section className="space-y-3 rounded-xl border border-border bg-panel p-4">
+                <h3 className="text-sm font-semibold">Recent handoffs</h3>
+                {recent.slice(0, 5)}
+              </section>}
               {visible.map(card)}
               {!machines.length && !filter && <div className="rounded-xl border border-dashed border-border p-6">
                 <h3 className="font-medium">Connect another computer</h3>
@@ -232,17 +280,31 @@ function MachineDialog({ close, drafts }: { close: () => void; drafts: Map<strin
         </main>
       </div>
     </div>
+    {transfer && <MachineHandoff source={transfer} machines={[local, ...machines]} states={states}
+      cancel={() => initial === transfer ? close() : setTransfer(undefined)} opened={(machine, id) => {
+        saveLinks([[transfer.host, transfer.chat.id, machine.id, id], ...links.slice(0, 19)]);
+        setTransfer(undefined);
+        setFilter(machine.id);
+        search('');
+        watchers.current.get(machine.id)?.refresh();
+        open(machine, id);
+      }} />}
   </dialog>, document.body);
 }
 
 export function Machines() {
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useState<Origin | boolean>(false);
+  useEffect(() => {
+    const start = (e: Event) => setOpen((e as CustomEvent<Origin>).detail);
+    window.addEventListener(handoffEvent, start);
+    return () => window.removeEventListener(handoffEvent, start);
+  }, []);
   const drafts = useRef(new Map<string, string>());
   return <>
     <button aria-label="Machines" title="Machines" onClick={() => setOpen(true)}
       className="flex size-10 items-center justify-center rounded-xl text-muted hover:bg-raised hover:text-text">
       <Icon name="machines" size={19} />
     </button>
-    {open && <MachineDialog close={() => setOpen(false)} drafts={drafts.current} />}
+    {open && <MachineDialog initial={open === true ? undefined : open} close={() => setOpen(false)} drafts={drafts.current} />}
   </>;
 }

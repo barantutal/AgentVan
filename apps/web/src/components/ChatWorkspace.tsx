@@ -5,6 +5,7 @@ import { agents, chatAgentLabel, useAgentModels } from '../chatModels.ts';
 import { formatContext } from '../format.ts';
 import { useStore } from '../store.ts';
 import { Icon } from './Icon.tsx';
+import { handoffEvent } from './MachineHandoff.tsx';
 import { REVIEW } from './MemoryReview.tsx';
 import { ResizablePanel } from './ResizablePanel.tsx';
 import { TerminalPane } from './TerminalPane.tsx';
@@ -185,6 +186,11 @@ function Handoff({ chat, disabled, visible }: { chat: ChatSummary; disabled: boo
   if (!visible) return null;
   const stale = draft && draft.turnId !== chat.turnId;
   return <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-auto p-4">
+    {window.agentvanDesktop?.machines && <button className="flex items-center justify-center gap-2 rounded-lg border border-border p-2 text-sm hover:bg-raised disabled:opacity-50"
+      disabled={running || disabled || busy || !!retry}
+      onClick={() => window.dispatchEvent(new CustomEvent(handoffEvent, { detail: { host: 'local', chat } }))}>
+      <Icon name="machines" size={16} />Continue on another machine
+    </button>}
     <h3 className="text-sm font-semibold">{available ? 'Hand off to ' + label : 'Continue in a terminal'}</h3>
     {!!targets.length && <div className="flex gap-2">
       <select aria-label="Handoff agent" className="min-w-0 flex-1 rounded-md border border-border bg-panel p-2"

@@ -9,6 +9,8 @@ const messages: Record<string, string> = {
   changed: 'The chat or access changed. Check the latest messages before trying again.',
   denied: 'Check the shared folder and Continue permissions on the other computer.',
   missing: 'This chat is no longer shared.',
+  handoffUnavailable: 'Check that the source chat is shared and update AgentVan on the source machine.',
+  handoffBusy: 'Finish the turn and resolve queued messages on the source machine before handing off.',
   unpaired: 'Pair again',
   storage: 'Cannot access saved pairings. Check your system keychain and AgentVan folder.',
   saveFailed: 'Could not save the pairing. Revoke the new AgentVan Desktop entry on the host before trying again.',

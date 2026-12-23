@@ -4,9 +4,9 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { LAUNCH_AGENTS } from '@agentvan/shared';
+import { LAUNCH_AGENTS, phoneChatText } from '@agentvan/shared';
 import { openDb } from './db.ts';
-import { handoffPrompt, workspaceStatus } from './handoff.ts';
+import { handoffPrompt, machinePrompt, workspaceStatus } from './handoff.ts';
 import { SearchIndex } from './search.ts';
 import { buildServer, type ServerDeps } from './server.ts';
 import { SessionService } from './sessions.ts';
@@ -48,6 +48,19 @@ test('handoff uses cached notes, labels stale summaries and masks before clippin
   }
   assert.equal(handoffPrompt([], null, '## main'), '');
   assert.match(handoffPrompt([], { content, stale: false }, ''), /Run tests/);
+});
+
+test('machine handoff fits paired chat input, masks partial keys and keeps the latest constraints', () => {
+  const prompt = machinePrompt([
+    { kind: 'user', text: 'Fix checkout\0password=private123' },
+    { kind: 'user', text: 'Only tests ' + '🎉'.repeat(2000) + ' Do not commit' },
+    { kind: 'assistant', text: 'Latest result ' + '🎉'.repeat(2000) + '-----BEGIN PRIVATE KEY-----hidden' },
+  ]);
+  assert.equal(phoneChatText(prompt), prompt);
+  assert.equal(Buffer.from(prompt).toString(), prompt);
+  assert.match(prompt, /Fix checkout[\s\S]*Only tests[\s\S]*Do not commit[\s\S]*Latest result/);
+  assert.doesNotMatch(prompt, /private123|PRIVATE KEY|hidden|\0/);
+  assert.doesNotMatch(machinePrompt([{ kind: 'user', text: '-----BEGIN PRIVATE KEY-----hidden' }]), /hidden/);
 });
 
 test('workspace status is optional and includes branch and filenames without diffs', async t => {

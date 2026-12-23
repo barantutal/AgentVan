@@ -44,6 +44,9 @@ function validRequest(p) {
 // Parse remote responses before giving them to the trusted panel. Never forward /state
 // wholesale: it also contains session information, device preferences and draft keys.
 function result(op, data) {
+  if (op === 'handoff' && text(data.turnId) && text(data.grant) && typeof data.readOnly === 'boolean' &&
+      text(data.prompt) && data.prompt.length <= 4000)
+    return { turnId: data.turnId, grant: data.grant, prompt: data.prompt, readOnly: data.readOnly };
   if (op === 'summary' && Array.isArray(data.chats) && data.chats.every(validChat)) {
     return { chats: data.chats, canCreate: data.canCreateChat === true, canContinue: data.canContinue === true };
   }
@@ -64,6 +67,7 @@ function route(op, chat, before, body) {
   if (op === 'options') return '/api/chats/options';
   if (op === 'create' && body && text(body.prompt) && text(body.ticket)) return '/api/chats';
   if (!text(chat) || !uuid.test(chat)) return;
+  if (op === 'handoff') return '/api/chat/' + chat + '/handoff';
   if (op === 'history') {
     if (before == null) return '/api/chat/' + chat;
     if (Number.isSafeInteger(before) && before > 0) return '/api/chat/' + chat + '?before=' + before;
@@ -180,6 +184,8 @@ export function machineClient(home, storage, request = fetch) {
       const response = await send(host.origin, endpoint, token, write ? body : undefined);
       if (!response.ok) {
         await response.body?.cancel();
+        if (op === 'handoff' && response.status === 404) return { error: 'handoffUnavailable' };
+        if (op === 'handoff' && response.status === 409) return { error: 'handoffBusy' };
         return { error: ({ 401: 'unpaired', 403: 'denied', 404: 'missing', 409: 'changed', 400: 'invalid' })[response.status] ?? 'offline' };
       }
       const data = result(op, await json(response));

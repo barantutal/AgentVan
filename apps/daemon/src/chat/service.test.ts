@@ -448,6 +448,31 @@ test('expired approvals stop the runtime and cannot be replayed after the deadli
   assert.throws(() => service.command({ action: 'decide', id, turnId, requestId: 'a', allow: true }), ChatError);
 });
 
+test('machine handoffs omit tool details, preserve read only and start an independent reviewed turn', t => {
+  const { service, calls, create } = fixture(t);
+  const source = service.command({ ...create, permission: 'deny-edits' });
+  assert.throws(() => service.machineHandoff(source.id), ChatError);
+  calls[0]!.emit({ type: 'tool', name: 'Read', detail: 'private-file.txt' });
+  calls[0]!.emit({ type: 'text', text: 'Local result' });
+  calls[0]!.emit({ type: 'end' });
+  const draft = service.machineHandoff(source.id);
+  assert.equal(draft.turnId, source.turnId);
+  assert.equal(draft.readOnly, true);
+  assert.match(draft.prompt, /Local result/);
+  assert.doesNotMatch(draft.prompt, /private-file/);
+  const cmd = { ...create, portable: true, turnId: randomUUID(), text: 'Reviewed text', permission: 'deny-edits' } as const;
+  assert.throws(() => service.command({ ...cmd, permission: 'accept-edits' }), ChatError);
+  assert.throws(() => service.command({ ...cmd, text: '/command' }), ChatError);
+  assert.throws(() => service.command({ ...cmd, projectId: 'changed' }), ChatError);
+  const target = service.command(cmd);
+  assert.notEqual(target.id, source.id);
+  assert.equal(target.permission, 'deny-edits');
+  assert.equal(service.command(cmd).id, target.id);
+  assert.equal(calls.length, 2);
+  assert.equal(calls[1]!.resume, false);
+  assert.equal(calls[1]!.text, cmd.text);
+});
+
 test('handoff is a reviewed new thread tied to an idle source turn and the same directory', async t => {
   const { service, calls, create, subscribe } = fixture(t);
   const source = service.command(create);
@@ -751,6 +776,7 @@ test('stopping or losing a provider retains unsent drafts without automatic deli
     calls.at(-1)!.emit({ type: 'end', error: stop ? undefined : 'Disconnected' });
     assert.equal(calls.length, n);
     assert.equal(service.page(id).turns[0]!.queued?.[0]?.text, 'unsent');
+    assert.throws(() => service.machineHandoff(id), ChatError);
   }
 });
 

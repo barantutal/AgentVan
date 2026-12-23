@@ -345,6 +345,7 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
       try {
         if (view === 'changes') return await deps.chats.changes(id, req.query.file);
         if (view === 'handoff') return await deps.chats.handoff(id);
+        if (view === 'machine-handoff') return deps.chats.machineHandoff(id);
         return reply.code(404).send({ error: 'Unknown chat view.' });
       } catch (err) {
         if (err instanceof ChatError || err instanceof ReviewError) return reply.code(409).send({ error: err.message });
