@@ -1,6 +1,6 @@
 {
   "name": "@agentvan/shared",
-  "version": "1.2.0",
+  "version": "1.2.1",
   "private": true,
   "description": "Shared types and utilities for the daemon and web panel",
   "license": "MIT",

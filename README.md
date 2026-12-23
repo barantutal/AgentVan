@@ -57,6 +57,8 @@ Keep AgentVan running on an awake computer. Your phone and computer must be on t
 
 Desktop 1.2.0 supports encrypted reply drafts and automatic reconnection. Native push notifications require the iOS 1.2.0 distribution build and desktop 1.2.0 or later.
 
+Desktop 1.2.1 adds **Continue with safe permissions** for eligible shared chats and supports **Background Live Activities** with the iOS 1.2.0 app on iOS 17.2 or later. See the [setup and privacy details](docs/20-mobile-apps.md#live-activities-on-ios).
+
 Each app and browser pairs separately. Use **Needs you** to find pending decisions. For replies in shared chats, choose Claude **Files** or Codex **Local** with manual permissions. Some requests still require your computer.
 
 [Phone setup and troubleshooting](https://barantutal.github.io/AgentVan/support/#pairing) · [Mobile permissions and alerts](docs/guide.md#mobile-approvals) · [Chat sharing](docs/18-chat-mobile.md#share-an-existing-chat-with-a-phone)
