@@ -2,6 +2,7 @@ import type { ReactNode } from 'react';
 
 /** The panel's line icons; color comes from the text (currentColor). */
 export type IconName =
+  | 'machines'
   | 'paperclip'
   | 'bolt'
   | 'branch'
@@ -150,6 +151,7 @@ const ICON_PATHS: Record<IconName, ReactNode> = {
       <line x1="17.3" y1="6.7" x2="18.7" y2="5.3" />
     </>
   ),
+  machines: <><rect x="2" y="4" width="15" height="11" rx="2" /><path d="M6 19h6m-3-4v4" /><rect x="15" y="10" width="7" height="11" rx="1.5" fill="var(--panel)" /></>,
   monitor: (
     <>
       <rect x="3" y="4" width="18" height="12" rx="2" />

@@ -1,4 +1,5 @@
 import { ChatList } from './ChatList.tsx';
+import { Machines } from './Machines.tsx';
 import { fold, isShellTerminal, needsAttention, type SearchResponse, searchTerms, type SessionDTO, type TerminalDTO } from '@agentvan/shared';
 import { type RefObject, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { api } from '../api.ts';
@@ -989,6 +990,7 @@ function Rail({ view }: { view: RailView }) {
         );
       })}
 
+      {window.agentvanDesktop?.machines && <Machines />}
       {!sidebarOpen && (
         <button
           type="button"
