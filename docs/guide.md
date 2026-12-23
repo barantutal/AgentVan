@@ -92,6 +92,7 @@ npm run desktop:dist:linux  # Package Linux x64 (.deb and .tar.gz in apps/deskto
 - If a daemon is already running on port `4777` (e.g., via `npm start`), the desktop app connects to it and leaves it running on quit (`Cmd+Q`). Closing the window hides it to the Dock so notifications continue arriving; waiting session counts appear on the Dock badge.
 - Packaged builds are standalone: they bundle the daemon (`esbuild`), web panel, and native modules, running on Electron's embedded Node runtime. On first launch, `apps/desktop/src/dependencies.js` checks for `tmux`, `git`, `curl`, and agent CLIs, showing OS-specific install commands if anything required is missing.
 - **macOS signing:** Official GitHub Releases are Developer ID signed and Apple notarized. Local builds without a Developer ID certificate automatically fall back to ad-hoc signing (`apps/desktop/scripts/adhoc-sign.cjs`); if you transfer an unsigned local build to another Mac, allow it via **System Settings → Privacy & Security → Open Anyway** or run `xattr -dr com.apple.quarantine AgentVan.app`.
+- **Automatic updates (macOS, Desktop 1.2.2+):** Signed macOS releases from GitHub Releases automatically check for stable updates 30 seconds after launch and every 6 hours, download in the background, and check for active chats/approvals/orchestrations before restarting. Manage preferences in **Settings → Updates** or via **AgentVan → Check for Updates…**. Existing Desktop 1.2.1 users must install v1.2.2 manually once; Homebrew Cask installs show Homebrew upgrade instructions instead of updating in-app. See [Desktop Auto Update](21-desktop-auto-update.md).
 
 ### Scripts Reference
 
@@ -502,6 +503,7 @@ Overall roadmap and architectural overview: [PLAN.md](../PLAN.md).
 | [docs/18-chat-mobile.md](18-chat-mobile.md) | Phase 4 provider coverage and phone access |
 | [docs/19-chat-release.md](19-chat-release.md) | Phase 5 session defaults, upgrade, rollback and release checks |
 | [docs/20-mobile-apps.md](20-mobile-apps.md) | iOS and Android builds, QR pairing, dictation, widgets and offline delivery |
+| [docs/21-desktop-auto-update.md](21-desktop-auto-update.md) | macOS Desktop auto-updates, active-session safety, Homebrew handling, privacy, and release pipeline |
 
 ---
 

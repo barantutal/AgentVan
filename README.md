@@ -125,6 +125,7 @@ Open the private link printed in your terminal. Choose **Chats → New chat** to
 > [!NOTE]
 > - **Desktop 1.2.0+** supports encrypted reply drafts, automatic reconnection and native push notifications (with the iOS 1.2.0 distribution build).
 > - **Desktop 1.2.1+** adds **Continue with safe permissions** for eligible shared chats and **Background Live Activities** with the iOS 1.2.0 app on iOS 17.2 or later. See [Live Activities setup and privacy](docs/20-mobile-apps.md#live-activities-on-ios).
+> - **Desktop 1.2.2+** adds **macOS in-app automatic updates** (Apple Silicon `arm64` and Intel `x64`) via GitHub Releases with active-session safety checks and Homebrew Cask awareness. Existing Desktop 1.2.1 users must install v1.2.2 manually once to enable automatic updates for future releases. See [Desktop Auto Update](docs/21-desktop-auto-update.md).
 > - **v1.3.0 (in development)** adds the local-first **Activity Timeline** and **While you were away** summary across shared Chats and open terminal Sessions.
 > - Each app and browser pairs separately. Use **Needs you** to find pending decisions. For replies in shared chats, choose Claude **Files** or Codex **Local** with manual permissions—some requests still require your computer.
 
@@ -146,7 +147,7 @@ All four agents also run in persistent terminals—search previous sessions, res
 | --- | --- |
 | **Getting started** | [Installation, scripts and configuration](docs/guide.md#quick-start) · [Agent setup](docs/guide.md#supported-coding-agents) · [Keyboard shortcuts](docs/guide.md#session-switcher--keyboard-shortcuts) |
 | **Workflow & tokens** | [Memory and session summaries](docs/guide.md#memory--session-summaries) · [Context and token usage](docs/guide.md#spending-fewer-tokens) · [Worktree orchestration](docs/11-orchestration.md) |
-| **Operations & trust** | [Upgrade and recovery](docs/19-chat-release.md#upgrade-and-recovery) · [Known limitations](docs/guide.md#known-limitations) · [Security](SECURITY.md) · [Contributing](CONTRIBUTING.md) |
+| **Operations & trust** | [Desktop auto-updates](docs/21-desktop-auto-update.md) · [Upgrade and recovery](docs/19-chat-release.md#upgrade-and-recovery) · [Known limitations](docs/guide.md#known-limitations) · [Security](SECURITY.md) · [Contributing](CONTRIBUTING.md) |
 
 ---
 

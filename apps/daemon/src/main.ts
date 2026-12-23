@@ -180,7 +180,7 @@ async function main() {
     () => settings.get().memoryAutoExtract,
   );
   const memoryChanged = () => store.emit('change', { type: 'memory' });
-  const mcp = new McpServer(memory, db, '1.2.1', memoryChanged, requireMemoryApproval);
+  const mcp = new McpServer(memory, db, '1.2.2', memoryChanged, requireMemoryApproval);
   sessions.onEnded = (id) => episodes.onSessionEnded(id);
 
   const notifier = new Notifier(store, settings);

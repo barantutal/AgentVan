@@ -17,8 +17,10 @@ import { Icon } from './Icon.tsx';
 import { MobilePanel } from './MobilePanel.tsx';
 import { IntegrationAccounts } from './IntegrationAccounts.tsx';
 import { AGENTS, DISPLAY_MODES, MODES, PROFILES } from './Launcher.tsx';
+import { UpdatesPanel } from './UpdatesPanel.tsx';
+import { hasUpdateIndicator, useUpdateStore } from '../updates.ts';
 
-const tabs: ReadonlyArray<{ id: SettingsTab; label: string }> = [
+const baseTabs: ReadonlyArray<{ id: SettingsTab; label: string }> = [
   { id: 'general', label: 'General' },
   { id: 'agents', label: 'Agents' },
   { id: 'summaries', label: 'Memory & Summaries' },
@@ -70,6 +72,13 @@ export function SettingsDialog({ tab }: { tab: SettingsTab }) {
   const sleepError = useStore((s) => s.sleepError);
   const setSleepDisabled = useStore((s) => s.setSleepDisabled);
   const connected = useStore((s) => s.connected);
+  const desktopUpdatesAvailable = useUpdateStore((s) => s.available);
+  const updateStatus = useUpdateStore((s) => s.status);
+  const showUpdateDot = hasUpdateIndicator(updateStatus);
+  const tabs: ReadonlyArray<{ id: SettingsTab; label: string }> = desktopUpdatesAvailable
+    ? [...baseTabs, { id: 'updates', label: 'Updates' }]
+    : baseTabs;
+  const activeTab: SettingsTab = !desktopUpdatesAvailable && tab === 'updates' ? 'general' : tab;
   const dialogRef = useRef<HTMLDialogElement>(null);
   const selectedTabRef = useRef<HTMLButtonElement>(null);
   const [settings, setSettings] = useState<SettingsDTO | null>(storeSettings);
@@ -190,7 +199,7 @@ export function SettingsDialog({ tab }: { tab: SettingsTab }) {
     id: `settings-panel-${id}`,
     role: 'tabpanel',
     'aria-labelledby': `settings-tab-${id}`,
-    hidden: tab !== id,
+    hidden: activeTab !== id,
     className: 'min-h-0 flex-1 space-y-5 overflow-y-auto p-4 sm:p-6',
   });
 
@@ -227,10 +236,10 @@ export function SettingsDialog({ tab }: { tab: SettingsTab }) {
               id={`settings-tab-${id}`}
               type="button"
               role="tab"
-              aria-selected={tab === id}
+              aria-selected={activeTab === id}
               aria-controls={`settings-panel-${id}`}
-              tabIndex={tab === id ? 0 : -1}
-              ref={tab === id ? selectedTabRef : null}
+              tabIndex={activeTab === id ? 0 : -1}
+              ref={activeTab === id ? selectedTabRef : null}
               onClick={() => setTab(id)}
               onKeyDown={(e) => {
                 let next: number;
@@ -244,9 +253,12 @@ export function SettingsDialog({ tab }: { tab: SettingsTab }) {
                 e.preventDefault();
                 setTab(tabs[next]!.id);
               }}
-              className="shrink-0 rounded-md px-3 py-1.5 text-[13px] font-medium text-muted hover:bg-raised hover:text-text aria-selected:bg-panel aria-selected:text-text aria-selected:shadow-xs aria-selected:ring-1 aria-selected:ring-border"
+              className="flex shrink-0 items-center gap-1.5 rounded-md px-3 py-1.5 text-[13px] font-medium text-muted hover:bg-raised hover:text-text aria-selected:bg-panel aria-selected:text-text aria-selected:shadow-xs aria-selected:ring-1 aria-selected:ring-border"
             >
-              {label}
+              <span>{label}</span>
+              {id === 'updates' && showUpdateDot && (
+                <span aria-hidden className="size-1.5 rounded-full bg-accent" />
+              )}
             </button>
           ))}
         </div>
@@ -707,6 +719,12 @@ export function SettingsDialog({ tab }: { tab: SettingsTab }) {
         <div {...panel('mobile')}>
           <MobilePanel />
         </div>
+
+        {desktopUpdatesAvailable && (
+          <div {...panel('updates')}>
+            <UpdatesPanel />
+          </div>
+        )}
 
         {error && (
           <p role="alert" className="shrink-0 border-t border-border px-4 py-3 text-xs text-error sm:px-6">

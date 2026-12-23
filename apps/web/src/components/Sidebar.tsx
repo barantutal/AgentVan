@@ -6,6 +6,7 @@ import { IS_MAC, formatCost, projectLabels, relativeTime, sessionTitle, statusLa
 import { enableNotifications, notificationState } from '../notifications.ts';
 import { currentSession, currentView, orderedAgentTerminals, orderedShellTerminals, type Pane, type RailView, useStore } from '../store.ts';
 import { setThemePref, type ThemePref, useThemePref } from '../theme.ts';
+import { hasUpdateIndicator, useUpdateStore } from '../updates.ts';
 import { Highlight } from './Highlight.tsx';
 import { ResizablePanel } from './ResizablePanel.tsx';
 import { Icon, type IconName } from './Icon.tsx';
@@ -889,6 +890,8 @@ function Rail({ view }: { view: RailView }) {
   const theme = useThemePref();
   const setSettingsTab = useStore((s) => s.setSettingsTab);
   const setShortcutsOpen = useStore((s) => s.setShortcutsOpen);
+  const updateStatus = useUpdateStore((s) => s.status);
+  const updateIndicator = hasUpdateIndicator(updateStatus);
 
   const navItems: Array<{
     value: RailView;
@@ -1012,12 +1015,22 @@ function Rail({ view }: { view: RailView }) {
       </button>
       <button
         type="button"
-        onClick={() => setSettingsTab('general')}
-        aria-label="Settings"
-        title="Settings"
+        onClick={() => setSettingsTab(updateIndicator ? 'updates' : 'general')}
+        aria-label={updateIndicator && updateStatus?.latestVersion ? `Settings (AgentVan ${updateStatus.latestVersion} update available)` : 'Settings'}
+        title={updateIndicator && updateStatus?.latestVersion ? `Settings · AgentVan ${updateStatus.latestVersion} update` : 'Settings'}
         className={railButton}
       >
         <Icon name="settings" />
+        {updateIndicator && (
+          <span
+            aria-hidden
+            className={`absolute right-2 top-2 size-2 rounded-full ${
+              updateStatus?.state === 'downloaded' || updateStatus?.state === 'postponed'
+                ? 'bg-accent'
+                : 'bg-attention'
+            }`}
+          />
+        )}
       </button>
       <NotificationButton />
       <button

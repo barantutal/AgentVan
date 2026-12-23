@@ -120,6 +120,9 @@ jobs:
             fi
           done
 
+      - name: Verify macOS auto-update metadata
+        run: node apps/desktop/scripts/verify-update-metadata.mjs
+
       - name: Upload macOS release artifacts
         uses: actions/upload-artifact@v4
         with:
@@ -127,6 +130,8 @@ jobs:
           path: |
             apps/desktop/release/AgentVan-*.dmg
             apps/desktop/release/AgentVan-*.zip
+            apps/desktop/release/AgentVan-*.blockmap
+            apps/desktop/release/latest-mac.yml
           if-no-files-found: error
 
   build-linux:
@@ -178,6 +183,7 @@ jobs:
           prerelease: ${{ contains(github.ref_name, '-') }}
           files: |
             release-assets/AgentVan-*
+            release-assets/latest-mac.yml
             release-assets/SHA256SUMS.txt
           body: |
             ### Downloads

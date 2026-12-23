@@ -8,9 +8,13 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, session, shell } from 'electron';
+import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, net, session, shell } from 'electron';
 import { checkDependencies } from './dependencies.js';
 import { daemonEnv } from './environment.js';
+import { detectUpdateEnvironment } from './update-environment.js';
+import { fetchDaemonState, summarizeActiveWork } from './update-safety.js';
+import { buildReleaseUrl, isTrustedReleaseUrl } from './update-semver.js';
+import { createUpdateController } from './updater.js';
 import { createWindowController } from './window.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -29,8 +33,18 @@ if (!app.requestSingleInstanceLock()) {
 const panel = createWindowController(createWindow);
 /** @type {import('node:child_process').ChildProcess | null} */
 let daemon = null;
+/** @type {Promise<void> | null} */
+let daemonStopPromise = null;
+let ownsDaemon = false;
+/** @type {string | null} */
+let daemonToken = null;
 let quitting = false;
+let shutdownInProgress = false;
 let base = '';
+/** @type {ReturnType<typeof createUpdateController> | null} */
+let updateController = null;
+/** @type {string | null} */
+let pendingSettingsTab = null;
 
 // --- environment ---
 
@@ -156,6 +170,39 @@ function startDaemon(env, logPath) {
   return child;
 }
 
+/**
+ * Stops the desktop-owned daemon cleanly so SQLite closes before quit or update installation.
+ * Never kills an externally started daemon.
+ * @returns {Promise<void>}
+ */
+function stopDaemonGracefully() {
+  if (daemonStopPromise) return daemonStopPromise;
+  const child = daemon;
+  if (!child) return Promise.resolve();
+  daemon = null;
+  daemonStopPromise = new Promise((resolve) => {
+    const timer = setTimeout(() => {
+      try {
+        child.kill('SIGKILL');
+      } catch {
+        // already exited
+      }
+      resolve();
+    }, 5000);
+    child.once('exit', () => {
+      clearTimeout(timer);
+      resolve();
+    });
+    try {
+      child.kill('SIGTERM');
+    } catch {
+      clearTimeout(timer);
+      resolve();
+    }
+  });
+  return daemonStopPromise;
+}
+
 /** @param {string} logPath */
 function logTail(logPath, lines = 15) {
   try {
@@ -180,10 +227,56 @@ async function daemonDied(message, logPath) {
   app.quit();
 }
 
-// --- window ---
+// --- window & IPC security ---
 
 function showWindow() {
   if (!quitting) panel.show();
+}
+
+/**
+ * Sends an instruction to open a specific Settings tab in the panel (used by macOS native menu).
+ * @param {'general' | 'updates'} tab
+ */
+function openPanelSettings(tab) {
+  showWindow();
+  const win = panel.current();
+  if (!win || win.webContents.isLoading()) {
+    pendingSettingsTab = tab;
+    return;
+  }
+  try {
+    if (base && new URL(win.webContents.getURL()).origin === base) {
+      win.webContents.send('agentvan:openSettings', tab);
+      return;
+    }
+  } catch {
+    // Window is still on setup or loading.
+  }
+  pendingSettingsTab = tab;
+}
+
+/**
+ * Validates that an IPC request originates from our own authenticated panel window.
+ * @param {Electron.IpcMainInvokeEvent} event
+ */
+function assertTrustedPanelSender(event) {
+  const win = panel.current();
+  if (!win || event.sender !== win.webContents) {
+    throw new Error('Unauthorized IPC sender.');
+  }
+  const frameUrl = event.senderFrame?.url ?? '';
+  if (!base || !frameUrl) {
+    throw new Error('Unauthorized IPC origin.');
+  }
+  let origin = '';
+  try {
+    origin = new URL(frameUrl).origin;
+  } catch {
+    throw new Error('Invalid IPC origin.');
+  }
+  if (origin !== base) {
+    throw new Error('Unauthorized IPC origin.');
+  }
 }
 
 function createWindow() {
@@ -215,6 +308,21 @@ function createWindow() {
       openExternal(target);
     }
   });
+  contents.on('did-finish-load', () => {
+    try {
+      if (!base || new URL(contents.getURL()).origin !== base) return;
+    } catch {
+      return;
+    }
+    if (updateController) {
+      contents.send('agentvan:updates:status', updateController.getStatus());
+    }
+    if (pendingSettingsTab) {
+      const tab = pendingSettingsTab;
+      pendingSettingsTab = null;
+      contents.send('agentvan:openSettings', tab);
+    }
+  });
 
   // The panel writes the number of waiting sessions into the title as "(3) AgentVan"; it's carried over to the Dock badge.
   win.on('page-title-updated', (_event, title) => {
@@ -241,10 +349,46 @@ function openExternal(url) {
   if (/^https?:\/\//i.test(url) || url.startsWith('mailto:')) void shell.openExternal(url);
 }
 
+function triggerMenuCheckForUpdates() {
+  openPanelSettings('updates');
+  if (updateController) {
+    void updateController.checkForUpdates({ manual: true });
+  }
+}
+
 function buildMenu() {
+  /** @type {Electron.MenuItemConstructorOptions} */
+  const appMenuItem =
+    process.platform === 'darwin'
+      ? {
+          label: app.name,
+          submenu: [
+            { role: 'about', label: 'About AgentVan' },
+            { type: 'separator' },
+            {
+              label: 'Check for Updates…',
+              click: () => triggerMenuCheckForUpdates(),
+            },
+            {
+              label: 'Settings…',
+              accelerator: 'CmdOrCtrl+,',
+              click: () => openPanelSettings('general'),
+            },
+            { type: 'separator' },
+            { role: 'services' },
+            { type: 'separator' },
+            { role: 'hide', label: 'Hide AgentVan' },
+            { role: 'hideOthers' },
+            { role: 'unhide' },
+            { type: 'separator' },
+            { role: 'quit', label: 'Quit AgentVan' },
+          ],
+        }
+      : { role: 'appMenu' };
+
   /** @type {Electron.MenuItemConstructorOptions[]} */
   const template = [
-    { role: 'appMenu' },
+    appMenuItem,
     { role: 'editMenu' },
     {
       label: 'View',
@@ -266,6 +410,101 @@ function buildMenu() {
     },
   ];
   Menu.setApplicationMenu(Menu.buildFromTemplate(template));
+}
+
+// --- auto-update setup ---
+
+async function initUpdates() {
+  const environment = await detectUpdateEnvironment({
+    platform: process.platform,
+    isPackaged: app.isPackaged,
+    execPath: process.execPath,
+    resourcesPath: process.resourcesPath,
+    currentVersion: app.getVersion(),
+    env: process.env,
+  });
+
+  /** @type {any} */
+  let nativeAutoUpdater = null;
+  if (environment.eligible) {
+    try {
+      const mod = await import('electron-updater');
+      nativeAutoUpdater = mod.default?.autoUpdater ?? mod.autoUpdater ?? null;
+    } catch (err) {
+      console.error('[updater] failed to load electron-updater:', err);
+    }
+  }
+
+  const preferencesPath = path.join(app.getPath('userData'), 'update-preferences.json');
+  updateController = createUpdateController({
+    currentVersion: app.getVersion(),
+    preferencesPath,
+    environment,
+    updater: nativeAutoUpdater,
+    isOnline: () => net.isOnline(),
+    isExternalDaemon: () => !ownsDaemon,
+    prepareForInstall: async () => {
+      quitting = true;
+      shutdownInProgress = true;
+      await stopDaemonGracefully();
+    },
+    onQuitInstallFailed: () => {
+      // If Squirrel rejects the update while quitting, finish exiting cleanly instead of hanging.
+      app.quit();
+    },
+  });
+
+  updateController.onStatusChanged((status) => {
+    const win = panel.current();
+    if (!win || win.isDestroyed()) return;
+    try {
+      if (base && new URL(win.webContents.getURL()).origin === base) {
+        win.webContents.send('agentvan:updates:status', status);
+      }
+    } catch {
+      // Ignore while navigating or on setup screen.
+    }
+  });
+
+  ipcMain.handle('agentvan:updates:getStatus', (event) => {
+    assertTrustedPanelSender(event);
+    return updateController?.getStatus();
+  });
+  ipcMain.handle('agentvan:updates:check', (event) => {
+    assertTrustedPanelSender(event);
+    return updateController?.checkForUpdates({ manual: true });
+  });
+  ipcMain.handle('agentvan:updates:download', (event) => {
+    assertTrustedPanelSender(event);
+    return updateController?.downloadUpdate();
+  });
+  ipcMain.handle('agentvan:updates:install', (event) => {
+    assertTrustedPanelSender(event);
+    return updateController?.installUpdate({ relaunch: true });
+  });
+  ipcMain.handle('agentvan:updates:postpone', (event) => {
+    assertTrustedPanelSender(event);
+    return updateController?.postponeUpdate();
+  });
+  ipcMain.handle('agentvan:updates:getPreferences', (event) => {
+    assertTrustedPanelSender(event);
+    return updateController?.getPreferences();
+  });
+  ipcMain.handle('agentvan:updates:setPreferences', (event, patch) => {
+    assertTrustedPanelSender(event);
+    return updateController?.setPreferences(patch);
+  });
+  ipcMain.handle('agentvan:updates:openReleasePage', (event) => {
+    assertTrustedPanelSender(event);
+    const status = updateController?.getStatus();
+    const target = status?.releaseUrl ?? buildReleaseUrl(status?.latestVersion);
+    if (!isTrustedReleaseUrl(target)) return false;
+    void shell.openExternal(target);
+    return true;
+  });
+
+  // Never block startup on update checks; schedules a 30s initial check and 6h interval.
+  updateController.start();
 }
 
 // --- startup ---
@@ -338,6 +577,7 @@ async function start() {
   const running = token ? await probe(token) : false;
   if (!running) {
     env = await ensureDependencies(env);
+    ownsDaemon = true;
     daemon = startDaemon(env, logPath);
     const deadline = Date.now() + READY_TIMEOUT_MS;
     for (;;) {
@@ -347,7 +587,10 @@ async function start() {
       if (Date.now() > deadline) throw new Error(`Daemon was not ready within ${READY_TIMEOUT_MS / 1000} seconds.\n\n${logTail(logPath)}`);
       await new Promise((r) => setTimeout(r, 250));
     }
+  } else {
+    ownsDaemon = false;
   }
+  daemonToken = token;
 
   // Instead of the browser's /auth?token=… step, the cookie is set directly.
   await session.defaultSession.cookies.set({
@@ -373,6 +616,11 @@ async function start() {
     const result = win ? await dialog.showOpenDialog(win, options) : await dialog.showOpenDialog(options);
     return result.canceled ? null : (result.filePaths[0] ?? null);
   });
+
+  await initUpdates().catch((err) => {
+    console.error('[updater] initialization error:', err);
+  });
+
   panel.load(base);
 }
 
@@ -391,17 +639,78 @@ app.on('window-all-closed', () => {
   if (process.platform !== 'darwin') app.quit();
 });
 
-app.on('before-quit', (event) => {
+/**
+ * Coordinates safe quit when a downloaded update is eligible for install-on-quit.
+ * Checks active chats, pending approvals, and orchestrations before replacing the app.
+ */
+async function handleQuitWithPendingUpdate() {
+  const status = updateController?.getStatus();
+  const snapshot = await fetchDaemonState({ baseUrl: base, token: daemonToken });
+  const report = summarizeActiveWork(snapshot, { isExternalDaemon: !ownsDaemon });
+
+  if (report.hasInterruptingWork) {
+    const details = [
+      'The following active work will be interrupted if you quit now:',
+      '',
+      ...report.interrupting.slice(0, 6).map((item) => `• ${item.title} — ${item.detail}`),
+      ...(report.interrupting.length > 6 ? [`• …and ${report.interrupting.length - 6} more`] : []),
+      ...(report.tmuxSessions.length > 0
+        ? [
+            '',
+            `${report.tmuxSessions.length} tmux terminal session${report.tmuxSessions.length === 1 ? '' : 's'} will stay alive in tmux while AgentVan is closed.`,
+          ]
+        : []),
+    ].join('\n');
+
+    const win = panel.current();
+    /** @type {Electron.MessageBoxOptions} */
+    const options = {
+      type: 'warning',
+      message: `Quit AgentVan and install version ${status?.latestVersion ?? 'update'}?`,
+      detail: details,
+      buttons: ['Cancel', 'Quit Without Updating', 'Install Update and Quit'],
+      defaultId: 0,
+      cancelId: 0,
+    };
+    const { response } = win ? await dialog.showMessageBox(win, options) : await dialog.showMessageBox(options);
+    if (response === 0) {
+      shutdownInProgress = false;
+      quitting = false;
+      return;
+    }
+    if (response === 1) {
+      quitting = true;
+      updateController?.dispose();
+      await stopDaemonGracefully();
+      app.quit();
+      return;
+    }
+  }
+
   quitting = true;
-  const child = daemon;
-  if (!child) return;
+  const result = await updateController?.installUpdate({ relaunch: false });
+  if (!result?.ok) {
+    updateController?.dispose();
+    await stopDaemonGracefully();
+    app.quit();
+  }
+}
+
+app.on('before-quit', (event) => {
+  if (shutdownInProgress) return;
+
+  if (updateController?.hasReadyInstallOnQuit()) {
+    event.preventDefault();
+    shutdownInProgress = true;
+    void handleQuitWithPendingUpdate();
+    return;
+  }
+
+  quitting = true;
+  updateController?.dispose();
+  if (!daemon) return;
   // Wait for the daemon to close SQLite cleanly. tmux terminals survive the daemon shutting down.
   event.preventDefault();
-  daemon = null;
-  const timer = setTimeout(() => child.kill('SIGKILL'), 5000);
-  child.once('exit', () => {
-    clearTimeout(timer);
-    app.quit();
-  });
-  child.kill('SIGTERM');
+  shutdownInProgress = true;
+  void stopDaemonGracefully().then(() => app.quit());
 });
