@@ -2,7 +2,7 @@
 
 [Overview](../README.md) · [Install](#quick-start) · [Pair a phone](#mobile-approvals) · [Chat](#chat) · [Terminals](#supported-coding-agents) · [Memory](#memory--session-summaries) · [Orchestration](#orchestrator-mode) · [Keyboard shortcuts](#session-switcher--keyboard-shortcuts) · [Configuration](#configuration) · [Limitations](#known-limitations)
 
-For the iOS and Android development builds, see [Mobile companions](20-mobile-apps.md). For help connecting an existing installation, see [Support](https://barantutal.github.io/AgentVan/support/).
+[Get AgentVan for iPhone and iPad](https://apps.apple.com/app/agentvan/id6850581411) · [Mobile setup and Android builds](20-mobile-apps.md) · [Support](https://barantutal.github.io/AgentVan/support/)
 
 ## Visual Tour
 
@@ -314,7 +314,7 @@ Daemon (Node 22 + Fastify, bound to 127.0.0.1 only)
 
 [iOS and Android companion apps](20-mobile-apps.md) share the paired phone interface. Both include native chat switching, voice input and a home screen widget. The web app also supports browser dictation where available. Offline text delivery is opt-in and requires keeping the page open.
 
-Mobile access starts disabled. Use the installed web app on your phone while AgentVan runs on an awake computer. Both devices need access to the same private Tailscale network. The desktop terminal stays local.
+Mobile access starts disabled. Use the companion app or a phone browser while AgentVan runs on an awake computer. Both devices need access to the same private Tailscale network. The desktop terminal stays local.
 
 1. In **Settings → Mobile approvals**, copy the command for your computer. Check that the HTTPS port is free with `tailscale serve status`. With the default AgentVan port, run `tailscale serve --bg --https=8443 http://127.0.0.1:4778`. Use [Tailscale Serve](https://tailscale.com/docs/features/tailscale-serve) with HTTPS, never Funnel. Restrict access to your devices in Tailscale.
 2. Paste the resulting private URL (such as `https://mac.example.ts.net:8443`) into Settings, click **Enable**, then **Pair phone**. Keep the QR and code private. Each code expires after five minutes or five failed attempts.
