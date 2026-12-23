@@ -59,6 +59,22 @@ export function chatRequest(id: string, tool: string, raw: unknown, chat?: Conte
   }
 }
 
+export function claudeChatArgs(
+  chat: Pick<ChatSummary, 'id' | 'cwd' | 'claudeProfile' | 'permission' | 'model' | 'effort' | 'source'>,
+  resume: boolean,
+): string[] {
+  const fork = !resume && chat.source?.mode === 'fork' ? chat.source.id : undefined;
+  return [
+    '-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose',
+    '--include-partial-messages', '--permission-prompt-tool', 'stdio', '--permission-mode', 'default',
+    ...chatToolArgs(chat),
+    ...(chat.model ? ['--model', chat.model] : []),
+    ...(chat.effort ? ['--effort', chat.effort] : []),
+    ...(fork ? ['--resume', fork, '--fork-session'] : []),
+    resume ? '--resume' : '--session-id', chat.id,
+  ];
+}
+
 // Each turn owns its stdin and permission callbacks. Resume the same native transcript
 // for follow-ups so idle chats need no agent process.
 export function claudeChat(bin: string): ChatProvider {
@@ -67,16 +83,7 @@ export function claudeChat(bin: string): ChatProvider {
     for (const key of Object.keys(env)) {
       if (/^(AGENTVAN_|CLAUDECODE$|CLAUDE_CODE_SESSION_ID|ANTHROPIC_)/.test(key)) delete env[key];
     }
-    const fork = !resume && chat.source?.mode === 'fork' ? chat.source.id : undefined;
-    const child = spawn(bin, [
-      '-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose',
-      '--include-partial-messages', '--permission-prompt-tool', 'stdio', '--permission-mode', 'default',
-      ...chatToolArgs(chat),
-      ...(chat.model ? ['--model', chat.model] : []),
-      ...(chat.effort ? ['--effort', chat.effort] : []),
-      ...(fork ? ['--resume', fork, '--fork-session'] : []),
-      resume ? '--resume' : '--session-id', chat.id,
-    ], { env, cwd: chat.cwd, stdio: ['pipe', 'pipe', 'ignore'] });
+    const child = spawn(bin, claudeChatArgs(chat, resume), { env, cwd: chat.cwd, stdio: ['pipe', 'pipe', 'ignore'] });
     const init = randomUUID();
     const stop = randomUUID();
     let closed = false;

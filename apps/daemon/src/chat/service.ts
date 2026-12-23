@@ -70,6 +70,18 @@ function projectDirectory(raw: string): string {
   throw new ChatError('Project folder unavailable.');
 }
 
+function validateModelOptions(agent: ChatAgent, model: unknown, effort: unknown, fast: unknown) {
+  if (model !== undefined && (typeof model !== 'string' || (model !== '' && (agent === 'claude-code'
+    ? !MODEL_CHOICES.some(m => m.value === model)
+    : !/^[a-zA-Z0-9][a-zA-Z0-9._\-\[\]]{0,99}$/.test(model))))) throw new ChatError('Invalid model.');
+  if (effort !== undefined && (typeof effort !== 'string' || (effort !== '' && (agent === 'claude-code'
+    ? !EFFORT_CHOICES.some(e => e.value === effort)
+    : !/^[a-z]{1,16}$/.test(effort))))) throw new ChatError('Invalid effort.');
+  if ((fast !== undefined && typeof fast !== 'boolean') || (fast && agent !== 'codex')) {
+    throw new ChatError('Invalid speed.');
+  }
+}
+
 function decode(raw: string): ChatSummary {
   const chat = JSON.parse(raw) as ChatSummary;
   // Existing preview records predate the agent selector.
@@ -687,6 +699,7 @@ export class ChatService {
     if (phoneGrant) {
       // Never inherit desktop tools, automatic approvals or a saved project rule.
       if (claudeProfile || codexProfile || antigravityProfile || (cmd.permission && cmd.permission !== 'ask')) throw new ChatError(stale);
+      if (cmd.action === 'send' && (cmd.model !== undefined || cmd.effort !== undefined || cmd.fast !== undefined)) throw new ChatError(stale);
       if (previous && this.phoneControls(previous).restriction && cmd.permission !== 'ask') throw new ChatError(stale);
       if (previous?.permission === 'deny-edits' && cmd.permission) throw new ChatError(stale);
     }
@@ -702,6 +715,10 @@ export class ChatService {
       if (turn.claudeProfile !== claudeProfile || turn.codexProfile !== codexProfile || turn.antigravityProfile !== antigravityProfile ||
           JSON.stringify(turn.attachments ?? []) !== JSON.stringify(files.info) ||
           (cmd.permission && cmd.permission !== (turn.permission ?? 'ask'))) throw new ChatError(stale);
+      if (cmd.action === 'send' && (
+          (cmd.model !== undefined && cmd.model !== (turn.model ?? '')) ||
+          (cmd.effort !== undefined && (cmd.effort || undefined) !== turn.effort) ||
+          (cmd.fast !== undefined && !!cmd.fast !== !!turn.fast))) throw new ChatError(stale);
       const first = turn.items[0];
       if (first?.kind !== 'user' || first.text !== cmd.text) throw new ChatError(stale);
       const existing = this.get(owner);
@@ -721,17 +738,10 @@ export class ChatService {
     let history: ChatTurn['history'];
     if (cmd.action === 'create') {
       const cwd = projectDirectory(cmd.cwd);
-      if (typeof cmd.model !== 'string' || (cmd.model !== '' && (agent === 'claude-code'
-        ? !MODEL_CHOICES.some(m => m.value === cmd.model)
-        : !/^[a-zA-Z0-9][a-zA-Z0-9._\-\[\]]{0,99}$/.test(cmd.model)))) throw new ChatError('Invalid model.');
+      if (typeof cmd.model !== 'string') throw new ChatError('Invalid model.');
       // Only Codex exposes a faster tier to its app server.
+      validateModelOptions(agent, cmd.model, cmd.effort, cmd.fast);
       const effort = cmd.effort ?? '';
-      if (typeof effort !== 'string' || (effort !== '' && (agent === 'claude-code'
-        ? !EFFORT_CHOICES.some(e => e.value === effort)
-        : !/^[a-z]{1,16}$/.test(effort)))) throw new ChatError('Invalid effort.');
-      if ((cmd.fast !== undefined && typeof cmd.fast !== 'boolean') || (cmd.fast && agent !== 'codex')) {
-        throw new ChatError('Invalid speed.');
-      }
       let source: ChatSummary['source'];
       if (cmd.source !== undefined) {
         const { id, mode, revision } = cmd.source ?? {};
@@ -773,6 +783,10 @@ export class ChatService {
       if (chat.turnId !== cmd.previous || this.live.has(cmd.id)) throw new ChatError(stale);
       if (!chat.sessionId) throw new ChatError('The agent did not create a session. Start a new chat.');
       if (projectDirectory(chat.cwd) !== chat.cwd) throw new ChatError('The project folder has moved.');
+      validateModelOptions(agent, cmd.model, cmd.effort, cmd.fast);
+      if (cmd.model !== undefined) chat.model = cmd.model;
+      if (cmd.effort !== undefined) chat.effort = cmd.effort || undefined;
+      if (cmd.fast !== undefined) chat.fast = cmd.fast || undefined;
       chat.permission = cmd.permission ?? (chat.permission === 'full' ? 'supervised' : chat.permission ?? 'ask');
       delete chat.archived;
       chat.turnId = cmd.turnId;
@@ -790,6 +804,7 @@ export class ChatService {
     const user: TranscriptItem = { kind: 'user', id: cmd.turnId, text: cmd.text, at: now() };
     const live: Live = { chat, restartingCodex, project: phoneGrant ? undefined : projectIdentity(chat.cwd, agent), uploads: new AnswerFiles(this.uploadRoot),
       queue: [], tools: new Map(), blocked: new Map(), turn: { queued, id: cmd.turnId, items: [user], history, permission: chat.permission, claudeProfile, codexProfile, antigravityProfile,
+      model: chat.model, effort: chat.effort, fast: chat.fast,
       attachments: files.info.length ? files.info : undefined } };
     this.publish(live, 'working');
     if (baseline) this.recordFiles(chat, baseline.files.map(f => path.join(baseline.root, f.path)), true);

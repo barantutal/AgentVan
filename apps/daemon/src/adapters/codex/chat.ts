@@ -77,6 +77,8 @@ export function codexProtocol(chat: ChatSummary, text: string, send: Send, emit:
   let steer: { id: string; done: (ok: boolean) => void } | undefined;
   let threadId: string | undefined;
   let turnId: string | undefined;
+  let defaultModel: string | undefined;
+  let defaultEffort: string | undefined;
   let terminalError: string | undefined;
   const pending = new Map<string, { rpc?: RpcId; item?: string }>();
   let stopped = false;
@@ -125,6 +127,9 @@ export function codexProtocol(chat: ChatSummary, text: string, send: Send, emit:
       if (result.account?.type !== 'chatgpt') return finish('Sign in to Codex with ChatGPT, then start a new chat.');
       call('config', 'config/read', { cwd: chat.cwd, includeLayers: false });
     } else if (id === 'config') {
+      defaultModel = typeof result.config?.model === 'string' && result.config.model ? result.config.model : undefined;
+      defaultEffort = typeof result.config?.model_reasoning_effort === 'string' && result.config.model_reasoning_effort
+        ? result.config.model_reasoning_effort : undefined;
       // Full inherits enabled servers and their native tool policies. Never enable disabled servers.
       const servers = Object.keys(result.config.mcp_servers ?? {});
       // Replacing mcp_servers wholesale loses CLI-supplied transports on resume.
@@ -139,9 +144,12 @@ export function codexProtocol(chat: ChatSummary, text: string, send: Send, emit:
         : chat.permission === 'supervised'
           ? 'Supervised. Request command approval once per command or explicit filesystem/network access for this turn.'
           : 'Ask before edits. Only patches can be approved. AgentVan automatically blocks elevated commands and access grants.';
+      const resumeModel = chat.model || (chat.sessionId ? defaultModel : undefined);
+      // Explicit null on resume clears a prior turn's priority service tier back to standard.
+      const serviceTier = chat.fast ? 'priority' : (chat.sessionId ? null : undefined);
       call('thread', fork ? 'thread/fork' : chat.sessionId ? 'thread/resume' : 'thread/start', {
-        cwd: chat.cwd, model: chat.model || undefined, modelProvider: 'openai',
-        serviceTier: chat.fast ? 'priority' : undefined,
+        cwd: chat.cwd, model: resumeModel, modelProvider: 'openai',
+        serviceTier,
         ...(fork || chat.sessionId ? { threadId: fork ?? chat.sessionId, excludeTurns: true } : {}),
         approvalPolicy, approvalsReviewer, sandbox: full ? 'danger-full-access' : 'read-only',
         developerInstructions: [result.config.developer_instructions, 'AgentVan Chat mode: ' + policy,
@@ -164,8 +172,10 @@ export function codexProtocol(chat: ChatSummary, text: string, send: Send, emit:
       threadId = actual;
       emit({ type: 'session', id: actual });
       const pictures = images.map(({ mime, data }) => ({ type: 'image', url: 'data:' + mime + ';base64,' + data }));
+      const turnEffort = chat.effort || (chat.sessionId ? defaultEffort : undefined);
       call('turn', 'turn/start', { threadId, input: [...input(text), ...pictures], clientUserMessageId: chat.turnId,
-        effort: chat.effort || undefined });
+        effort: turnEffort,
+        ...(!chat.fast && result.serviceTier === 'priority' ? { serviceTier: null } : {}) });
     } else if (id === 'turn') {
       if (!result.turn?.id || (turnId && result.turn.id !== turnId)) return finish('Unexpected Codex turn.');
       turnId = result.turn.id;

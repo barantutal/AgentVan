@@ -80,6 +80,17 @@ function legacyFamily(listed: readonly string[], model: string): string | undefi
     .sort((a, b) => b.length - a.length)[0];
 }
 
+function legacyVariant(listed: readonly string[], family: string): string | undefined {
+  const prefix = `${family}-`;
+  const variants = listed.filter(item => item.startsWith(prefix));
+  if (!variants.length) return;
+  for (const preferred of ['high', 'medium', 'low', 'xhigh']) {
+    const candidate = `${prefix}${preferred}`;
+    if (variants.includes(candidate)) return candidate;
+  }
+  return variants[0];
+}
+
 function formatAcpError(error: any, stage: string, resuming: boolean): string {
   const code = typeof error?.code === 'number' ? error.code : undefined;
   const msg = typeof error?.message === 'string' ? error.message : '';
@@ -274,8 +285,14 @@ export function antigravityProtocol(
       if (withEffort && listed.includes(withEffort)) {
         chosen = withEffort;
         effortEncodedInModel = true;
-      } else if (!legacyFamily(listed, chosen)) {
-        return finish('The selected Antigravity model is unavailable for this account. Choose another model and try again.');
+      } else {
+        const variant = !chat.effort ? legacyVariant(listed, chosen) : undefined;
+        if (variant) {
+          chosen = variant;
+          effortEncodedInModel = true;
+        } else if (!legacyFamily(listed, chosen)) {
+          return finish('The selected Antigravity model is unavailable for this account. Choose another model and try again.');
+        }
       }
     }
 

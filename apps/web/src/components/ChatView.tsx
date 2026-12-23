@@ -1,4 +1,4 @@
-import { codexAgentsEnabled, phoneChatRestriction, type ChatSlashCommand, type ChatSubagentTranscript, type ChatToolProfile, type SessionChatPreview, type ChatAgent, type ChatAnswer, type ChatCommand, type ChatPermission, type ChatFrame, type ChatRequest, type ChatSummary, type ChatTurn } from '@agentvan/shared';
+import { codexAgentsEnabled, phoneChatRestriction, type AgentModelChoice, type ChatSlashCommand, type ChatSubagentTranscript, type ChatToolProfile, type SessionChatPreview, type ChatAgent, type ChatAnswer, type ChatCommand, type ChatPermission, type ChatFrame, type ChatRequest, type ChatSummary, type ChatTurn } from '@agentvan/shared';
 import { memo, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { api, ApiError, wsUrl } from '../api.ts';
 import { activityLabel, chatStatusLabel, groupActivity, toolTitle } from '../chatActivity.ts';
@@ -121,10 +121,25 @@ function ToolDetails({ item, chatId }: { item: Extract<ChatTurn['items'][number]
   );
 }
 
-const Turn = memo(function Turn({ turn, quote, chatId }: { turn: ChatTurn; quote: React.RefObject<(source: string) => void>; chatId?: string }) {
+function turnModelBadge(turn: ChatTurn, previous: ChatTurn | undefined, models: readonly AgentModelChoice[]): string | undefined {
+  if (!previous || previous.model === undefined || turn.model === undefined) return;
+  if (turn.model === previous.model && (turn.effort ?? '') === (previous.effort ?? '') && !!turn.fast === !!previous.fast) return;
+  return [
+    models.find(m => m.value === turn.model)?.label ?? (turn.model || 'Default model'),
+    turn.effort && effortLabel(turn.effort),
+    turn.fast && 'Fast',
+  ].filter(Boolean).join(' · ');
+}
+
+const Turn = memo(function Turn({ turn, quote, chatId, modelBadge }: { turn: ChatTurn; quote: React.RefObject<(source: string) => void>; chatId?: string; modelBadge?: string }) {
   return (
     <article className="space-y-3">
       {turn.history && <EarlierMessages messages={turn.history} />}
+      {modelBadge && <div className="mx-3 flex items-center gap-2 text-[11px] text-faint" aria-label={'Switched to ' + modelBadge}>
+        <span className="h-px flex-1 bg-border" />
+        <span>{modelBadge}</span>
+        <span className="h-px flex-1 bg-border" />
+      </div>}
       {!!turn.attachments?.length && <div className="mx-3 flex flex-wrap justify-end gap-2">
         {turn.attachments.map((f, i) => <span key={i} title={f.name} className="flex min-w-0 items-center gap-1.5 rounded-lg border border-border bg-bg px-2 py-1.5 text-xs text-muted">
           <Icon name="paperclip" size={14} /><span className="truncate">{f.name}</span>
@@ -315,6 +330,7 @@ export function ChatView({ id, origin, initialCwd }: { id: string; origin?: Sess
     return source ? { agent: source, model: source === 'claude-code' ? settings?.launchModel ?? '' : '' } : defaults;
   });
   const [choice, setChoice] = useState<ModelChoice>({ model: initial.model, effort: '', fast: false });
+  const [modelOverride, setModelOverride] = useState<{ chatId: string; turnId?: string; value: ModelChoice }>();
   const [selected, setSelected] = useState<ChatAgent>(initial.agent);
   const installed = useStore(s => s.chatAgents);
   const [picking, setPicking] = useState(false);
@@ -381,10 +397,28 @@ export function ChatView({ id, origin, initialCwd }: { id: string; origin?: Sess
   const fork = !!canFork && !preferSummary;
   const message = origin && !fork ? [summary.trim(), text.trim()].filter(Boolean).join('\n\n') : text;
   const available = (kind: ChatAgent) => installed?.includes(kind) ?? kind === 'claude-code';
-  const models = useAgentModels(agent, !id);
-  // Models load after the first render, so settle the effort and speed against the list when sending.
-  const effort = chatEffort(effortChoices(agent, models, choice.model), choice.effort);
-  const fast = choice.fast && !!models.find(m => m.value === choice.model)?.fast;
+  const models = useAgentModels(agent, !id || !!chat);
+  const savedChoice: ModelChoice | undefined = chat
+    ? { model: chat.model, effort: chat.effort ?? '', fast: !!chat.fast }
+    : undefined;
+  const overrideChoice = chat && modelOverride?.chatId === chat.id && modelOverride.turnId === chat.turnId
+    ? modelOverride.value
+    : undefined;
+  const rawChoice = overrideChoice ?? savedChoice ?? choice;
+  // Models load after the first render, so settle the effort and speed against the list once available.
+  const settleModels = !chat || !!overrideChoice;
+  const effort = settleModels && (agent === 'claude-code' || models.length > 0)
+    ? chatEffort(effortChoices(agent, models, rawChoice.model), rawChoice.effort)
+    : rawChoice.effort;
+  const fast = settleModels && models.length > 0
+    ? rawChoice.fast && !!models.find(m => m.value === rawChoice.model)?.fast
+    : rawChoice.fast;
+  const activeChoice: ModelChoice = { model: rawChoice.model, effort, fast };
+  const modelChanged = !!chat && !!overrideChoice && (
+    activeChoice.model !== chat.model ||
+    activeChoice.effort !== (chat.effort ?? '') ||
+    activeChoice.fast !== !!chat.fast
+  );
   const missingSession = chat?.status === 'error' && !chat.sessionId;
   const running = chat && ['working', 'approval', 'stopping'].includes(chat.status);
   const disabled = busy || (id ? !online : !connected);
@@ -427,6 +461,7 @@ export function ChatView({ id, origin, initialCwd }: { id: string; origin?: Sess
         draft.clear();
         setMode(undefined);
         setTools(undefined);
+        setModelOverride(undefined);
         const active = useStore.getState().active;
         if (cmd.action === 'create' && active === pane && active?.kind === 'chat' && !active.id && active.sourceId === origin?.session.id) open(response.id);
         else input.current?.focus();
@@ -458,9 +493,14 @@ export function ChatView({ id, origin, initialCwd }: { id: string; origin?: Sess
     const prompt = { confirmFull: permission === 'full', turnId: crypto.randomUUID(), text: content, attachments: draft.payload, permission, claudeProfile, codexProfile, antigravityProfile };
     const source = origin && { id: origin.session.id, revision: origin.preview.revision,
       mode: fork ? 'fork' as const : 'summary' as const };
-    void command(chat ? { action: 'send', id, previous: chat.turnId, ...prompt } :
-      { action: 'create', agent, cwd: cwd.trim(), projectId: project.data?.projectId, model: choice.model,
-        effort: effort || undefined, fast: fast || undefined, source, ...prompt });
+    const modelUpdate = modelChanged ? {
+      model: activeChoice.model,
+      effort: activeChoice.effort,
+      ...(agent === 'codex' ? { fast: activeChoice.fast } : {}),
+    } : {};
+    void command(chat ? { action: 'send', id, previous: chat.turnId, ...modelUpdate, ...prompt } :
+      { action: 'create', agent, cwd: cwd.trim(), projectId: project.data?.projectId, model: activeChoice.model,
+        effort: activeChoice.effort || undefined, fast: activeChoice.fast || undefined, source, ...prompt });
   }
 
   return (
@@ -504,7 +544,15 @@ export function ChatView({ id, origin, initialCwd }: { id: string; origin?: Sess
           }} className="min-h-0 flex-1 overflow-y-auto">
             <div className={column + ' space-y-6 py-6 @min-[900px]/chat:space-y-8'}>
               {origin && <EarlierMessages messages={origin.preview.messages} />}
-              {data?.turns.map(turn => <Turn key={turn.id} turn={turn} quote={quote} chatId={chat?.id} />)}
+              {data?.turns.map((turn, index) => (
+                <Turn
+                  key={turn.id}
+                  turn={turn}
+                  quote={quote}
+                  chatId={chat?.id}
+                  modelBadge={turnModelBadge(turn, index > 0 ? data.turns[index - 1] : undefined, models)}
+                />
+              ))}
               {id && <div role="status" className="flex items-center gap-2 px-3 text-xs text-muted">
                 {running && <span className="size-2 animate-pulse rounded-full bg-accent" />}
                 {missing ? 'Chat unavailable. Start a new chat.' : !online ? 'Connecting…' : chat?.archived ? 'Sending a message will restore this chat.' : chat && chatStatusLabel[chat.status]}
@@ -605,7 +653,7 @@ export function ChatView({ id, origin, initialCwd }: { id: string; origin?: Sess
               }} />
             <div className="flex items-center gap-1.5">
               <AttachButton draft={draft} disabled={locked} />
-              {!id ? <ModelPicker agent={agent} models={models} value={{ ...choice, effort, fast }} change={setChoice} disabled={locked}
+              {!id ? <ModelPicker agent={agent} models={models} value={activeChoice} change={setChoice} disabled={locked}
                 available={available} missing={kind => kind !== 'claude-code' && !installed ? '(restart required)' : '(not installed)'}
                 selectAgent={kind => {
                   setSelected(kind);
@@ -616,10 +664,20 @@ export function ChatView({ id, origin, initialCwd }: { id: string; origin?: Sess
                 }}
                 openGemini={origin ? undefined : !draft.files.length && (() => useStore.getState().openLauncher({ agent: 'gemini', cwd: cwd || undefined, prompt: text,
                   note: 'Gemini Chat is awaiting live verification. Continue in an interactive terminal.' }))} />
-              : <span className="truncate px-1 text-xs text-muted" title={chat?.cwd}>
-                {[label, models.find(m => m.value === chat?.model)?.label ?? (chat?.model || 'Default'),
-                  chat?.effort && effortLabel(chat.effort), chat?.fast && 'Fast'].filter(Boolean).join(' · ')}
-              </span>}
+              : chat ? <ModelPicker
+                agent={agent}
+                models={models}
+                value={activeChoice}
+                change={value => {
+                  const next = agent === 'antigravity' && chat.effort && value.model === chat.model && !value.effort
+                    ? { ...value, effort: chat.effort }
+                    : value;
+                  setModelOverride({ chatId: chat.id, turnId: chat.turnId, value: next });
+                }}
+                disabled={locked || !!running || !online || missingSession || !available(agent)}
+                allowDefaultModel={agent !== 'antigravity' || !chat.model}
+                allowDefaultEffort={agent !== 'antigravity' || !chat.effort || activeChoice.model !== chat.model}
+              /> : <span className="truncate px-1 text-xs text-muted">{label}</span>}
               <div className="ml-auto flex shrink-0 items-center gap-2">
                 {running && !!text.trim() && <>
                   {steerable && <button className={button} title={'Send to the current ' + label + ' turn'} disabled={!canDirect} onClick={() => direct('steer')}>Steer</button>}

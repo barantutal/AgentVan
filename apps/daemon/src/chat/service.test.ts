@@ -935,3 +935,90 @@ test('Antigravity slash commands propagate on frames and subagent transcripts st
   // Unrelated UUID remains rejected
   await assert.rejects(() => service.subagentTranscript(chat.id, otherId), ChatError);
 });
+
+test('in-chat model, reasoning effort and speed switching works across Claude, Codex and Antigravity', t => {
+  const db = openDb(':memory:');
+  const calls: { agent: string; model: string; effort?: string; fast?: boolean; resume: boolean; emit: (event: ChatEvent) => void }[] = [];
+  const provider: ChatProvider = (chat, resume, _text, emit) => {
+    calls.push({ agent: chat.agent, model: chat.model, effort: chat.effort, fast: chat.fast, resume, emit });
+    return { interrupt() {}, close() {} };
+  };
+  const service = new ChatService(db, { 'claude-code': provider, codex: provider, antigravity: provider }, () => {});
+  t.after(() => { service.close(); db.close(); });
+
+  // 1. Claude Code: switch model & effort, retry idempotently, revert to default, reject invalid/phone overrides
+  const claude = service.command({ action: 'create', agent: 'claude-code', model: 'sonnet', effort: 'low', cwd: process.cwd(), text: 'hi', turnId: randomUUID() });
+  calls[0]!.emit({ type: 'end' });
+  const claudeT2 = randomUUID();
+  const claudeSwitch = { action: 'send', id: claude.id, previous: claude.turnId, turnId: claudeT2, text: 'deeper', model: 'opus', effort: 'high' } as const;
+  assert.throws(() => service.command({ ...claudeSwitch, fast: true }), ChatError);
+  assert.throws(() => service.command({ ...claudeSwitch, model: 'gpt-5' }), ChatError);
+  assert.throws(() => service.command({ ...claudeSwitch, effort: 'bogus' }), ChatError);
+  assert.throws(() => service.phoneCommand(claudeSwitch, 'phone'), ChatError);
+  const updatedClaude = service.command(claudeSwitch);
+  assert.equal(updatedClaude.model, 'opus');
+  assert.equal(updatedClaude.effort, 'high');
+  assert.equal(calls[1]!.resume, true);
+  assert.equal(calls[1]!.model, 'opus');
+  assert.equal(calls[1]!.effort, 'high');
+  // Idempotent retry matches exact model/effort and rejects changed ones
+  assert.equal(service.command(claudeSwitch).turnId, claudeT2);
+  assert.throws(() => service.command({ ...claudeSwitch, model: 'haiku' }), ChatError);
+  assert.throws(() => service.command({ ...claudeSwitch, effort: 'low' }), ChatError);
+  // Queued follow-up inherits the newly switched model & effort
+  const queuedId = randomUUID();
+  service.command({ action: 'queue', id: claude.id, turnId: claudeT2, messageId: queuedId, text: 'queued' });
+  calls[1]!.emit({ type: 'end' });
+  assert.equal(calls[2]!.model, 'opus');
+  assert.equal(calls[2]!.effort, 'high');
+  calls[2]!.emit({ type: 'end' });
+  // Revert to CLI defaults
+  const claudeT4 = randomUUID();
+  const reverted = service.command({ action: 'send', id: claude.id, previous: queuedId, turnId: claudeT4, text: 'default', model: '', effort: '' });
+  assert.equal(reverted.model, '');
+  assert.equal(reverted.effort, undefined);
+  assert.equal(calls[3]!.model, '');
+  assert.equal(calls[3]!.effort, undefined);
+  calls[3]!.emit({ type: 'end' });
+
+  // 2. Codex: switch model, effort and fast on/off, preserve when omitted
+  const codex = service.command({ action: 'create', agent: 'codex', model: 'gpt-5.4', effort: 'high', fast: true, cwd: process.cwd(), text: 'start', turnId: randomUUID() });
+  calls[4]!.emit({ type: 'session', id: randomUUID() });
+  calls[4]!.emit({ type: 'end' });
+  const codexT2 = randomUUID();
+  const codexUpdated = service.command({ action: 'send', id: codex.id, previous: codex.turnId, turnId: codexT2, text: 'cheaper', model: 'gpt-5.3-codex', effort: 'medium', fast: false });
+  assert.equal(codexUpdated.model, 'gpt-5.3-codex');
+  assert.equal(codexUpdated.effort, 'medium');
+  assert.equal(codexUpdated.fast, undefined);
+  assert.equal(calls[5]!.fast, undefined);
+  calls[5]!.emit({ type: 'end' });
+  // Omitting model/effort/fast preserves existing chat settings
+  const codexT3 = randomUUID();
+  service.command({ action: 'send', id: codex.id, previous: codexT2, turnId: codexT3, text: 'keep' });
+  assert.equal(calls[6]!.model, 'gpt-5.3-codex');
+  assert.equal(calls[6]!.effort, 'medium');
+  assert.equal(calls[6]!.fast, undefined);
+  calls[6]!.emit({ type: 'end' });
+
+  // 3. Antigravity: switch model and effort mid-chat, reject fast
+  const agy = service.command({ action: 'create', agent: 'antigravity', model: 'gemini-4-neon', effort: 'high', cwd: process.cwd(), text: 'hi', turnId: randomUUID() });
+  calls[7]!.emit({ type: 'session', id: randomUUID() });
+  calls[7]!.emit({ type: 'end' });
+  const agyT2 = randomUUID();
+  assert.throws(() => service.command({ action: 'send', id: agy.id, previous: agy.turnId, turnId: agyT2, text: 'fast?', fast: true }), ChatError);
+  const agyUpdated = service.command({ action: 'send', id: agy.id, previous: agy.turnId, turnId: agyT2, text: 'switch', model: 'claude-opus-5-5', effort: 'low' });
+  assert.equal(agyUpdated.model, 'claude-opus-5-5');
+  assert.equal(agyUpdated.effort, 'low');
+  assert.equal(calls[8]!.model, 'claude-opus-5-5');
+  assert.equal(calls[8]!.effort, 'low');
+  calls[8]!.emit({ type: 'end' });
+
+  // Turn snapshots record each turn's model/effort/fast
+  const turns = service.page(codex.id).turns;
+  assert.equal(turns[0]?.model, 'gpt-5.4');
+  assert.equal(turns[0]?.effort, 'high');
+  assert.equal(turns[0]?.fast, true);
+  assert.equal(turns[1]?.model, 'gpt-5.3-codex');
+  assert.equal(turns[1]?.effort, 'medium');
+  assert.equal(turns[1]?.fast, undefined);
+});

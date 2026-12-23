@@ -187,6 +187,79 @@ test('prefers session/resume when advertised and falls back to legacy effort-enc
   assert.equal(sent[3].method, 'session/prompt');
 });
 
+test('switches model and thought_level mid-chat on resumed ACP v2 sessions and handles legacy family default effort', () => {
+  const sessionId = randomUUID();
+  // 1. Switch only thought_level on the same resumed model
+  const effortOnly = harness(baseChat({ sessionId, model: 'gemini-4-neon', effort: 'xhigh' }), 'Think harder');
+  effortOnly.rpc.start();
+  effortOnly.rpc.receive({
+    id: 'init',
+    result: { protocolVersion: 2, agentCapabilities: { loadSession: true, sessionCapabilities: { resume: {} } } },
+  });
+  effortOnly.rpc.receive({
+    id: 'session',
+    result: {
+      sessionId,
+      configOptions: [
+        { id: 'model', category: 'model', type: 'select', currentValue: 'gemini-4-neon', options: [{ value: 'gemini-4-neon' }, { value: 'claude-opus-5-5' }] },
+        { id: 'thought_level', category: 'thought_level', type: 'select', currentValue: 'medium', options: [{ value: 'medium' }, { value: 'high' }, { value: 'xhigh' }] },
+      ],
+    },
+  });
+  assert.equal(effortOnly.sent[2].method, 'session/set_config_option');
+  assert.deepEqual(effortOnly.sent[2].params, { sessionId, configId: 'thought_level', value: 'xhigh' });
+  effortOnly.rpc.receive({ id: 'effort', result: {} });
+  assert.equal(effortOnly.sent[3].method, 'session/prompt');
+
+  // 2. Switch both model and effort on a resumed session
+  const both = harness(baseChat({ sessionId, model: 'claude-opus-5-5', effort: 'low' }), 'Switch model');
+  both.rpc.start();
+  both.rpc.receive({
+    id: 'init',
+    result: { protocolVersion: 2, agentCapabilities: { loadSession: true, sessionCapabilities: { resume: {} } } },
+  });
+  both.rpc.receive({
+    id: 'session',
+    result: {
+      sessionId,
+      configOptions: [
+        { id: 'model', category: 'model', type: 'select', currentValue: 'gemini-4-neon', options: [{ value: 'gemini-4-neon' }, { value: 'claude-opus-5-5' }] },
+        { id: 'thought_level', category: 'thought_level', type: 'select', currentValue: 'xhigh', options: [{ value: 'low' }, { value: 'high' }, { value: 'xhigh' }] },
+      ],
+    },
+  });
+  assert.deepEqual(both.sent[2].params, { sessionId, configId: 'model', value: 'claude-opus-5-5' });
+  both.rpc.receive({
+    id: 'model',
+    result: {
+      configOptions: [
+        { id: 'model', category: 'model', type: 'select', currentValue: 'claude-opus-5-5', options: [{ value: 'gemini-4-neon' }, { value: 'claude-opus-5-5' }] },
+        { id: 'thought_level', category: 'thought_level', type: 'select', currentValue: 'high', options: [{ value: 'low' }, { value: 'high' }] },
+      ],
+    },
+  });
+  assert.deepEqual(both.sent[3].params, { sessionId, configId: 'thought_level', value: 'low' });
+  both.rpc.receive({ id: 'effort', result: {} });
+  assert.equal(both.sent[4].method, 'session/prompt');
+
+  // 3. Legacy server with effort-encoded slugs and empty (default) effort resolves to preferred family variant
+  const legacyDefault = harness(baseChat({ sessionId, model: 'gemini-4-neon', effort: undefined }), 'Default effort');
+  legacyDefault.rpc.start();
+  legacyDefault.rpc.receive({
+    id: 'init',
+    result: { protocolVersion: 1, agentCapabilities: { loadSession: true, sessionCapabilities: { resume: {} } } },
+  });
+  legacyDefault.rpc.receive({
+    id: 'session',
+    result: {
+      sessionId,
+      models: { availableModels: [{ modelId: 'gemini-4-neon-low' }, { modelId: 'gemini-4-neon-high' }] },
+    },
+  });
+  assert.equal(legacyDefault.sent[2].method, 'session/set_model');
+  assert.deepEqual(legacyDefault.sent[2].params, { sessionId, modelId: 'gemini-4-neon-high' });
+});
+
 test('handles Edit, Write, Patch (replace_file_content), Command with security warning and MCP approvals', t => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-chat-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
