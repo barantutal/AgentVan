@@ -51,6 +51,10 @@
         <p>The app saves the channel code in Keychain and shares it with your paired computer. Your computer sends the code, an event type (such as a question or a finished turn) and a random reference to the server. Apple Push Notification service delivers a generic alert. Chat text, commands, project names and file paths stay out of these requests. Your computer keeps the link between the reference and the conversation for up to an hour and checks your access when you open an alert.</p>
         <p>The server stores the token, a hash of the channel code, an expiry time and the last successful reference for delivery and duplicate prevention. It processes network addresses to limit request rates. Registration expires 90 days after the last refresh. The server clears expired records hourly.</p>
         <p>To request deletion, turn off <strong>Push notifications</strong> in the app’s network menu, disconnect the app or revoke the phone on your computer. If the server is unreachable, a record may remain until expiry. You can also disable alerts in iOS Settings.</p>
+        <h3 id="ios-activities">Optional background Live Activities</h3>
+        <p>Live Activities can show the number of shared chats working or awaiting a decision, and the last sync time, on your Lock Screen and Dynamic Island. Anyone who can see your screen may see them. By default, the app updates these counts while open.</p>
+        <p>If you separately enable <strong>Background Live Activities</strong>, your iPhone sends Apple ActivityKit tokens and a random channel code to push.barantutal.com.tr. It keeps the code in Keychain and shares it with your paired computer. The computer sends that code and the two counts to the server. Apple delivers the activity using these counts, a timestamp and a random activity identifier. These requests exclude messages, project names, file paths and chat titles.</p>
+        <p>The server stores tokens, a hash of the code, expiry and the latest activity state for delivery and duplicate prevention. It clears the activity state when it processes the end of the last job. Turn off <strong>Background Live Activities</strong> or <strong>Live Activities</strong>, disconnect or revoke the device to request deletion. If delivery or deletion fails, records may remain until expiry. Registration expires after 90 days without renewal and expired records are cleared hourly. The regular <strong>Push notifications</strong> switch controls alerts separately.</p>
         <h3>Other notification options</h3>
         <p><strong>Foreground alerts.</strong> When enabled, these alerts use status updates from your computer while the app is open. They are generated on your device.</p>
         <p><strong>Browser notifications.</strong> If you enable web push, your computer stores the browser’s push subscription. Browser push services deliver generic alerts with identifiers for the relevant item. Message text and file contents are excluded. Disable alerts in the web app or browser settings.</p>
@@ -71,7 +75,7 @@
         <p>Baran Tutal<br>AgentVan developer</p>
         <p><a href="mailto:bilgi@barantutal.com.tr">bilgi@barantutal.com.tr</a></p>
         <hr>
-        <p>Last updated<br><strong>December 22, 2026</strong></p>
+        <p>Last updated<br><strong>December 23, 2026</strong></p>
         <p><a href="#deletion">Retention and deletion ↓</a></p>
         <p><a href="../support/">Get support →</a></p>
       </aside>
