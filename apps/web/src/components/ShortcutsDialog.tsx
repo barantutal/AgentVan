@@ -22,7 +22,8 @@ export function ShortcutsDialog({ onClose }: { onClose(): void }) {
       items: [
         { label: 'New session, chat or shell in the current view', keys: [`${mod} T`] },
         { label: 'Close active terminal (press twice to confirm)', keys: [`${mod} W`] },
-        { label: 'Search sessions, summaries and messages', keys: [`${mod} K`] },
+        { label: 'Cross-project search (projects, chats, memory, code)', keys: [`${mod} K`] },
+        { label: 'Search code across projects', keys: [IS_MAC ? '⌘ ⇧ F' : 'Ctrl ⇧ F'] },
         { label: 'Toggle sidebar', keys: [IS_MAC ? '⌘ B' : 'Ctrl ⇧ B'] },
         { label: 'Keyboard shortcuts', keys: [`${mod} /`] },
       ],

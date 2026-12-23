@@ -13,6 +13,7 @@ import { api } from '../api.ts';
 import { relativeTime } from '../format.ts';
 import { useStore } from '../store.ts';
 import { Markdown } from './Markdown.tsx';
+import { HighlightTerms } from './Highlight.tsx';
 import { TYPE_LABEL, TypeBadge } from './MemoryPanel.tsx';
 import { SectionTitle } from './Sidebar.tsx';
 
@@ -437,7 +438,7 @@ function NewMemory() {
   );
 }
 
-function Detail({ memory }: { memory: AgentVanMemoryDTO }) {
+function Detail({ memory, terms = [] }: { memory: AgentVanMemoryDTO; terms?: string[] }) {
   const agentvan = useStore((s) => s.agentvan);
   const activate = useStore((s) => s.activate);
   const origin = useStore((s) => (memory.originSessionId ? s.sessions[memory.originSessionId] : undefined));
@@ -514,7 +515,9 @@ function Detail({ memory }: { memory: AgentVanMemoryDTO }) {
       header={
         <>
           <div className="flex items-center gap-2.5">
-            <h1 className="min-w-0 truncate font-mono text-sm font-semibold">{memory.name}</h1>
+            <h1 className="min-w-0 truncate font-mono text-sm font-semibold">
+              <HighlightTerms text={memory.name} terms={terms} />
+            </h1>
             <TypeBadge type={memory.type} />
             <span
               className={`shrink-0 rounded-full border px-2 py-px text-[11px] ${
@@ -656,9 +659,13 @@ function Detail({ memory }: { memory: AgentVanMemoryDTO }) {
         />
       ) : (
         <>
-          {memory.description && <p className="mb-4 border-l-2 border-accent pl-3 text-[13px] text-muted">{memory.description}</p>}
+          {memory.description && (
+            <p className="mb-4 border-l-2 border-accent pl-3 text-[13px] text-muted">
+              <HighlightTerms text={memory.description} terms={terms} />
+            </p>
+          )}
           <div className="text-[13px] leading-relaxed">
-            <Markdown text={memory.body || '_Empty body._'} wikiLink={wikiLink} />
+            <Markdown text={memory.body || '_Empty body._'} wikiLink={wikiLink} terms={terms} />
           </div>
 
           {current && proposal?.action !== 'archive' && (
@@ -741,7 +748,7 @@ export function AgentVanOverview() {
 }
 
 /** An AgentVan record or the new-record form in the main area. `id` is the panel ID, prefix included. */
-export function AgentVanMemoryView({ id }: { id: string }) {
+export function AgentVanMemoryView({ id, terms = [] }: { id: string; terms?: string[] }) {
   const agentvan = useStore((s) => s.agentvan);
   if (id === REVIEW && agentvan) return <ReviewPanel />;
   if (id === NEW_MEMORY) return <NewMemory />;
@@ -755,5 +762,5 @@ export function AgentVanMemoryView({ id }: { id: string }) {
       </div>
     );
   }
-  return <Detail memory={memory} />;
+  return <Detail memory={memory} terms={terms} />;
 }

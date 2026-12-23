@@ -1,4 +1,6 @@
 import { ChatView, SessionChat } from './components/ChatView.tsx';
+import { CodePreviewView } from './components/CodePreviewView.tsx';
+import { GlobalSearch } from './components/GlobalSearch.tsx';
 import { DEFAULT_ACTIVE_TAB_WINDOW_MINUTES, isActiveTab, isShellTerminal, needsAttention, type TerminalDTO } from '@agentvan/shared';
 import { type DragEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Icon } from './components/Icon.tsx';
@@ -373,7 +375,8 @@ function Workspace() {
   const activeTerminal = active?.kind === 'terminal' ? terminals[active.id] : undefined;
   const activeSession = active?.kind === 'session' ? sessions[active.id] : undefined;
   const activeFind = active?.kind === 'session' ? active.find : undefined;
-  const activeMemory = active?.kind === 'memory' ? active.id : null;
+  const activeMemory = active?.kind === 'memory' ? active : null;
+  const activeCode = active?.kind === 'code' ? active : null;
   const activeOrchestration = active?.kind === 'orchestration' ? active : null;
 
   useEffect(() => {
@@ -477,7 +480,7 @@ function Workspace() {
             : 'No active sessions';
 
   const gridTerminals = pinned ? visibleTabs.filter((t) => t.id !== pinned.id) : visibleTabs;
-  const showGrid = mode === 'grid' && visibleTabs.length > 0 && !activeSession && activeMemory === null && !activeOrchestration;
+  const showGrid = mode === 'grid' && visibleTabs.length > 0 && !activeSession && activeMemory === null && !activeOrchestration && !activeCode;
 
   const clearDrag = () => {
     setDraggedId(null);
@@ -551,8 +554,16 @@ function Workspace() {
       initialCwd={activeOrchestration.cwd}
       initialGoal={activeOrchestration.goal}
     />
+  ) : activeCode ? (
+    <CodePreviewView
+      key={activeCode.id}
+      projectPath={activeCode.projectPath}
+      relPath={activeCode.relPath}
+      line={activeCode.line}
+      query={activeCode.query}
+    />
   ) : activeMemory !== null ? (
-    <MemoryView id={activeMemory} />
+    <MemoryView id={activeMemory.id} find={activeMemory.find} />
   ) : active?.kind === 'config' ? (
     <ProjectConfigView cwd={active.id} />
   ) : activeSession && active?.kind === 'session' && active.view === 'context' ? (
@@ -565,15 +576,17 @@ function Workspace() {
     <>
       <div className={inspector ? 'hidden' : 'flex min-w-0 flex-1'}>
         {chat.sourceId ? <SessionChat key={chat.sourceId} id={chat.sourceId} useSummary={chat.useSummary} />
-          : <ChatView key={chat.draftKey ?? chat.id} id={chat.id} initialCwd={chat.cwd} />}
+          : <ChatView key={chat.draftKey ?? chat.id} id={chat.id} initialCwd={chat.cwd} initialPrompt={chat.initialPrompt} find={chat.find} />}
       </div>
       {inspector && (
         <main className="flex min-w-0 flex-1 flex-col">
-          <div className="flex h-12 shrink-0 items-center border-b border-border px-4">
-            <button onClick={() => activate(chat)} className="flex items-center gap-2 rounded-md px-2 py-1.5 text-xs font-medium text-accent hover:bg-hover">
-              <Icon name="chevron" size={14} className="rotate-180" /> Back to chat
-            </button>
-          </div>
+          {!activeCode && (
+            <div className="flex h-12 shrink-0 items-center border-b border-border px-4">
+              <button onClick={() => activate(chat)} className="flex items-center gap-2 rounded-md px-2 py-1.5 text-xs font-medium text-accent hover:bg-hover">
+                <Icon name="chevron" size={14} className="rotate-180" /> Back to chat
+              </button>
+            </div>
+          )}
           {inspector}
         </main>
       )}
@@ -850,6 +863,7 @@ export function App() {
   useEffect(() => connect(), []);
   useEffect(() => useUpdateStore.getState().init(), []);
 
+  // ⌘K / Ctrl+K opens global cross-project search from any view; ⌘⇧F / Ctrl+Shift+F opens it on Code.
   // ⌘T / Ctrl+T starts a new item in the current view.
   // ⌘W / Ctrl+W asks to close the active terminal, a second press closes it;
   // ⌘B (macOS) or Ctrl+Shift+B (non-Mac) toggles the sidebar (leaving Ctrl+B free for tmux);
@@ -860,6 +874,22 @@ export function App() {
       if (!(e.metaKey || e.ctrlKey) || e.altKey) return;
       if (document.querySelector('dialog[data-session-switcher][open]')) return;
       const key = e.key.toLowerCase();
+      if (key === 'k' && !e.shiftKey) {
+        e.preventDefault();
+        e.stopPropagation();
+        if (e.repeat) return;
+        const state = useStore.getState();
+        if (state.globalSearch) state.closeGlobalSearch();
+        else state.openGlobalSearch({ tab: 'all' });
+        return;
+      }
+      if (key === 'f' && e.shiftKey) {
+        e.preventDefault();
+        e.stopPropagation();
+        if (e.repeat) return;
+        useStore.getState().openGlobalSearch({ tab: 'code' });
+        return;
+      }
       if (key === 'b' && ((e.metaKey && !e.ctrlKey && !e.shiftKey) || (!IS_MAC && e.ctrlKey && e.shiftKey && !e.metaKey))) {
         e.preventDefault();
         e.stopPropagation();
@@ -915,6 +945,7 @@ export function App() {
       {launcher && <Launcher key={launcher.kind ?? launcher.resumeSessionId ?? `new:${launcher.note ?? ''}`} preset={launcher} />}
       {settingsTab && <SettingsDialog tab={settingsTab} />}
       {shortcutsOpen && <ShortcutsDialog onClose={() => setShortcutsOpen(false)} />}
+      <GlobalSearch />
       <UpdateNotification />
       <ReleaseNotesDialog />
       <InstallUpdateDialog />

@@ -26,6 +26,7 @@ contextBridge.exposeInMainWorld('agentvanDesktop', {
   pathForFile: (file) => webUtils.getPathForFile(file),
   pickDirectory: (defaultPath) => ipcRenderer.invoke('agentvan:pickDirectory', defaultPath),
   copy: (text) => ipcRenderer.invoke('agentvan:copy', text),
+  openFile: (projectPath, relPath, line) => ipcRenderer.invoke('agentvan:openFile', { projectPath, relPath, line }),
   setup: {
     state: () => ipcRenderer.invoke('agentvan:setup:state'),
     recheck: () => ipcRenderer.invoke('agentvan:setup:recheck'),
