@@ -8,6 +8,7 @@ import { openDb } from '../db.ts';
 import { git } from '../orchestration/workspace.ts';
 import { chatCheckouts, chatFiles, checkout, fileDiff, ReviewError } from './changes.ts';
 import { ChatService, type ChatEvent } from './service.ts';
+import { exportGit, receiveGit, HandoffGitError } from './handoffGit.ts';
 
 async function fixture(t: TestContext) {
   const temp = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'chat-tree-')));
@@ -20,6 +21,71 @@ async function fixture(t: TestContext) {
   await git(root, ['commit', '-m', 'initial']);
   return { temp, root };
 }
+
+test('Git handoff carries the net tracked diff to a clean sibling without staging or committing', async t => {
+  const { temp, root } = await fixture(t);
+  const target = path.join(temp, 'target');
+  await git(root, ['worktree', 'add', '--detach', target]);
+  await fs.writeFile(path.join(root, 'sample'), 'staged\n');
+  await fs.writeFile(path.join(root, 'new file.ts'), 'new content');
+  await git(root, ['add', '.']);
+  await fs.writeFile(path.join(root, 'sample'), 'final\n');
+  await fs.writeFile(path.join(root, 'untracked'), 'private');
+  const diff = await exportGit(root);
+  assert.doesNotMatch(diff.patch, /private|staged/);
+  assert.deepEqual(await receiveGit(target, { base: diff.base }, () => true), { applied: false });
+  assert.equal(await git(target, ['status', '--porcelain']), '');
+  await assert.rejects(receiveGit(target, { ...diff, base: 'a'.repeat(40) }, () => true), /same commit/);
+  await fs.writeFile(path.join(target, 'other'), 'untracked');
+  await assert.rejects(receiveGit(target, diff, () => true), /clean checkout/);
+  await fs.unlink(path.join(target, 'other'));
+  await assert.rejects(receiveGit(target, { ...diff, patch: diff.patch.replaceAll('sample', '../escape') }, () => true), HandoffGitError);
+  await git(target, ['update-index', '--assume-unchanged', 'sample']);
+  await assert.rejects(receiveGit(target, diff, () => true), HandoffGitError);
+  await git(target, ['update-index', '--no-assume-unchanged', 'sample']);
+  let checks = 0;
+  await assert.rejects(receiveGit(target, diff, () => ++checks < 3), HandoffGitError);
+  assert.equal(await git(target, ['status', '--porcelain']), '');
+  assert.deepEqual(await receiveGit(target, diff, () => true), { applied: true });
+  assert.equal(await fs.readFile(path.join(target, 'sample'), 'utf8'), 'final\n');
+  assert.equal(await fs.readFile(path.join(target, 'new file.ts'), 'utf8'), 'new content');
+  assert.equal(await git(target, ['diff', '--cached']), '');
+  assert.equal((await git(target, ['rev-parse', 'HEAD'])).trim(), diff.base);
+  await assert.rejects(receiveGit(target, diff, () => true), /clean checkout/);
+});
+
+test('Git handoff leaves ignored destination files alone and applies reviewed deletions', async t => {
+  const { root, temp } = await fixture(t);
+  const dest = path.join(temp, 'dest');
+  await fs.writeFile(path.join(root, '.gitignore'), 'ignored.txt\n');
+  await git(root, ['add', '.gitignore']);
+  await git(root, ['commit', '-m', 'ignore local files']);
+  await git(root, ['worktree', 'add', '--detach', dest]);
+  await fs.unlink(path.join(root, 'sample'));
+  const deleted = await exportGit(root);
+  await fs.writeFile(path.join(root, 'ignored.txt'), 'from source\n');
+  await git(root, ['add', '-f', 'ignored.txt']);
+  await fs.writeFile(path.join(dest, 'ignored.txt'), 'keep me\n');
+  await assert.rejects(receiveGit(dest, await exportGit(root), () => true), HandoffGitError);
+  assert.equal(await fs.readFile(path.join(dest, 'ignored.txt'), 'utf8'), 'keep me\n');
+  assert.equal(await fs.readFile(path.join(dest, 'sample'), 'utf8'), 'base\n');
+  assert.ok((await receiveGit(dest, deleted, () => true)).applied);
+  assert.equal(await git(dest, ['status', '--porcelain']), ' D sample\n');
+});
+
+test('Git handoff rejects nested roots, detected secrets, binary content, links and oversized changes', async t => {
+  const { root } = await fixture(t);
+  const file = path.join(root, 'sample');
+  await fs.mkdir(path.join(root, 'sub'));
+  await assert.rejects(exportGit(path.join(root, 'sub')), /root/);
+  for (const data of ['token=sensitive1234', 'binary\0data', 'x'.repeat(100000)]) {
+    await fs.writeFile(file, data);
+    await assert.rejects(exportGit(root), HandoffGitError);
+  }
+  await fs.unlink(file);
+  await fs.symlink('sub', file);
+  await assert.rejects(exportGit(root), HandoffGitError);
+});
 
 test('file mentions stay relative to the chat folder and skip ignored files and directory links', async t => {
   const { temp, root } = await fixture(t);

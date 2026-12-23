@@ -17,6 +17,7 @@ import { filesInProject } from './paths.ts';
 import { defaultMode, preferences, projectIdentity, projectRule, remember, remembered } from './preferences.ts';
 import { AnswerFiles, resolveAnswers } from './questions.ts';
 import { checkout, fileDiff } from './changes.ts';
+import { exportGit } from './handoffGit.ts';
 import { handoffPrompt, machinePrompt, workspaceStatus } from '../handoff.ts';
 import { prepareAttachments, AttachmentError, type ChatImage } from './attachments.ts';
 import { expandHome } from '../util.ts';
@@ -858,11 +859,25 @@ export class ChatService {
     return { turnId: chat.turnId, prompt: this.excerpts(id, status) };
   }
 
-  machineHandoff(id: string, visible?: (turn: ChatTurn) => Parameters<typeof machinePrompt>[0]) {
+  async machinePatch(id: string) {
+    const source = this.idleSource(id);
+    if (source.permission === 'deny-edits') throw new ChatError('Read-only chats support text handoff only.');
+    const turnId = source.turnId;
+    const diff = await exportGit(source.cwd);
+    if (this.idleSource(id).turnId !== turnId) throw new ChatError(stale);
+    return { turnId, ...diff };
+  }
+
+  private idleSource(id: string) {
     const chat = this.get(id);
     if (this.live.has(id) || !['ready', 'stopped', 'error'].includes(chat.status) ||
         this.readTurn(chat.turnId).queued?.length)
       throw new ChatError('Finish the turn and resolve queued messages before handing off.');
+    return chat;
+  }
+
+  machineHandoff(id: string, visible?: (turn: ChatTurn) => Parameters<typeof machinePrompt>[0]) {
+    const chat = this.idleSource(id);
     const turns = this.excerptTurns(id);
     const messages = visible ? turns.flatMap(visible) : this.messages(turns);
     return { turnId: chat.turnId, readOnly: chat.permission === 'deny-edits', prompt: machinePrompt(messages) };

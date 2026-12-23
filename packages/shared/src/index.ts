@@ -1295,7 +1295,7 @@ export interface HostBattery {
 
 export interface PhoneChatOptions {
   machineHandoff?: boolean;
-  projects: { id: string; name: string }[];
+  projects: { id: string; name: string; gitHandoff?: boolean }[];
   agents: { agent: ChatAgent; models: { value: string; label: string }[] }[];
   ticket: string;
 }
@@ -1436,7 +1436,7 @@ export interface MobileSettings {
     paired: number;
     subscribed: boolean;
     canContinue: boolean;
-    chatProjects: { id: string; path: string; create?: boolean; unavailable?: boolean }[];
+    chatProjects: { id: string; path: string; create?: boolean; gitHandoff?: boolean; unavailable?: boolean }[];
     projects: { id: string; path: string }[];
     reviews: { id: string; path: string }[];
   }[];

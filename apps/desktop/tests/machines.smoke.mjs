@@ -43,6 +43,10 @@ events.on('connection', (socket, req) => {
 });
 const sent = [];
 let sourceTurn = 'turn';
+let lostLaunch;
+const gitRequests = [];
+const base = 'a'.repeat(40);
+let patch = 'diff --git a/sample b/sample\n@@ -1 +1 @@\n-old\n+new\n';
 const client = machineClient(home, { isEncryptionAvailable: () => false }, async (url, init) => {
   const { pathname, hostname } = new URL(url);
   const host = hostname.split('.')[0];
@@ -56,9 +60,19 @@ const client = machineClient(home, { isEncryptionAvailable: () => false }, async
   if (pathname.endsWith('/handoff')) return Response.json({
     turnId: sourceTurn, grant: host, prompt: 'Review the draft from ' + host, readOnly: false,
   });
+  if (pathname.endsWith('/machine-patch')) return Response.json({ turnId: sourceTurn, grant: host, base, patch });
+  if (pathname === '/api/handoff-git') {
+    const data = JSON.parse(init.body);
+    gitRequests.push({ host, ...data });
+    return Response.json({ applied: !!data.patch });
+  }
   if (pathname === '/api/chats/options') return Response.json({ ticket: 'ticket', machineHandoff: true,
-    projects: [{ id: 'folder', name: 'Atlas' }], agents: [{ agent: 'codex', models: [] }] });
+    projects: [{ id: 'folder', name: 'Atlas', gitHandoff: true }], agents: [{ agent: 'codex', models: [] }] });
   if (init.method === 'POST') {
+    if (host === 'alpha' && JSON.parse(init.body).handoff && !lostLaunch) {
+      lostLaunch = init.body;
+      throw new Error('Lost chat response after applying changes');
+    }
     sent.push({ host, pathname, ...JSON.parse(init.body) });
     return Response.json({ ok: true, id });
   }
@@ -149,8 +163,32 @@ app.whenReady().then(async () => {
   await until('document.body.innerText.includes("The source changed")');
   assert.equal(sent.length, 2);
   sourceTurn = 'turn';
-  await evaluate(start + '.click()');
+  await evaluate(button('Review Git changes') + '.click()');
+  const apply = button('Apply and start');
+  await until(apply + '?.disabled === true');
+  assert.deepEqual(gitRequests, [{ host: 'alpha', ticket: 'ticket', project: 'folder', base }]);
+  const checkbox = 'document.querySelector("dialog dialog input[type=checkbox]")';
+  await evaluate(checkbox + '.click()');
+  await until(apply + '?.disabled === false');
+  if (process.env.AGENTVAN_GIT_CAPTURE) {
+    await evaluate('document.querySelector("dialog dialog footer").scrollIntoView()');
+    await wait(200);
+    fs.writeFileSync(process.env.AGENTVAN_GIT_CAPTURE, (await win.webContents.capturePage()).toPNG());
+  }
+  const originalDiff = patch;
+  patch += '+another change\n';
+  await evaluate(apply + '.click()');
+  await until('document.body.innerText.includes("Remove the diff")');
+  assert.equal(gitRequests.length, 1);
+  assert.equal(sent.length, 2);
+  patch = originalDiff;
+  await evaluate(apply + '.click()');
+  await until(button('Retry handoff') + '?.disabled === false');
+  await evaluate(button('Retry handoff') + '.click()');
   await until('document.body.innerText.includes("Response from alpha")');
+  assert.equal(gitRequests.length, 2);
+  assert.deepEqual({ host: 'alpha', pathname: '/api/chats', ...JSON.parse(lostLaunch) }, sent[2]);
+  assert.deepEqual(gitRequests[1], { host: 'alpha', ticket: 'ticket', project: 'folder', base, patch });
   assert.deepEqual(sent.slice(2), [{ host: 'alpha', pathname: '/api/chats', project: 'folder', ticket: 'ticket',
     prompt: 'Reviewed text', agent: 'codex', model: '', handoff: 'ask' }]);
   panel.send(JSON.stringify({ type: 'snapshot', sessions: [], terminals: [], episodes: [], indexing: { running: false },
@@ -168,6 +206,7 @@ app.whenReady().then(async () => {
   await until(`!!document.querySelector('select[aria-label="Destination folder"]')`);
   await choose('Destination folder', 'Atlas');
   await until(start + '?.disabled === false');
+  assert.equal(await evaluate('!!' + button('Review Git changes')), false);
   await evaluate(start + '.click()');
   await until('document.body.innerText.includes("Response from beta")');
   assert.equal(sent[3].host, 'beta');

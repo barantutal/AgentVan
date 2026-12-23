@@ -9,7 +9,7 @@ import { IOSPush, type IOSChannel, type Notification } from './iosPush.ts';
 import type { ChatSummary } from '@agentvan/shared';
 
 export const LIFETIME = 90 * 86400;
-type Project = { id: string; path: string; directory: string; create?: boolean };
+type Project = { id: string; path: string; directory: string; create?: boolean; gitHandoff?: boolean };
 type Device = {
   id: string;
   name: string;
@@ -249,10 +249,14 @@ export class Devices {
   }
 
   setChatCreation(id: string, project: string, create: boolean) {
+    return this.setChatAccess(id, project, { create });
+  }
+
+  setChatAccess(id: string, project: string, access: { create: boolean } | { gitHandoff: boolean }) {
     const device = this.active.find(d => d.id === id);
     if (!device?.chatProjects?.some(p => p.id === project && available(p))) return false;
     // Rotate the grant so disabling and re-enabling cannot revive a stale form.
-    const chatProjects = device.chatProjects.map(p => p.id === project ? { ...p, id: randomUUID(), create } : p);
+    const chatProjects = device.chatProjects.map(p => p.id === project ? { ...p, id: randomUUID(), ...access } : p);
     this.save({ ...this.data!, devices: this.active.map(d => d.id === id ?
       { ...d, chatProjects, chatWatches: d.chatWatches?.filter(w => w.grant !== project) } : d) });
     this.onAccessChanged?.();

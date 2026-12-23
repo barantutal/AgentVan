@@ -5,6 +5,7 @@ import { agents, chatAgentLabel, useAgentModels } from '../chatModels.ts';
 import { formatContext } from '../format.ts';
 import { useStore } from '../store.ts';
 import { Icon } from './Icon.tsx';
+import { ChatDiff as Diff } from './ChatDiff.tsx';
 import { handoffEvent } from './MachineHandoff.tsx';
 import { REVIEW } from './MemoryReview.tsx';
 import { ResizablePanel } from './ResizablePanel.tsx';
@@ -16,19 +17,6 @@ const title = 'mb-1 px-2 text-[11px] font-semibold uppercase tracking-wide text-
 const message = (e: unknown) => e instanceof Error ? e.message : 'Request failed.';
 const tabs = ['Changes', 'Context', 'Handoff'] as const;
 export type ChatTab = typeof tabs[number];
-
-function Diff({ text }: { text: string }) {
-  // Keep large diffs bounded in the DOM even when the file has thousands of short lines.
-  const lines = text.split('\n');
-  return <>
-    <pre className="w-max min-w-full font-mono text-[11px] leading-5">{lines.slice(0, 2000).map((line, i) => {
-      const color = line.startsWith('+') ? 'bg-done-soft text-done' : line.startsWith('-') ? 'bg-error-soft text-error'
-        : line.startsWith('@@') ? 'bg-working-soft text-working' : 'text-muted';
-      return <span key={i} className={'block px-3 ' + color}>{line || ' '}</span>;
-    })}</pre>
-    {lines.length > 2000 && <p className="p-3 text-attention">Showing the first 2,000 lines.</p>}
-  </>;
-}
 
 function Changes({ chat }: { chat: ChatSummary }) {
   const [tree, setTree] = useState<ChatChanges & { selected: string }>();

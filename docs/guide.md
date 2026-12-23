@@ -231,11 +231,22 @@ Use the desktop app to continue a task on this computer, on a paired computer or
 1. Finish or stop the current turn and resolve any queued messages. In a local chat, open **Handoff → Continue on another machine**. In **Machines**, use the machines icon beside a local chat or open a remote chat and select **Continue on another machine**.
 2. Choose a different computer, agent, model and project folder. If the agent differs from the original, check the selection before sending.
 3. Review the editable message. AgentVan uses the original request and recent conversation excerpts, up to 4,000 characters. It masks common secret patterns. Remove any remaining sensitive details and add missing context or instructions.
-4. Select **Start on destination**. AgentVan checks the source again and opens a new chat with your reviewed message. A read-only chat starts in read-only mode on the destination. Other handoffs start in Ask mode.
+4. For a message alone, select **Start on destination**. To bring code too, follow [Transfer Git changes](#transfer-git-changes) below. AgentVan checks the source again and opens a new chat with your reviewed message. A read-only chat supports text only and stays read-only on the destination. Other handoffs start in Ask mode.
 
-The original chat stays available. The handoff excludes attachments, tool logs, agent sessions, Git changes and running processes. Text you leave in the message, including any pasted code or paths, goes to the destination agent. If delivery is uncertain, check the destination before using **Retry handoff** in the same dialog.
+The original chat stays available. The handoff excludes attachments, tool logs, agent sessions and running processes. Text you leave in the message, including any pasted code or paths, goes to the destination agent. If delivery is uncertain, check the destination before using **Retry handoff** in the same dialog.
 
 Open **Machines → Overview → Recent handoffs** to revisit either chat while both are accessible. This desktop remembers up to 20 pairs of machine and chat IDs and shows up to five matching pairs. Forgetting a machine clears its links here.
+
+#### Transfer Git changes
+
+Use two existing Git checkout roots at the same commit. A clean worktree on the destination works well. Commit history, branches and untracked source files stay on the original computer. To include a new text file, stage it on the source before reviewing the diff.
+
+1. On each remote host, go to **Settings → Mobile approvals → AgentVan Desktop → Chats**. Enable **Allow Git handoff** for the exact folder. This is off by default. With Continue, the paired device can read tracked edits. With **Allow new chats** as well, it can write changes without an additional prompt on that host. Only grant this to a trusted device.
+2. In the desktop handoff dialog choose the destination folder and select **Review Git changes**. The destination must have no staged, unstaged or untracked files. The check sends the base commit ID ahead of the patch.
+3. Inspect the whole diff for sensitive content, deletions and edits unrelated to the chat. It combines the staged and unstaged changes against HEAD. AgentVan accepts up to 50 regular text files and 96 KiB of diff. Unsupported changes such as binary files, symlinks, permission changes and detected secrets block the entire transfer. You can still send just the message.
+4. Check the box naming the destination, then select **Apply and start**. AgentVan compares the source with your preview and checks the destination again. It applies the changes before starting the agent. Existing files have unstaged edits and new files appear as untracked. Neither computer gets a new commit.
+
+Avoid concurrent edits during the transfer. If the connection drops, inspect the destination with `git status` and `git diff` and check for new files. Applied changes remain there even if chat creation fails. After a confirmed apply, **Retry handoff** retries only the chat.
 
 ---
 

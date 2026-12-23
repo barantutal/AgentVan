@@ -1,5 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { filesInProject } from '../chat/paths.ts';
+import { HandoffGitError, receiveGit } from '../chat/handoffGit.ts';
+import type { HandoffGit } from '@agentvan/shared';
 import { PassThrough } from 'node:stream';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import type { TaskDeps } from './tasks.ts';
@@ -81,7 +83,7 @@ export function chatRoutes(api: FastifyInstance, chats: ChatService | undefined,
     for (const stream of streams) stream.end();
   });
 
-  const forms = new Map<string, PhoneChatOptions & { expires: number }>();
+  const forms = new Map<string, PhoneChatOptions & { expires: number; applied?: boolean }>();
   // One receipt per device covers an ambiguous POST without retaining prompt text.
   const receipts = new Map<string, { ticket: string; hash: string; id: string; expires: number }>();
   const creatable = (device?: Device) =>
@@ -97,7 +99,8 @@ export function chatRoutes(api: FastifyInstance, chats: ChatService | undefined,
     const agents = enabled.map(agent => ({
       agent, models: (agent === 'claude-code' ? MODEL_CHOICES : agent === 'antigravity' ? antigravity ?? [] : codex ?? []).map(({ value, label }) => ({ value, label })),
     }));
-    const projects = projectNames(creatable(identify(req)));
+    const grants = creatable(identify(req));
+    const projects = projectNames(grants).map((p, i) => ({ ...p, gitHandoff: grants[i]?.gitHandoff }));
     const ticket = randomUUID();
     for (const [id, form] of forms) if (form.expires <= Date.now()) forms.delete(id);
     for (const [id, receipt] of receipts) if (receipt.expires <= Date.now()) receipts.delete(id);
@@ -112,6 +115,25 @@ export function chatRoutes(api: FastifyInstance, chats: ChatService | undefined,
       if (!identify(req)) return reply.code(401).send({ error: 'Pair this device.' });
     },
   };
+  api.post<{ Body: HandoffGit & { ticket: string; project: string } }>('/handoff-git',
+    { ...upload, bodyLimit: 256 * 1024 }, async (req, reply) => {
+      const { ticket, project, patch } = req.body ?? {};
+      const device = identify(req)!;
+      const grant = creatable(device).find(p => p.id === project && p.gitHandoff);
+      if (!grant) return reply.code(403).send({ error: 'Check Git handoff access.' });
+      const form = forms.get(device.id);
+      const authorized = () => !reply.raw.destroyed && forms.get(device.id) === form && !!form &&
+        form.expires > Date.now() && creatable(identify(req)).some(p => p.id === project && p.gitHandoff);
+      if (!form || form.ticket !== ticket || form.applied || !form.projects.some(p => p.id === project && p.gitHandoff) || !authorized())
+        return reply.code(409).send({ error: 'Prepare a new handoff.' });
+      if (patch !== undefined) form.applied = true;
+      try { return await receiveGit(grant.path, req.body, authorized); }
+      catch (err) {
+        if (err instanceof HandoffGitError) return reply.code(422).send({ error: err.message });
+        throw err;
+      }
+    });
+
   type Start = { ticket: string; project: string; agent: string; model: string; prompt: string; attachments?: ChatAttachment[];
     handoff?: 'ask' | 'deny-edits' };
   api.post<{ Body: Start }>('/chats', upload, async (req, reply) => {
@@ -180,6 +202,22 @@ export function chatRoutes(api: FastifyInstance, chats: ChatService | undefined,
         !devices.watchChat(current.device.id, current.chat.id, current.grant.id, req.body.enabled))
       return reply.code(409).send({ error: 'Enable notifications under More first.' });
     return { ok: true };
+  });
+
+  api.get<{ Params: { id: string } }>('/chat/:id/machine-patch', async (req, reply) => {
+    const current = resolve(req, req.params.id);
+    if (!chats || !current?.device.canContinue || !current.grant.gitHandoff)
+      return reply.code(403).send({ error: 'Check Git handoff access.' });
+    try {
+      const data = await chats.machinePatch(current.chat.id);
+      const latest = resolve(req, req.params.id);
+      if (!latest?.device.canContinue || latest.grant.id !== current.grant.id || !latest.grant.gitHandoff)
+        return reply.code(403).send({ error: 'Check Git handoff access.' });
+      return { ...data, grant: latest.grant.id };
+    } catch (err) {
+      if (err instanceof HandoffGitError || err instanceof ChatError) return reply.code(422).send({ error: err.message });
+      throw err;
+    }
   });
 
   api.get<{ Params: { id: string } }>('/chat/:id/handoff', async (req, reply) => {
