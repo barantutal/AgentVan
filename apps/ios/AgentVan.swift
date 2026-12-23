@@ -1,3 +1,4 @@
+import ActivityKit
 import SwiftUI
 import WebKit
 import WidgetKit
@@ -84,6 +85,10 @@ private final class Connection: NSObject, ObservableObject, WKNavigationDelegate
     private var registration: Task<Void, Never>?
     @Published var paired = false
     @Published var alertsEnabled = UserDefaults.standard.bool(forKey: "foregroundAlerts")
+    @Published private(set) var liveActivitiesEnabled = UserDefaults.standard.bool(forKey: "liveActivities")
+    @Published var liveActivityUnavailable = false
+    private typealias ChatActivity = Activity<ChatActivityAttributes>
+    private var liveActivity: ChatActivity?
     private var lastAlert = 0
     @Published private(set) var widgetRequest: Double?
     private var pendingPage: URL?
@@ -112,6 +117,8 @@ private final class Connection: NSObject, ObservableObject, WKNavigationDelegate
         }
         if !demo {
             PushDelegate.connection = self
+            liveActivity = ChatActivity.activities.first
+            if origin == nil || !liveActivitiesEnabled { setLiveActivities(false) }
             if PushRelay.available, UserDefaults.standard.string(forKey: "pushServer") == origin?.absoluteString,
                origin != nil, let saved = PushRelay.saved {
                 channel = saved
@@ -280,10 +287,60 @@ private final class Connection: NSObject, ObservableObject, WKNavigationDelegate
     }
 
     func checkPermission() async {
+        if !isDemo, liveActivitiesEnabled, !ActivityAuthorizationInfo().areActivitiesEnabled {
+            setLiveActivities(false)
+        }
         guard pushEnabled else { return }
         let settings = await UNUserNotificationCenter.current().notificationSettings()
         if settings.authorizationStatus == .denied && pushEnabled {
             if paired { await disablePush() } else { clearPush() }
+        }
+    }
+
+    func setLiveActivities(_ enabled: Bool) {
+        guard !isDemo else { return }
+        if enabled {
+            guard paired else { return }
+            guard ActivityAuthorizationInfo().areActivitiesEnabled else {
+                liveActivityUnavailable = true
+                return
+            }
+        }
+        liveActivitiesEnabled = enabled
+        UserDefaults.standard.set(enabled, forKey: "liveActivities")
+        if enabled {
+            Task { await refresh() }
+        } else {
+            endLiveActivity()
+        }
+    }
+
+    private func endLiveActivity() {
+        guard let activity = liveActivity else { return }
+        liveActivity = nil
+        Task { await activity.end(nil, dismissalPolicy: .immediate) }
+    }
+
+    private func syncLiveActivity(_ summary: ActivitySummary) async {
+        guard liveActivitiesEnabled, paired, !isDemo else { return }
+        guard summary.hasActivity else {
+            endLiveActivity()
+            return
+        }
+        guard summary.isFresh(at: Date()), UIApplication.shared.applicationState == .active else { return }
+        let content = ActivityContent(state: summary, staleDate: summary.expires)
+        if let activity = liveActivity {
+            // After a swipe to dismiss, wait for idle before starting another activity.
+            guard activity.activityState == .active || activity.activityState == .stale,
+                  summary.shouldRefresh(activity.content.state) else { return }
+            await activity.update(content)
+        } else {
+            do {
+                liveActivity = try ChatActivity.request(attributes: ChatActivityAttributes(), content: content)
+            } catch {
+                setLiveActivities(false)
+                liveActivityUnavailable = true
+            }
         }
     }
 
@@ -323,6 +380,7 @@ private final class Connection: NSObject, ObservableObject, WKNavigationDelegate
 
     private func clearPairing() {
         clearPush()
+        setLiveActivities(false)
         widgetRequest = nil
         paired = false
         lastAlert = 0
@@ -392,7 +450,7 @@ private final class Connection: NSObject, ObservableObject, WKNavigationDelegate
         let previous = ActivitySummary.latest
         if text == "null" {
             widgetRequest = nil
-            if paired || alertsEnabled || pushEnabled { clearPairing() }
+            if paired || alertsEnabled || pushEnabled || liveActivitiesEnabled { clearPairing() }
             rows = []
             if previous != nil {
                 ActivitySummary.latest = nil
@@ -415,11 +473,12 @@ private final class Connection: NSObject, ObservableObject, WKNavigationDelegate
         }
         present(state.alert)
         rows = state.rows
-        if requested || previous?.waiting != state.waiting || previous?.working != state.working ||
-            state.updated - (previous?.updated ?? 0) >= 60000 {
-            ActivitySummary.latest = ActivitySummary(updated: state.updated, working: state.working, waiting: state.waiting)
+        let summary = ActivitySummary(updated: state.updated, working: state.working, waiting: state.waiting)
+        if requested || summary.shouldRefresh(previous) {
+            ActivitySummary.latest = summary
             WidgetCenter.shared.reloadAllTimelines()
         }
+        await syncLiveActivity(summary)
     }
 
     func open(_ id: UUID) {
@@ -576,6 +635,8 @@ private struct Home: View {
                             Menu {
                                 Text(connection.origin?.host ?? "")
                                 if connection.paired {
+                                    Toggle("Live Activities", isOn: Binding(get: { connection.liveActivitiesEnabled },
+                                        set: connection.setLiveActivities))
                                     if connection.pushSupported || connection.pushEnabled {
                                         Toggle("Push notifications", isOn: Binding(get: { connection.pushEnabled },
                                             set: { value in
@@ -598,6 +659,11 @@ private struct Home: View {
                 }
                 .alert("Open an editable chat message first.", isPresented: $connection.needsComposer) {
                     Button("OK", role: .cancel) {}
+                }
+                .alert("Live Activities unavailable", isPresented: $connection.liveActivityUnavailable) {
+                    Button("OK", role: .cancel) {}
+                } message: {
+                    Text("Check that Live Activities are allowed for AgentVan in Settings, then try again.")
                 }
                 .alert("Enable push notifications?", isPresented: $pushConsent) {
                     Button("Enable") { Task { await connection.enablePush() } }

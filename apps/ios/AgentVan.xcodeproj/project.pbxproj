@@ -39,7 +39,7 @@
 		000000000000000000000002 /* Files */ = {
 			isa = PBXGroup;
 			sourceTree = "<group>";
-			children = (000000000000000000000007 /* AgentVan.swift */, 000000000000000000000040 /* PushRelay.swift */, 000000000000000000000042 /* AgentVan.entitlements */, 000000000000000000000008 /* Shared.swift */, 000000000000000000000009 /* ActivityWidget.swift */, 00000000000000000000000A /* AgentVan.plist */, 00000000000000000000000B /* ActivityWidget.plist */, 00000000000000000000000C /* Shared.entitlements */, 000000000000000000000021 /* Signing.xcconfig */, 000000000000000000000022 /* AppIcon.icon */, 000000000000000000000023 /* Assets.xcassets */, 000000000000000000000029 /* PrivacyInfo.xcprivacy */, 00000000000000000000002A /* Widget privacy */, 000000000000000000000037 /* DemoUITests.swift */, 000000000000000000000003 /* Products */,);
+			children = (000000000000000000000007 /* AgentVan.swift */, 000000000000000000000040 /* PushRelay.swift */, 000000000000000000000042 /* AgentVan.entitlements */, 000000000000000000000008 /* Shared.swift */, 000000000000000000000009 /* ActivityWidget.swift */, 00000000000000000000000A /* AgentVan.plist */, 00000000000000000000000B /* ActivityWidget.plist */, 00000000000000000000000C /* Shared.entitlements */, 000000000000000000000021 /* Signing.xcconfig */, 000000000000000000000022 /* AppIcon.icon */, 000000000000000000000023 /* Assets.xcassets */, 000000000000000000000029 /* PrivacyInfo.xcprivacy */, 00000000000000000000002A /* Widget privacy */, 000000000000000000000037 /* DemoUITests.swift */, 000000000000000000000043 /* ActivitySummaryTests.swift */, 000000000000000000000003 /* Products */,);
 		};
 		000000000000000000000021 /* Signing.xcconfig */ = {
 			isa = PBXFileReference;
@@ -80,7 +80,10 @@
 			name = Release;
 			buildSettings = { PRODUCT_NAME = "$(TARGET_NAME)"; GENERATE_INFOPLIST_FILE = YES; PRODUCT_BUNDLE_IDENTIFIER = "$(AGENTVAN_BUNDLE).uitests"; TEST_TARGET_NAME = AgentVan; };
 		};
-		000000000000000000000035 /* UI test sources */ = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (000000000000000000000036,); runOnlyForDeploymentPostprocessing = 0; };
+		000000000000000000000035 /* UI test sources */ = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (000000000000000000000036, 000000000000000000000044, 000000000000000000000045,); runOnlyForDeploymentPostprocessing = 0; };
+		000000000000000000000043 /* ActivitySummaryTests.swift */ = {isa = PBXFileReference; path = ActivitySummaryTests.swift; sourceTree = "<group>"; lastKnownFileType = sourcecode.swift; };
+		000000000000000000000044 /* ActivitySummaryTests.swift */ = {isa = PBXBuildFile; fileRef = 000000000000000000000043; };
+		000000000000000000000045 /* Shared.swift */ = {isa = PBXBuildFile; fileRef = 000000000000000000000008; };
 		000000000000000000000036 /* DemoUITests.swift */ = {isa = PBXBuildFile; fileRef = 000000000000000000000037; };
 		000000000000000000000037 /* DemoUITests.swift */ = {isa = PBXFileReference; path = DemoUITests.swift; sourceTree = "<group>"; lastKnownFileType = sourcecode.swift; };
 		000000000000000000000038 /* App dependency */ = {isa = PBXTargetDependency; target = 000000000000000000000004; targetProxy = 000000000000000000000039; };

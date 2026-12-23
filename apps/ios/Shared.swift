@@ -1,6 +1,11 @@
+import ActivityKit
 import Foundation
 
-struct ActivitySummary: Codable {
+struct ChatActivityAttributes: ActivityAttributes {
+    typealias ContentState = ActivitySummary
+}
+
+struct ActivitySummary: Codable, Hashable {
     let updated: Double
     let working: Int
     let waiting: Int
@@ -19,7 +24,14 @@ struct ActivitySummary: Codable {
     }
     var date: Date { Date(timeIntervalSince1970: updated / 1000) }
     var expires: Date { date.addingTimeInterval(15 * 60) }
+    var hasActivity: Bool { working > 0 || waiting > 0 }
     func isFresh(at now: Date) -> Bool { date <= now && now < expires }
+
+    func shouldRefresh(_ previous: Self?) -> Bool {
+        guard let previous else { return true }
+        return working != previous.working || waiting != previous.waiting ||
+            updated - previous.updated >= 60_000
+    }
 }
 
 func mobileOrigin(_ raw: String) -> URL? {
