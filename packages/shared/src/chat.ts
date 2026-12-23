@@ -138,6 +138,30 @@ export interface ChatFileChange {
   diff: string;
 }
 
+export type ChatSubagentStatus = 'running' | 'completed' | 'failed' | 'stopped';
+
+export interface ChatSubagent {
+  /** Stable identifier within the chat turn (tool call ID, task ID, or child session UUID). */
+  id: string;
+  /** Provider transcript/session ID on disk when distinct from `id` (e.g. Antigravity child UUID, Claude agentId). */
+  childId?: string;
+  /** Short role or subagent type (e.g. "general-purpose", "research", "@reviewer"). */
+  role: string;
+  /** Brief task description or initial prompt summary. */
+  description?: string;
+  /** Most recent live action (e.g. "Reading OAuthServerRegistration.cs"). */
+  activity?: string;
+  status: ChatSubagentStatus;
+  startedAt: string;
+  endedAt?: string;
+  /** Model reported for this subagent, when available. */
+  model?: string;
+  /** Token count reported for this subagent, when available. */
+  tokens?: number;
+  /** Number of live transcript updates captured so far (triggers refresh when viewing this subagent). */
+  itemCount?: number;
+}
+
 export interface ChatTurn {
   id: string;
   claudeProfile?: ChatToolProfile;
@@ -147,6 +171,7 @@ export interface ChatTurn {
   effort?: string;
   fast?: boolean;
   items: TranscriptItem[];
+  subagents?: ChatSubagent[];
   /** Last messages at the fork point, for display only. */
   history?: PhoneMessage[];
   attachments?: ChatFileInfo[];
@@ -163,7 +188,14 @@ export interface ChatSlashCommand {
 
 export interface ChatSubagentTranscript {
   childId: string;
+  role?: string;
+  description?: string;
+  activity?: string;
+  status?: ChatSubagentStatus;
+  startedAt?: string;
+  endedAt?: string;
   model?: string;
+  tokens?: number;
   items: TranscriptItem[];
 }
 

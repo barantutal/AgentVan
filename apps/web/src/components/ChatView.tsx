@@ -1,13 +1,15 @@
 import { codexAgentsEnabled, phoneChatRestriction, type AgentModelChoice, type ChatSlashCommand, type ChatSubagentTranscript, type ChatToolProfile, type SessionChatPreview, type ChatAgent, type ChatAnswer, type ChatCommand, type ChatPermission, type ChatFrame, type ChatRequest, type ChatSummary, type ChatTurn } from '@agentvan/shared';
-import { memo, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { api, ApiError, wsUrl } from '../api.ts';
 import { activityLabel, chatStatusLabel, groupActivity, toolTitle } from '../chatActivity.ts';
+import { collectChatSubagents } from '../chatSubagents.ts';
 import { chatDefaults, chatToolProfile } from '../newSession.ts';
 import { agents, chatAgentLabel, chatEffort, effortChoices, effortLabel, useAgentModels } from '../chatModels.ts';
 import { EarlierMessages, OriginalSession, SourceEditor, type SessionDraft } from './SessionChat.tsx';
 import { sessionTitle } from '../format.ts';
 import { newChatPane, useStore } from '../store.ts';
 import { AttachButton, CheckoutPicker, ChatTools, DraftFiles, PermissionPicker, useAttachments } from './ChatComposer.tsx';
+import { ChatSubagentBar, SubagentContextView } from './ChatSubagents.tsx';
 import { ChatPanel, ChatShell, type ChatTab } from './ChatWorkspace.tsx';
 import { Icon } from './Icon.tsx';
 import { AgentLogo } from './AgentLogo.tsx';
@@ -106,14 +108,40 @@ function SubagentDetails({ chatId, childId }: { chatId: string; childId: string 
   </div>;
 }
 
-function ToolDetails({ item, chatId }: { item: Extract<ChatTurn['items'][number], { kind: 'tool' }>; chatId?: string }) {
+function ToolDetails({
+  item,
+  chatId,
+  onOpenSubagent,
+}: {
+  item: Extract<ChatTurn['items'][number], { kind: 'tool' }>;
+  chatId?: string;
+  onOpenSubagent?: (subagentId: string) => void;
+}) {
   const [open, setOpen] = useState(false);
   return (
     <details open={open} onToggle={e => setOpen(e.currentTarget.open)} className="mx-3 rounded-lg border border-border bg-bg text-xs text-muted">
-      <summary className="cursor-pointer truncate px-3 py-2 font-medium">
-        {item.status && <span className={'mr-2 ' + (['Completed', 'Applied'].includes(item.status) ? 'text-done' : 'text-attention')}>{item.status}</span>}
-        {item.name} <span className="ml-2 font-mono font-normal text-faint">{toolTitle(item)}</span>
-        {item.subagentId && <span className="ml-2 rounded bg-raised px-1.5 py-0.5 text-[10.5px] font-normal text-accent">Subagent work</span>}
+      <summary className="flex cursor-pointer items-center gap-2 px-3 py-2 font-medium">
+        <span className="min-w-0 flex-1 truncate">
+          {item.status && <span className={'mr-2 ' + (['Completed', 'Applied'].includes(item.status) ? 'text-done' : 'text-attention')}>{item.status}</span>}
+          {item.name} <span className="ml-2 font-mono font-normal text-faint">{toolTitle(item)}</span>
+        </span>
+        {item.subagentId && (
+          onOpenSubagent ? (
+            <button
+              type="button"
+              onClick={e => {
+                e.preventDefault();
+                e.stopPropagation();
+                onOpenSubagent(item.subagentId!);
+              }}
+              className="shrink-0 rounded bg-raised px-2 py-0.5 text-[10.5px] font-medium text-accent hover:bg-hover"
+            >
+              Open context →
+            </button>
+          ) : (
+            <span className="shrink-0 rounded bg-raised px-1.5 py-0.5 text-[10.5px] font-normal text-accent">Subagent work</span>
+          )
+        )}
       </summary>
       <pre className="overflow-x-auto whitespace-pre-wrap break-all border-t border-border p-3">{item.files?.join('\n') || item.summary || item.name}</pre>
       {open && item.subagentId && chatId && <SubagentDetails chatId={chatId} childId={item.subagentId} />}
@@ -131,7 +159,19 @@ function turnModelBadge(turn: ChatTurn, previous: ChatTurn | undefined, models: 
   ].filter(Boolean).join(' · ');
 }
 
-const Turn = memo(function Turn({ turn, quote, chatId, modelBadge }: { turn: ChatTurn; quote: React.RefObject<(source: string) => void>; chatId?: string; modelBadge?: string }) {
+const Turn = memo(function Turn({
+  turn,
+  quote,
+  chatId,
+  modelBadge,
+  onOpenSubagent,
+}: {
+  turn: ChatTurn;
+  quote: React.RefObject<(source: string) => void>;
+  chatId?: string;
+  modelBadge?: string;
+  onOpenSubagent?: (subagentId: string) => void;
+}) {
   return (
     <article className="space-y-3">
       {turn.history && <EarlierMessages messages={turn.history} />}
@@ -162,7 +202,7 @@ const Turn = memo(function Turn({ turn, quote, chatId, modelBadge }: { turn: Cha
           </ol>
         </details>
       ) : item.kind === 'tool' ? (
-        <ToolDetails key={item.id} item={item} chatId={chatId} />
+        <ToolDetails key={item.id} item={item} chatId={chatId} onOpenSubagent={onOpenSubagent} />
       ) : item.kind === 'marker' && item.responses ? (
         <section key={item.id} aria-label="Question history" className="mx-3 divide-y divide-border rounded-xl border border-border bg-bg px-4 text-[13px]">
           {item.responses.map((r, index) => <div className="space-y-1 py-3 wrap-anywhere" key={index}>
@@ -347,7 +387,30 @@ export function ChatView({ id, origin, initialCwd }: { id: string; origin?: Sess
   const input = useRef<HTMLTextAreaElement>(null);
   const [tab, setTab] = useState<ChatTab>();
   const [shell, setShell] = useState(false);
+  const [activeSubagentId, setActiveSubagentId] = useState<string | null>(null);
+  useEffect(() => { setActiveSubagentId(null); }, [id]);
   const chat = data?.chat;
+  const subagents = useMemo(() => collectChatSubagents(data?.turns ?? []), [data?.turns]);
+  const activeSubagent = activeSubagentId
+    ? subagents.find(s => s.id === activeSubagentId || s.childId === activeSubagentId)
+    : undefined;
+  useEffect(() => {
+    if (!activeSubagent) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      const target = e.target as HTMLElement | null;
+      if (target && (target.tagName === 'TEXTAREA' || target.tagName === 'INPUT' || target.isContentEditable)) return;
+      setActiveSubagentId(null);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [activeSubagent]);
+  const subagentsRef = useRef(subagents);
+  subagentsRef.current = subagents;
+  const openSubagent = useRef((subId: string) => {
+    const match = subagentsRef.current.find(s => s.id === subId || s.childId === subId);
+    if (match) setActiveSubagentId(match.id);
+  }).current;
   const pending = data?.pending;
   const questionDrafts = useRef(new Map<string, QuestionDraft>());
   useEffect(() => { questionDrafts.current.clear(); }, [chat?.turnId]);
@@ -458,6 +521,7 @@ export function ChatView({ id, origin, initialCwd }: { id: string; origin?: Sess
         input.current?.focus();
       } else if (cmd.action === 'create' || cmd.action === 'send') {
         pinned.current = true;
+        setActiveSubagentId(null);
         draft.clear();
         setMode(undefined);
         setTools(undefined);
@@ -538,6 +602,14 @@ export function ChatView({ id, origin, initialCwd }: { id: string; origin?: Sess
           </div>}
         </header>
         {id || origin ? (
+          activeSubagent && chat ? (
+            <SubagentContextView
+              chatId={chat.id}
+              subagent={activeSubagent}
+              columnClass={column}
+              onBack={() => setActiveSubagentId(null)}
+            />
+          ) : (
           <div ref={scroller} onScroll={e => {
             const el = e.currentTarget;
             pinned.current = el.scrollHeight - el.scrollTop - el.clientHeight < 56;
@@ -551,6 +623,7 @@ export function ChatView({ id, origin, initialCwd }: { id: string; origin?: Sess
                   quote={quote}
                   chatId={chat?.id}
                   modelBadge={turnModelBadge(turn, index > 0 ? data.turns[index - 1] : undefined, models)}
+                  onOpenSubagent={subagents.length ? openSubagent : undefined}
                 />
               ))}
               {id && <div role="status" className="flex items-center gap-2 px-3 text-xs text-muted">
@@ -559,6 +632,7 @@ export function ChatView({ id, origin, initialCwd }: { id: string; origin?: Sess
               </div>}
             </div>
           </div>
+          )
         ) : (
           <div className={column + ' flex flex-1 flex-col justify-end pb-5 pt-8'}>
             <div className="mb-3 flex items-center gap-2 text-sm font-semibold text-accent"><AgentLogo agent={agent} size={22} /> {label}</div>
@@ -584,6 +658,13 @@ export function ChatView({ id, origin, initialCwd }: { id: string; origin?: Sess
           {connected && !installed && <p className="mb-2 text-xs text-attention">Restart AgentVan to enable the new agent selector.</p>}
           {!available(agent) && <p role="alert" className="mb-2 text-xs text-error">Install {label} and restart AgentVan to use this agent.</p>}
           {missingSession && <button className={button + ' mb-2'} onClick={() => open('')}>Start a new chat</button>}
+          {chat && subagents.length > 0 && (
+            <ChatSubagentBar
+              subagents={subagents}
+              selectedId={activeSubagent?.id ?? null}
+              onSelect={setActiveSubagentId}
+            />
+          )}
           {pending && chat && <>
             <p role="status" className="mb-2 px-1 text-xs text-muted">
               {pending.tool === 'AskUserQuestion' ? pending.blocking === false ? 'Question · Work can continue' : 'Waiting for your answer' : 'Waiting for approval'}

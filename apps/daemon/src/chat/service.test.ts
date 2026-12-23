@@ -1022,3 +1022,99 @@ test('in-chat model, reasoning effort and speed switching works across Claude, C
   assert.equal(turns[1]?.effort, 'medium');
   assert.equal(turns[1]?.fast, undefined);
 });
+
+test('ChatService tracks live Claude and Antigravity subagents, exposes live context and closes them when the turn ends', async t => {
+  const brainDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agentvan-sub-brain-'));
+  const projectsDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agentvan-sub-claude-'));
+  const db = openDb(':memory:');
+  const calls: { emit: (event: ChatEvent) => void }[] = [];
+  const provider: ChatProvider = (_chat, _resume, _text, emit) => {
+    calls.push({ emit });
+    return { interrupt() {}, close() {} };
+  };
+  const service = new ChatService(db, { 'claude-code': provider, antigravity: provider }, () => {}, undefined, undefined, brainDir, projectsDir);
+  t.after(() => {
+    service.close();
+    db.close();
+    fs.rmSync(brainDir, { recursive: true, force: true });
+    fs.rmSync(projectsDir, { recursive: true, force: true });
+  });
+
+  // 1. Claude Code live subagent with streaming items and tokens
+  const claude = service.command({ action: 'create', agent: 'claude-code', model: 'opus', cwd: process.cwd(), text: 'audit', turnId: randomUUID() });
+  calls[0]!.emit({
+    type: 'subagent',
+    id: 'toolu_1',
+    childId: 'a123',
+    role: 'general-purpose',
+    description: 'Audit auth',
+    activity: 'Reading OAuthServerRegistration.cs',
+    status: 'running',
+    tokens: 12000,
+    item: { kind: 'user', text: 'Inspect OAuthServerRegistration.cs' },
+  });
+  calls[0]!.emit({
+    type: 'subagent',
+    id: 'toolu_1',
+    activity: 'Reading OAuthServerRegistration.cs',
+    tokens: 24500,
+    item: { kind: 'tool', key: 'r1', name: 'Read', detail: 'OAuthServerRegistration.cs' },
+  });
+  calls[0]!.emit({
+    type: 'subagent',
+    id: 'toolu_1',
+    item: { kind: 'assistant', text: 'Found two handlers.' },
+  });
+
+  const liveTranscript = await service.subagentTranscript(claude.id, 'toolu_1');
+  assert.equal(liveTranscript.role, 'general-purpose');
+  assert.equal(liveTranscript.status, 'running');
+  assert.equal(liveTranscript.tokens, 24500);
+  assert.equal(liveTranscript.items.length, 3);
+
+  // Unowned subagent IDs remain rejected
+  await assert.rejects(() => service.subagentTranscript(claude.id, 'toolu_other'), ChatError);
+
+  // Finishing the turn automatically marks running subagents completed and retains cached transcript
+  calls[0]!.emit({ type: 'end' });
+  const finishedTurn = service.page(claude.id).turns[0]!;
+  assert.equal(finishedTurn.subagents?.[0]?.status, 'completed');
+  assert.ok(finishedTurn.subagents?.[0]?.endedAt);
+
+  const afterEnd = await service.subagentTranscript(claude.id, 'toolu_1');
+  assert.equal(afterEnd.status, 'completed');
+  assert.equal(afterEnd.items.length, 3);
+
+  // 2. Antigravity live subagent falls back to live tool calls before disk exists, then prefers disk transcript
+  const agy = service.command({ action: 'create', agent: 'antigravity', model: '', cwd: process.cwd(), text: 'explore', turnId: randomUUID() });
+  const childId = randomUUID();
+  calls[1]!.emit({
+    type: 'subagent',
+    id: childId,
+    childId,
+    role: 'research',
+    activity: 'Grepping ItemsController.cs',
+    status: 'running',
+    item: { kind: 'tool', key: 'g1', name: 'Grep', detail: 'ItemsController.cs' },
+  });
+
+  const liveAgy = await service.subagentTranscript(agy.id, childId);
+  assert.equal(liveAgy.items.length, 1);
+  assert.equal(liveAgy.items[0]?.kind, 'tool');
+
+  const logsDir = path.join(brainDir, childId, '.system_generated', 'logs');
+  fs.mkdirSync(logsDir, { recursive: true });
+  fs.writeFileSync(
+    path.join(logsDir, 'transcript_full.jsonl'),
+    [
+      JSON.stringify({ step_index: 1, type: 'USER_INPUT', source: 'USER', content: '<USER_REQUEST>Grep events</USER_REQUEST>' }),
+      JSON.stringify({ step_index: 2, type: 'PLANNER_RESPONSE', model: 'gemini-4-neon', input_tokens: 9000, cache_read_tokens: 1000, content: 'Done.' }),
+    ].join('\n') + '\n',
+  );
+
+  const diskAgy = await service.subagentTranscript(agy.id, childId);
+  assert.equal(diskAgy.model, 'gemini-4-neon');
+  assert.equal(diskAgy.tokens, 10000);
+  assert.equal(diskAgy.items.length, 2);
+  calls[1]!.emit({ type: 'end' });
+});

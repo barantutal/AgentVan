@@ -2,13 +2,16 @@ import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { createInterface } from 'node:readline';
 import type { ChatRequest, ChatSummary, ChatToolProfile } from '@agentvan/shared';
-import type { ChatProvider } from '../../chat/service.ts';
+import type { ChatImage } from '../../chat/attachments.ts';
+import type { ChatEvent, ChatProvider } from '../../chat/service.ts';
 import { chatQuestions } from '../../chat/questions.ts';
+import { firstLine, formatSubagentActivity } from '../../chat/subagents.ts';
 import { describeRequest } from './hooks.ts';
 
 const core = ['Bash', 'WebFetch', 'WebSearch'];
 const agents = ['Agent', 'Task']; // The CLI can report Agent as Task on the wire.
 type Context = Pick<ChatSummary, 'cwd' | 'claudeProfile' | 'permission'>;
+type Send = (data: object) => void;
 
 function profile(chat: Context): ChatToolProfile {
   return chat.permission === 'deny-edits' ? 'files' : chat.claudeProfile ?? 'files';
@@ -75,6 +78,340 @@ export function claudeChatArgs(
   ];
 }
 
+interface TrackedSubagent {
+  tokens: number;
+  seenUsageIds: Set<string>;
+}
+
+function usageTokenSum(usage: any): number {
+  if (!usage || typeof usage !== 'object') return 0;
+  return (
+    (typeof usage.input_tokens === 'number' ? usage.input_tokens : 0) +
+    (typeof usage.output_tokens === 'number' ? usage.output_tokens : 0) +
+    (typeof usage.cache_read_input_tokens === 'number' ? usage.cache_read_input_tokens : 0) +
+    (typeof usage.cache_creation_input_tokens === 'number' ? usage.cache_creation_input_tokens : 0)
+  );
+}
+
+export function claudeProtocol(
+  chat: Pick<ChatSummary, 'id' | 'cwd' | 'claudeProfile' | 'permission'>,
+  text: string,
+  send: Send,
+  emit: (event: ChatEvent) => void,
+  images: ChatImage[] = [],
+) {
+  const init = randomUUID();
+  const stop = randomUUID();
+  let started = false;
+  let stopping = false;
+  let acknowledged = false;
+  let result = false;
+  let ended = false;
+  let streamed = false;
+  const edits = new Map<string, string>();
+  const pending = new Set<string>();
+  const subagents = new Map<string, TrackedSubagent>();
+  const taskToSubagent = new Map<string, string>();
+  const childStreamed = new Set<string>();
+  let ownsImage: ((file: string) => boolean) | undefined;
+
+  const end = (error?: string) => {
+    if (ended) return;
+    ended = true;
+    emit({ type: 'end', error });
+  };
+
+  const ensureSubagent = (id: string): TrackedSubagent => {
+    let entry = subagents.get(id);
+    if (!entry) {
+      entry = { tokens: 0, seenUsageIds: new Set() };
+      subagents.set(id, entry);
+    }
+    return entry;
+  };
+
+  const resolveSubagentId = (toolUseId: unknown, taskId: unknown): string | undefined => {
+    const toolId = typeof toolUseId === 'string' && toolUseId.trim() ? toolUseId.trim() : undefined;
+    const tId = typeof taskId === 'string' && taskId.trim() ? taskId.trim() : undefined;
+    if (toolId) {
+      if (tId) taskToSubagent.set(tId, toolId);
+      return toolId;
+    }
+    if (tId) return taskToSubagent.get(tId) ?? tId;
+  };
+
+  // Only the version-dependent wire format is dynamic. Project it to typed, bounded UI events.
+  function receive(msg: any) {
+    if (ended) return;
+    if (msg.type === 'control_response') {
+      const reply = msg.response;
+      if (reply.subtype !== 'success') return end('Claude rejected the control request. Check your CLI version and login.');
+      if (reply.request_id === init && !started && !stopping) {
+        started = true;
+        const content = images.length ? [
+          ...images.map(({ mime, data }) => ({ type: 'image', source: { type: 'base64', media_type: mime, data } })),
+          { type: 'text', text },
+        ] : text;
+        send({ type: 'user', session_id: chat.id, message: { role: 'user', content }, parent_tool_use_id: null });
+      } else if (reply.request_id === stop && stopping) {
+        acknowledged = true;
+        if (result) end();
+      }
+    } else if (msg.type === 'result') {
+      if (msg.session_id !== chat.id) return end('Claude returned a different session.');
+      result = true;
+      if (stopping) {
+        if (acknowledged) end();
+      } else if (msg.is_error || msg.subtype !== 'success') {
+        end('Claude could not complete this turn. Check sign-in, model access and session availability.');
+      } else end();
+    } else if (stopping) return;
+    else if (msg.type === 'system') {
+      const childId = typeof msg.task_id === 'string' && msg.task_id.trim() ? msg.task_id.trim() : undefined;
+      if (msg.subtype === 'task_started') {
+        const id = resolveSubagentId(msg.tool_use_id, msg.task_id);
+        if (!id) return;
+        const isNew = !subagents.has(id);
+        ensureSubagent(id);
+        const role = typeof msg.task_type === 'string' && msg.task_type.trim() ? msg.task_type.trim() : undefined;
+        const description = firstLine(msg.description) ?? firstLine(msg.prompt);
+        const prompt = typeof msg.prompt === 'string' && msg.prompt.trim() ? msg.prompt.trim() : undefined;
+        emit({
+          type: 'subagent',
+          id,
+          ...(childId ? { childId } : {}),
+          ...(role ? { role } : {}),
+          ...(description ? { description } : {}),
+          activity: description ?? 'Starting…',
+          status: 'running',
+          ...(isNew && prompt ? { item: { kind: 'user', text: prompt } } : {}),
+        });
+      } else if (msg.subtype === 'task_progress') {
+        const id = resolveSubagentId(msg.tool_use_id, msg.task_id);
+        if (!id) return;
+        const entry = ensureSubagent(id);
+        const tokens = typeof msg.usage?.total_tokens === 'number' && Number.isFinite(msg.usage.total_tokens)
+          ? msg.usage.total_tokens : undefined;
+        if (tokens !== undefined && tokens > entry.tokens) entry.tokens = tokens;
+        const activity = firstLine(msg.description) ??
+          (typeof msg.last_tool_name === 'string' && msg.last_tool_name ? formatSubagentActivity(msg.last_tool_name, '') : undefined);
+        emit({
+          type: 'subagent',
+          id,
+          ...(childId ? { childId } : {}),
+          status: 'running',
+          ...(activity ? { activity } : {}),
+          ...(tokens !== undefined ? { tokens } : {}),
+        });
+      } else if (msg.subtype === 'task_notification') {
+        const id = resolveSubagentId(msg.tool_use_id, msg.task_id);
+        if (!id) return;
+        const entry = ensureSubagent(id);
+        const tokens = typeof msg.usage?.total_tokens === 'number' && Number.isFinite(msg.usage.total_tokens)
+          ? msg.usage.total_tokens : undefined;
+        if (tokens !== undefined && tokens > entry.tokens) entry.tokens = tokens;
+        const status = msg.status === 'failed' ? 'failed' : msg.status === 'stopped' ? 'stopped' : 'completed';
+        const activity = firstLine(msg.summary);
+        emit({
+          type: 'subagent',
+          id,
+          ...(childId ? { childId } : {}),
+          status,
+          ...(activity ? { activity } : {}),
+          ...(tokens !== undefined ? { tokens } : {}),
+        });
+      }
+    } else if (msg.type === 'stream_event' && msg.event?.delta?.type === 'text_delta') {
+      const parentId = typeof msg.parent_tool_use_id === 'string' && msg.parent_tool_use_id ? msg.parent_tool_use_id : undefined;
+      if (parentId) {
+        ensureSubagent(parentId);
+        childStreamed.add(parentId);
+        emit({
+          type: 'subagent',
+          id: parentId,
+          status: 'running',
+          item: { kind: 'assistant', text: String(msg.event.delta.text) },
+        });
+      } else {
+        streamed = true;
+        emit({ type: 'text', text: String(msg.event.delta.text) });
+      }
+    } else if (msg.type === 'assistant' && Array.isArray(msg.message?.content)) {
+      const parentId = typeof msg.parent_tool_use_id === 'string' && msg.parent_tool_use_id ? msg.parent_tool_use_id : undefined;
+      if (parentId) {
+        const entry = ensureSubagent(parentId);
+        const model = typeof msg.message?.model === 'string' && msg.message.model && msg.message.model !== '<synthetic>'
+          ? msg.message.model : undefined;
+        const usageId = typeof msg.message?.id === 'string' && msg.message.id ? msg.message.id : undefined;
+        const deltaTokens = usageTokenSum(msg.message?.usage);
+        if (deltaTokens > 0 && (!usageId || !entry.seenUsageIds.has(usageId))) {
+          if (usageId) entry.seenUsageIds.add(usageId);
+          entry.tokens += deltaTokens;
+        }
+        const tokens = entry.tokens > 0 ? entry.tokens : undefined;
+        let emitted = false;
+        for (const block of msg.message.content) {
+          if (block.type === 'text' && !childStreamed.has(parentId) && typeof block.text === 'string' && block.text) {
+            emitted = true;
+            emit({
+              type: 'subagent',
+              id: parentId,
+              status: 'running',
+              ...(model ? { model } : {}),
+              ...(tokens !== undefined ? { tokens } : {}),
+              item: { kind: 'assistant', text: block.text, separate: true },
+            });
+          } else if (block.type === 'tool_use' && block.name) {
+            emitted = true;
+            const detail = describeRequest(block.name, block.input) ?? '';
+            emit({
+              type: 'subagent',
+              id: parentId,
+              status: 'running',
+              ...(model ? { model } : {}),
+              ...(tokens !== undefined ? { tokens } : {}),
+              activity: formatSubagentActivity(String(block.name), detail),
+              item: { kind: 'tool', key: block.id, name: String(block.name), detail },
+            });
+          }
+        }
+        if (!emitted && (model || tokens !== undefined)) {
+          emit({
+            type: 'subagent',
+            id: parentId,
+            status: 'running',
+            ...(model ? { model } : {}),
+            ...(tokens !== undefined ? { tokens } : {}),
+          });
+        }
+        childStreamed.delete(parentId);
+        return;
+      }
+
+      for (const block of msg.message.content) {
+        if (block.type === 'text' && !streamed) emit({ type: 'text', text: String(block.text) });
+        if (block.type === 'tool_use' && block.name !== 'AskUserQuestion') {
+          if (agents.includes(block.name) && typeof block.id === 'string' && block.id) {
+            const input = block.input && typeof block.input === 'object' ? (block.input as Record<string, unknown>) : undefined;
+            const rawRole = input?.subagent_type ?? input?.type;
+            const role = typeof rawRole === 'string' && rawRole.trim() ? rawRole.trim() : 'general-purpose';
+            const description = firstLine(input?.description) ?? firstLine(input?.prompt);
+            const prompt = typeof input?.prompt === 'string' && input.prompt.trim() ? input.prompt.trim() : undefined;
+            const model = typeof input?.model === 'string' && input.model.trim() ? input.model.trim() : undefined;
+            ensureSubagent(block.id);
+            emit({
+              type: 'tool',
+              key: block.id,
+              name: String(block.name),
+              detail: description ?? describeRequest(block.name, block.input) ?? '',
+              subagentId: block.id,
+            });
+            emit({
+              type: 'subagent',
+              id: block.id,
+              role,
+              ...(description ? { description } : {}),
+              activity: description ?? 'Starting…',
+              status: 'running',
+              ...(model ? { model } : {}),
+              ...(prompt ? { item: { kind: 'user', text: prompt } } : {}),
+            });
+          } else {
+            emit({ type: 'tool', key: block.id, name: String(block.name), detail: describeRequest(block.name, block.input) ?? '' });
+          }
+        }
+      }
+      streamed = false;
+    } else if (msg.type === 'user' && Array.isArray(msg.message?.content)) {
+      const parentId = typeof msg.parent_tool_use_id === 'string' && msg.parent_tool_use_id ? msg.parent_tool_use_id : undefined;
+      if (parentId) {
+        ensureSubagent(parentId);
+        for (const block of msg.message.content) {
+          if (block.type !== 'tool_result') continue;
+          emit({
+            type: 'subagent',
+            id: parentId,
+            item: { kind: 'result', key: block.tool_use_id, status: block.is_error ? 'Failed' : 'Completed' },
+          });
+        }
+        return;
+      }
+
+      const toolResultMeta = msg.tool_use_result && typeof msg.tool_use_result === 'object'
+        ? (msg.tool_use_result as Record<string, unknown>)
+        : undefined;
+      for (const block of msg.message.content) {
+        if (block.type !== 'tool_result') continue;
+        emit({ type: 'result', key: block.tool_use_id, status: block.is_error ? 'Failed' : 'Completed' });
+        if (typeof block.tool_use_id === 'string' && subagents.has(block.tool_use_id)) {
+          const agentId = typeof toolResultMeta?.agentId === 'string' && toolResultMeta.agentId.trim()
+            ? toolResultMeta.agentId.trim() : undefined;
+          if (agentId) taskToSubagent.set(agentId, block.tool_use_id);
+          const totalTokens = typeof toolResultMeta?.totalTokens === 'number' && Number.isFinite(toolResultMeta.totalTokens)
+            ? toolResultMeta.totalTokens : undefined;
+          const isAsync = toolResultMeta?.isAsync === true || toolResultMeta?.status === 'async_launched';
+          emit({
+            type: 'subagent',
+            id: block.tool_use_id,
+            ...(agentId ? { childId: agentId } : {}),
+            status: isAsync ? 'running' : (block.is_error ? 'failed' : 'completed'),
+            ...(totalTokens !== undefined ? { tokens: totalTokens } : {}),
+          });
+        }
+        const file = edits.get(block.tool_use_id);
+        edits.delete(block.tool_use_id);
+        if (file && !block.is_error) emit({ type: 'edited', paths: [file] });
+      }
+    } else if (msg.type === 'control_cancel_request' && pending.delete(msg.request_id)) {
+      emit({ type: 'cancel', id: msg.request_id });
+    } else if (msg.type === 'control_request') {
+      const { subtype, tool_name: tool, input } = msg.request;
+      const id = msg.request_id;
+      if (subtype !== 'can_use_tool' || typeof id !== 'string' || pending.has(id)) return end('Unsupported permission request.');
+      const respond = (response: object) => send({ type: 'control_response', response: { subtype: 'success', request_id: id, response } });
+      const deny = (automatic?: boolean) => respond({ behavior: 'deny', message: automatic
+        ? 'AgentVan blocked or expired this request. Do not retry this action.'
+        : 'Request declined. Do not retry this action.' });
+      if (tool === 'Read' && typeof input?.file_path === 'string' && ownsImage?.(input.file_path)) {
+        return respond({ behavior: 'allow', updatedInput: { file_path: input.file_path } });
+      }
+      const request = chatRequest(id, tool, input, chat);
+      if (!request) {
+        emit({ type: 'tool', name: 'Unsupported', detail: 'AgentVan blocked an unsupported or oversized request.' });
+        return deny(true);
+      }
+      pending.add(id);
+      emit({ type: 'request', request, answer(allow, choice, automatic, owns) {
+        if (stopping || !pending.delete(id)) return;
+        if (!allow) return deny(automatic);
+        if ('path' in request && typeof msg.request.tool_use_id === 'string') {
+          edits.set(msg.request.tool_use_id, request.path);
+        }
+        if (request.tool === 'AskUserQuestion') ownsImage = owns;
+        const updatedInput = request.tool === 'AskUserQuestion'
+          ? { ...input, answers: Object.fromEntries(request.questions.map((q, i) => [q.question, choice![i]!.join(', ')])) }
+          : input;
+        respond({ behavior: 'allow', updatedInput });
+      } });
+    }
+  }
+
+  return {
+    start() {
+      send({ type: 'control_request', request_id: init, request: { subtype: 'initialize' } });
+    },
+    receive,
+    interrupt() {
+      stopping = true;
+      if (!started) return end();
+      send({ type: 'control_request', request_id: stop, request: { subtype: 'interrupt' } });
+    },
+    hasResult() {
+      return result;
+    },
+  };
+}
+
 // Each turn owns its stdin and permission callbacks. Resume the same native transcript
 // for follow-ups so idle chats need no agent process.
 export function claudeChat(bin: string): ChatProvider {
@@ -84,17 +421,7 @@ export function claudeChat(bin: string): ChatProvider {
       if (/^(AGENTVAN_|CLAUDECODE$|CLAUDE_CODE_SESSION_ID|ANTHROPIC_)/.test(key)) delete env[key];
     }
     const child = spawn(bin, claudeChatArgs(chat, resume), { env, cwd: chat.cwd, stdio: ['pipe', 'pipe', 'ignore'] });
-    const init = randomUUID();
-    const stop = randomUUID();
     let closed = false;
-    let started = false;
-    let stopping = false;
-    let acknowledged = false;
-    let result = false;
-    let streamed = false;
-    const edits = new Map<string, string>();
-    const pending = new Set<string>();
-    let ownsImage: ((file: string) => boolean) | undefined;
     const send = (data: object) => {
       if (!closed) child.stdin.write(JSON.stringify(data) + '\n');
     };
@@ -106,100 +433,22 @@ export function claudeChat(bin: string): ChatProvider {
     child.stdin.on('error', disconnected);
     child.once('close', disconnected);
     const stream = createInterface({ input: child.stdout });
-    // Only the version-dependent wire format is dynamic. Project it to typed, bounded UI events.
-    function receive(msg: any) {
-      if (msg.type === 'control_response') {
-        const reply = msg.response;
-        if (reply.subtype !== 'success') return end('Claude rejected the control request. Check your CLI version and login.');
-        if (reply.request_id === init && !started && !stopping) {
-          started = true;
-          const content = images.length ? [
-            ...images.map(({ mime, data }) => ({ type: 'image', source: { type: 'base64', media_type: mime, data } })),
-            { type: 'text', text },
-          ] : text;
-          send({ type: 'user', session_id: chat.id, message: { role: 'user', content }, parent_tool_use_id: null });
-        } else if (reply.request_id === stop && stopping) {
-          acknowledged = true;
-          if (result) end();
-        }
-      } else if (msg.type === 'result') {
-        if (msg.session_id !== chat.id) return end('Claude returned a different session.');
-        result = true;
-        if (stopping) {
-          if (acknowledged) end();
-        } else if (msg.is_error || msg.subtype !== 'success') {
-          end('Claude could not complete this turn. Check sign-in, model access and session availability.');
-        } else end();
-      } else if (stopping) return;
-      else if (msg.type === 'stream_event' && msg.event.delta?.type === 'text_delta') {
-        streamed = true;
-        emit({ type: 'text', text: String(msg.event.delta.text) });
-      } else if (msg.type === 'assistant') {
-        for (const block of msg.message.content) {
-          if (block.type === 'text' && !streamed) emit({ type: 'text', text: String(block.text) });
-          if (block.type === 'tool_use' && block.name !== 'AskUserQuestion') {
-            emit({ type: 'tool', key: block.id, name: String(block.name), detail: describeRequest(block.name, block.input) ?? '' });
-          }
-        }
-        streamed = false;
-      } else if (msg.type === 'user' && Array.isArray(msg.message?.content)) {
-        for (const block of msg.message.content) {
-          if (block.type !== 'tool_result') continue;
-          emit({ type: 'result', key: block.tool_use_id, status: block.is_error ? 'Failed' : 'Completed' });
-          const file = edits.get(block.tool_use_id);
-          edits.delete(block.tool_use_id);
-          if (file && !block.is_error) emit({ type: 'edited', paths: [file] });
-        }
-      } else if (msg.type === 'control_cancel_request' && pending.delete(msg.request_id)) {
-        emit({ type: 'cancel', id: msg.request_id });
-      } else if (msg.type === 'control_request') {
-        const { subtype, tool_name: tool, input } = msg.request;
-        const id = msg.request_id;
-        if (subtype !== 'can_use_tool' || typeof id !== 'string' || pending.has(id)) return end('Unsupported permission request.');
-        const respond = (response: object) => send({ type: 'control_response', response: { subtype: 'success', request_id: id, response } });
-        const deny = (automatic?: boolean) => respond({ behavior: 'deny', message: automatic
-          ? 'AgentVan blocked or expired this request. Do not retry this action.'
-          : 'Request declined. Do not retry this action.' });
-        if (tool === 'Read' && typeof input?.file_path === 'string' && ownsImage?.(input.file_path)) {
-          return respond({ behavior: 'allow', updatedInput: { file_path: input.file_path } });
-        }
-        const request = chatRequest(id, tool, input, chat);
-        if (!request) {
-          emit({ type: 'tool', name: 'Unsupported', detail: 'AgentVan blocked an unsupported or oversized request.' });
-          return deny(true);
-        }
-        pending.add(id);
-        emit({ type: 'request', request, answer(allow, choice, automatic, owns) {
-          if (stopping || !pending.delete(id)) return;
-          if (!allow) return deny(automatic);
-          if ('path' in request && typeof msg.request.tool_use_id === 'string') {
-            edits.set(msg.request.tool_use_id, request.path);
-          }
-          if (request.tool === 'AskUserQuestion') ownsImage = owns;
-          const updatedInput = request.tool === 'AskUserQuestion'
-            ? { ...input, answers: Object.fromEntries(request.questions.map((q, i) => [q.question, choice![i]!.join(', ')])) }
-            : input;
-          respond({ behavior: 'allow', updatedInput });
-        } });
-      }
-    }
+    const rpc = claudeProtocol(chat, text, send, event => {
+      if (!closed) emit(event);
+    }, images);
     stream.on('line', line => {
       if (closed) return;
-      try { receive(JSON.parse(line)); }
+      try { rpc.receive(JSON.parse(line)); }
       catch { end('Claude sent an unreadable event. Check your CLI version.'); }
     });
-    send({ type: 'control_request', request_id: init, request: { subtype: 'initialize' } });
+    rpc.start();
     return {
-      interrupt() {
-        stopping = true;
-        if (!started) return end();
-        send({ type: 'control_request', request_id: stop, request: { subtype: 'interrupt' } });
-      },
+      interrupt: rpc.interrupt,
       close() {
         closed = true;
         stream.close();
         child.stdin.end();
-        if (!result) child.kill('SIGKILL');
+        if (!rpc.hasResult()) child.kill('SIGKILL');
         else setTimeout(() => {
           if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
         }, 3000).unref();

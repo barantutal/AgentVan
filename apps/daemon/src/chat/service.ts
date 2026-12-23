@@ -5,9 +5,10 @@ import { EventEmitter } from 'node:events';
 import {
   canArchiveChat, codexAgentsEnabled, phoneChatRestriction, type ChatArchiveRequest,
   EFFORT_CHOICES, MODEL_CHOICES, type ChatAgent, type ChatChanges, type ChatFileInfo, type ChatPreferenceRequest, type ChatCommand, type ChatFrame, type ChatRequest,
-  type ChatSlashCommand, type ChatStatus, type ChatSubagentTranscript, type ChatSummary, type ChatTurn, type TranscriptItem,
+  type ChatSlashCommand, type ChatStatus, type ChatSubagent, type ChatSubagentStatus, type ChatSubagentTranscript, type ChatSummary, type ChatTurn, type TranscriptItem,
 } from '@agentvan/shared';
 import { readAntigravitySubagentTranscript } from '../adapters/antigravity/subagents.ts';
+import { readClaudeSubagentTranscript } from '../adapters/claude-code/subagents.ts';
 import type { SessionSource } from './source.ts';
 import type { DB } from '../db.ts';
 import { filesInProject } from './paths.ts';
@@ -30,6 +31,23 @@ export type ChatEvent =
   | { type: 'edited'; paths: string[] }
   | { type: 'tool'; name: string; detail: string; key?: string; files?: string[]; subagentId?: string }
   | { type: 'result'; key: string; status: string; files?: string[]; subagentId?: string }
+  | {
+      type: 'subagent';
+      id: string;
+      childId?: string;
+      role?: string;
+      description?: string;
+      activity?: string;
+      status?: ChatSubagentStatus;
+      model?: string;
+      tokens?: number;
+      item?:
+        | { kind: 'user'; text: string }
+        | { kind: 'assistant'; text: string; separate?: boolean }
+        | { kind: 'tool'; key?: string; name: string; detail: string; files?: string[] }
+        | { kind: 'result'; key: string; status: string; files?: string[] }
+        | { kind: 'marker'; label: string };
+    }
   | { type: 'commands'; commands: ChatSlashCommand[] }
   | { type: 'request'; request: ChatRequest; answer: (allow: boolean, answers?: string[][], automatic?: boolean, ownsImage?: (file: string) => boolean) => void }
   | { type: 'cancel'; id: string }
@@ -54,6 +72,11 @@ function chatRequestTool(request: ChatRequest): string {
   return request.tool;
 }
 
+interface SubagentLiveBuffer {
+  items: TranscriptItem[];
+  tools: Map<string, Extract<TranscriptItem, { kind: 'tool' }>>;
+}
+
 interface Live {
   chat: ChatSummary;
   startedAt: number;
@@ -65,6 +88,9 @@ interface Live {
   queue: Pending[];
   blocked: Map<string, { item: Extract<TranscriptItem, { kind: 'marker' }>; count: number }>;
   tools: Map<string, Extract<TranscriptItem, { kind: 'tool' }>>;
+  subagents: Map<string, ChatSubagent>;
+  subagentItems: Map<string, SubagentLiveBuffer>;
+  subagentMetricChecks: Map<string, number>;
   steering?: string;
   notified?: string;
   timeout?: NodeJS.Timeout;
@@ -72,6 +98,10 @@ interface Live {
 }
 
 const uuid = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/;
+const subagentIdPattern = /^[a-zA-Z0-9_-]{1,128}$/;
+const MAX_SUBAGENT_ITEMS = 200;
+const MAX_RECENT_SUBAGENTS = 100;
+const SUBAGENT_METRIC_THROTTLE_MS = 2000;
 const now = () => new Date().toISOString();
 const lost = 'Connection to the agent was lost. Check the working tree before sending a follow-up.';
 const stale = 'This turn has changed. Check the latest conversation before trying again.';
@@ -120,6 +150,7 @@ export class ChatService {
   private phoneQueue = new WeakMap<object, PhoneInput>();
   private chatCommands = new Map<string, ChatSlashCommand[]>();
   private agentCommands = new Map<ChatAgent, ChatSlashCommand[]>();
+  private recentSubagents = new Map<string, { items: TranscriptItem[]; model?: string; tokens?: number }>();
 
   constructor(
     private db: DB,
@@ -128,7 +159,18 @@ export class ChatService {
     private resolveSource?: (id: string) => SessionSource | undefined,
     private uploadRoot?: string,
     private antigravityBrainDir?: string,
+    private claudeProjectsDir?: string,
   ) {}
+
+  private cacheSubagent(chatId: string, subId: string, entry: { items: TranscriptItem[]; model?: string; tokens?: number }) {
+    const key = `${chatId}:${subId}`;
+    this.recentSubagents.delete(key);
+    this.recentSubagents.set(key, entry);
+    if (this.recentSubagents.size > MAX_RECENT_SUBAGENTS) {
+      const oldest = this.recentSubagents.keys().next().value;
+      if (oldest) this.recentSubagents.delete(oldest);
+    }
+  }
 
   commandsFor(chatId?: string, agent?: ChatAgent): ChatSlashCommand[] {
     if (chatId) {
@@ -145,18 +187,83 @@ export class ChatService {
 
   async subagentTranscript(chatId: string, childId: string): Promise<ChatSubagentTranscript> {
     const chat = this.get(chatId);
-    if (chat.agent !== 'antigravity' || !uuid.test(childId)) throw new ChatError('Subagent transcript unavailable.');
+    if ((chat.agent !== 'antigravity' && chat.agent !== 'claude-code') || !subagentIdPattern.test(childId)) {
+      throw new ChatError('Subagent transcript unavailable.');
+    }
     const live = this.live.get(chatId);
-    const hasChild = (turn: ChatTurn) => turn.items.some(item => item.kind === 'tool' && item.subagentId === childId);
-    let owns = !!live && hasChild(live.turn);
+    const findSubagent = (turn: ChatTurn) =>
+      turn.subagents?.find(s => s.id === childId || s.childId === childId);
+    const hasToolRef = (turn: ChatTurn) =>
+      turn.items.some(item => item.kind === 'tool' && item.subagentId === childId);
+
+    let meta: ChatSubagent | undefined = live ? findSubagent(live.turn) : undefined;
+    let owns = !!meta || (!!live && hasToolRef(live.turn));
     if (!owns) {
-      const rows = this.db.prepare<[string], string>('SELECT data FROM chat_turns WHERE chat_id = ?').pluck().all(chatId);
-      owns = rows.some(raw => hasChild(JSON.parse(raw) as ChatTurn));
+      const rows = this.db.prepare<[string], string>('SELECT data FROM chat_turns WHERE chat_id = ? ORDER BY rowid DESC').pluck().all(chatId);
+      for (const raw of rows) {
+        const turn = JSON.parse(raw) as ChatTurn;
+        const matched = findSubagent(turn);
+        if (matched) {
+          meta = matched;
+          owns = true;
+          break;
+        }
+        if (hasToolRef(turn)) {
+          owns = true;
+          break;
+        }
+      }
     }
     if (!owns) throw new ChatError('Subagent transcript unavailable.');
-    const transcript = await readAntigravitySubagentTranscript(childId, this.antigravityBrainDir);
-    if (!transcript) throw new ChatError('Subagent transcript is not ready yet.');
-    return transcript;
+
+    const primaryId = meta?.id ?? childId;
+    const diskId = meta?.childId ?? childId;
+    const liveBuffer = live?.subagentItems.get(primaryId);
+    const recent = this.recentSubagents.get(`${chatId}:${primaryId}`) ?? this.recentSubagents.get(`${chatId}:${diskId}`);
+    const memoryItems = liveBuffer?.items ?? recent?.items;
+
+    let disk: ChatSubagentTranscript | undefined;
+    if (chat.agent === 'antigravity') {
+      disk = await readAntigravitySubagentTranscript(diskId, this.antigravityBrainDir);
+    } else if (chat.agent === 'claude-code') {
+      disk = await readClaudeSubagentTranscript(chat.id, diskId, this.claudeProjectsDir);
+    }
+
+    if (live && meta && disk) {
+      let updated = false;
+      if (disk.model && disk.model !== meta.model) { meta.model = disk.model; updated = true; }
+      if (disk.tokens !== undefined && (meta.tokens === undefined || disk.tokens > meta.tokens)) {
+        meta.tokens = disk.tokens;
+        updated = true;
+      }
+      if (updated) live.flush ??= setTimeout(() => this.publish(live), 50);
+    }
+
+    const items = chat.agent === 'antigravity'
+      ? (disk?.items.length ? disk.items : memoryItems)
+      : (liveBuffer?.items.length && liveBuffer.items.length >= (disk?.items.length ?? 0)
+        ? liveBuffer.items
+        : disk?.items.length ? disk.items : memoryItems);
+
+    if (!items && !meta) throw new ChatError('Subagent transcript is not ready yet.');
+
+    const model = meta?.model ?? disk?.model ?? recent?.model;
+    const tokens = meta?.tokens !== undefined || disk?.tokens !== undefined
+      ? Math.max(meta?.tokens ?? 0, disk?.tokens ?? 0)
+      : recent?.tokens;
+
+    return {
+      childId: primaryId,
+      ...(meta?.role ? { role: meta.role } : {}),
+      ...(meta?.description ? { description: meta.description } : {}),
+      ...(meta?.activity ? { activity: meta.activity } : {}),
+      ...(meta?.status ? { status: meta.status } : {}),
+      ...(meta?.startedAt ? { startedAt: meta.startedAt } : {}),
+      ...(meta?.endedAt ? { endedAt: meta.endedAt } : {}),
+      ...(model ? { model } : {}),
+      ...(tokens !== undefined && tokens > 0 ? { tokens } : {}),
+      items: (items ?? []).slice(-MAX_SUBAGENT_ITEMS),
+    };
   }
 
   preferences(cmd: ChatPreferenceRequest) {
@@ -174,6 +281,15 @@ export class ChatService {
     for (const chat of this.list()) {
       if (['working', 'approval', 'stopping'].includes(chat.status)) {
         const turn = this.readTurn(chat.turnId);
+        if (turn.subagents?.length) {
+          const endedAt = now();
+          for (const sub of turn.subagents) {
+            if (sub.status === 'running') {
+              sub.status = 'stopped';
+              sub.endedAt ??= endedAt;
+            }
+          }
+        }
         const recovered: ChatSummary = { ...chat, permission: chat.permission === 'full' ? 'supervised' : chat.permission, status: 'error' };
         this.save(recovered, { ...turn, error: lost });
         this.events.emit('activity', { type: 'request_resolved', chat: recovered, turnId: chat.turnId } satisfies ChatActivityEvent);
@@ -370,6 +486,22 @@ export class ChatService {
     if (error) live.turn.error = error;
     const stopped = live.chat.status === 'stopping';
     if (stopped) live.turn.items.push({ kind: 'marker', id: randomUUID(), label: 'Stopped', at: now() });
+    if (live.turn.subagents?.length) {
+      const finalStatus: ChatSubagentStatus = stopped ? 'stopped' : error ? 'failed' : 'completed';
+      const finishedAt = now();
+      for (const sub of live.turn.subagents) {
+        if (sub.status === 'running') {
+          sub.status = finalStatus;
+          sub.endedAt ??= finishedAt;
+        }
+        const captured = live.subagentItems.get(sub.id);
+        if (captured?.items.length) {
+          const snapshot = { items: captured.items.slice(-MAX_SUBAGENT_ITEMS), model: sub.model, tokens: sub.tokens };
+          this.cacheSubagent(live.chat.id, sub.id, snapshot);
+          if (sub.childId && sub.childId !== sub.id) this.cacheSubagent(live.chat.id, sub.childId, snapshot);
+        }
+      }
+    }
     if (live.chat.permission === 'full') live.chat.permission = 'supervised';
     const queued = live.turn.queued;
     const next = !error && !stopped && live.chat.sessionId && queued?.[0];
@@ -397,6 +529,118 @@ export class ChatService {
         this.events.emit('idle', live.chat);
       }
     } else if (error !== lost) this.events.emit('idle', live.chat);
+  }
+
+  private applySubagentEvent(live: Live, event: Extract<ChatEvent, { type: 'subagent' }>) {
+    let entry = live.subagents.get(event.id);
+    if (!entry) {
+      for (const existing of live.subagents.values()) {
+        if (existing.childId === event.id || (event.childId && (existing.id === event.childId || existing.childId === event.childId))) {
+          entry = existing;
+          break;
+        }
+      }
+    }
+    const timestamp = now();
+    if (!entry) {
+      entry = {
+        id: event.id,
+        ...(event.childId ? { childId: event.childId } : {}),
+        role: event.role?.trim() || 'subagent',
+        ...(event.description ? { description: event.description } : {}),
+        ...(event.activity ? { activity: event.activity } : {}),
+        status: event.status ?? 'running',
+        startedAt: timestamp,
+        ...(event.status && event.status !== 'running' ? { endedAt: timestamp } : {}),
+        ...(event.model ? { model: event.model } : {}),
+        ...(event.tokens !== undefined && event.tokens > 0 ? { tokens: event.tokens } : {}),
+        itemCount: 0,
+      };
+      live.subagents.set(entry.id, entry);
+      live.turn.subagents ??= [];
+      live.turn.subagents.push(entry);
+    } else {
+      if (event.childId) entry.childId = event.childId;
+      const incomingRole = event.role?.trim();
+      const genericRoles = new Set(['subagent', 'local_agent']);
+      if (incomingRole && (genericRoles.has(entry.role) || !genericRoles.has(incomingRole))) {
+        entry.role = incomingRole;
+      }
+      if (event.description && !entry.description) entry.description = event.description;
+      if (event.activity) entry.activity = event.activity;
+      if (event.model) entry.model = event.model;
+      if (event.tokens !== undefined && (entry.tokens === undefined || event.tokens > entry.tokens)) {
+        entry.tokens = event.tokens;
+      }
+      if (event.status) {
+        entry.status = event.status;
+        if (event.status === 'running') delete entry.endedAt;
+        else entry.endedAt ??= timestamp;
+      }
+    }
+
+    if (event.item) {
+      let buffer = live.subagentItems.get(entry.id);
+      if (!buffer) {
+        buffer = { items: [], tools: new Map() };
+        live.subagentItems.set(entry.id, buffer);
+      }
+      const itemBase = { id: randomUUID(), at: timestamp };
+      if (event.item.kind === 'user') {
+        buffer.items.push({ ...itemBase, kind: 'user', text: event.item.text });
+      } else if (event.item.kind === 'assistant') {
+        const last = buffer.items.at(-1);
+        if (!event.item.separate && last?.kind === 'assistant') {
+          last.text += event.item.text;
+        } else {
+          buffer.items.push({ ...itemBase, kind: 'assistant', text: event.item.text });
+        }
+      } else if (event.item.kind === 'tool') {
+        const toolItem: Extract<TranscriptItem, { kind: 'tool' }> = {
+          ...itemBase,
+          kind: 'tool',
+          name: event.item.name,
+          summary: live.uploads.display(event.item.detail),
+          ...(event.item.files ? { files: event.item.files } : {}),
+        };
+        if (event.item.key) buffer.tools.set(event.item.key, toolItem);
+        buffer.items.push(toolItem);
+      } else if (event.item.kind === 'result') {
+        const toolItem = buffer.tools.get(event.item.key);
+        if (toolItem) {
+          toolItem.status = event.item.status;
+          if (event.item.files) toolItem.files = event.item.files;
+          buffer.tools.delete(event.item.key);
+        }
+      } else if (event.item.kind === 'marker') {
+        buffer.items.push({ ...itemBase, kind: 'marker', label: event.item.label });
+      }
+      if (buffer.items.length > MAX_SUBAGENT_ITEMS) {
+        buffer.items.splice(0, buffer.items.length - MAX_SUBAGENT_ITEMS);
+      }
+      entry.itemCount = (entry.itemCount ?? 0) + 1;
+    }
+
+    // For Antigravity, lazily refresh token count and model from the child transcript on disk.
+    if (live.chat.agent === 'antigravity' && entry.childId) {
+      const lastCheck = live.subagentMetricChecks.get(entry.id) ?? 0;
+      const nowMs = Date.now();
+      if (nowMs - lastCheck >= SUBAGENT_METRIC_THROTTLE_MS) {
+        live.subagentMetricChecks.set(entry.id, nowMs);
+        const childId = entry.childId;
+        const target = entry;
+        void readAntigravitySubagentTranscript(childId, this.antigravityBrainDir).then(disk => {
+          if (!disk || this.live.get(live.chat.id) !== live) return;
+          let changed = false;
+          if (disk.model && disk.model !== target.model) { target.model = disk.model; changed = true; }
+          if (disk.tokens !== undefined && (target.tokens === undefined || disk.tokens > target.tokens)) {
+            target.tokens = disk.tokens;
+            changed = true;
+          }
+          if (changed) live.flush ??= setTimeout(() => this.publish(live), 50);
+        }, () => {});
+      }
+    }
   }
 
   private deadline(live: Live, ms: number) {
@@ -505,6 +749,12 @@ export class ChatService {
       this.chatCommands.set(live.chat.id, event.commands);
       this.agentCommands.set(live.chat.agent, event.commands);
       this.publish(live);
+      return;
+    }
+    if (event.type === 'subagent') {
+      this.applySubagentEvent(live, event);
+      if (!live.queue.length) this.deadline(live, 5 * 60_000);
+      live.flush ??= setTimeout(() => this.publish(live), 50);
       return;
     }
     if (event.type === 'tool') {
@@ -858,7 +1108,8 @@ export class ChatService {
     if (!restartingCodex) chat.codexProfile = codexProfile;
     const user: TranscriptItem = { kind: 'user', id: cmd.turnId, text: cmd.text, at: now() };
     const live: Live = { chat, startedAt: Date.now(), restartingCodex, project: phoneGrant ? undefined : projectIdentity(chat.cwd, agent), uploads: new AnswerFiles(this.uploadRoot),
-      queue: [], tools: new Map(), blocked: new Map(), turn: { queued, id: cmd.turnId, items: [user], history, permission: chat.permission, claudeProfile, codexProfile, antigravityProfile,
+      queue: [], tools: new Map(), blocked: new Map(), subagents: new Map(), subagentItems: new Map(), subagentMetricChecks: new Map(),
+      turn: { queued, id: cmd.turnId, items: [user], history, permission: chat.permission, claudeProfile, codexProfile, antigravityProfile,
       model: chat.model, effort: chat.effort, fast: chat.fast,
       attachments: files.info.length ? files.info : undefined } };
     this.publish(live, 'working');

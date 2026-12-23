@@ -202,7 +202,7 @@ async function main() {
   }, (chat, request) => {
     store.emit('change', { type: 'chat', chat });
     if (request) notifier.chatRequest(chat, request);
-  }, id => sessionSource(store, search, id), path.join(config.home, 'answer-images'));
+  }, id => sessionSource(store, search, id), path.join(config.home, 'answer-images'), undefined, config.claudeProjectsDir);
   const offChatActivity = activity.bindChats(chats);
   const app = await buildServer({
     activity,

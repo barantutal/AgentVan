@@ -7,7 +7,7 @@ import { emptySummary } from '../types.ts';
 import { foldLine } from './index.ts';
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const MAX_SUBAGENT_ITEMS = 100;
+const MAX_SUBAGENT_ITEMS = 200;
 
 /**
  * Reads a read-only transcript preview for an Antigravity child subagent or swarm worker
@@ -32,6 +32,7 @@ export async function readAntigravitySubagentTranscript(
   return {
     childId,
     ...(summary.model ? { model: summary.model } : {}),
+    ...(summary.contextTokens != null ? { tokens: summary.contextTokens } : {}),
     items: items.slice(-MAX_SUBAGENT_ITEMS),
   };
 }

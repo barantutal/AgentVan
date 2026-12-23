@@ -1,6 +1,12 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { chatRequest, chatToolArgs, claudeChatArgs } from './chat.ts';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { randomUUID } from 'node:crypto';
+import type { ChatEvent } from '../../chat/service.ts';
+import { chatRequest, chatToolArgs, claudeChatArgs, claudeProtocol } from './chat.ts';
+import { readClaudeSubagentTranscript } from './subagents.ts';
 
 test('Claude Chat keeps legacy chats and read-only launches restricted to files', () => {
   const cwd = '/project';
@@ -85,4 +91,146 @@ test('Claude Chat passes switched model and effort on resumed turns and omits th
   assert.ok(!defaults.includes('--model'));
   assert.ok(!defaults.includes('--effort'));
   assert.equal(defaults[defaults.indexOf('--resume') + 1], 'chat-1');
+});
+
+test('Claude protocol routes subagent traffic separately from main stream and tracks progress, tokens and async lifecycle', async t => {
+  const sessionId = randomUUID();
+  const sent: any[] = [];
+  const events: ChatEvent[] = [];
+  const rpc = claudeProtocol(
+    { id: sessionId, cwd: '/project', claudeProfile: 'lean', permission: 'ask' },
+    'Investigate auth and events',
+    data => sent.push(data),
+    event => events.push(event),
+  );
+
+  rpc.start();
+  const initId = sent[0].request_id;
+  rpc.receive({ type: 'control_response', response: { subtype: 'success', request_id: initId } });
+
+  // Main thread launches a subagent via Agent tool
+  rpc.receive({
+    type: 'assistant',
+    parent_tool_use_id: null,
+    message: {
+      content: [
+        {
+          type: 'tool_use',
+          id: 'toolu_sub_1',
+          name: 'Agent',
+          input: {
+            subagent_type: 'general-purpose',
+            description: 'Inspect OAuth registration',
+            prompt: 'Read OAuthServerRegistration.cs and summarize handlers.',
+          },
+        },
+      ],
+    },
+  });
+
+  // System task_started links task_id -> tool_use_id
+  rpc.receive({
+    type: 'system',
+    subtype: 'task_started',
+    task_id: 'a7b8c9',
+    tool_use_id: 'toolu_sub_1',
+    description: 'Inspect OAuth registration',
+    task_type: 'general-purpose',
+  });
+
+  // Child stream_event and assistant frames must NOT emit main-thread text or tools
+  rpc.receive({
+    type: 'stream_event',
+    parent_tool_use_id: 'toolu_sub_1',
+    event: { delta: { type: 'text_delta', text: 'Checking OAuth file…' } },
+  });
+  rpc.receive({
+    type: 'assistant',
+    parent_tool_use_id: 'toolu_sub_1',
+    message: {
+      id: 'msg_child_1',
+      model: 'claude-sonnet-4-6',
+      usage: { input_tokens: 1200, output_tokens: 300, cache_read_input_tokens: 500 },
+      content: [
+        { type: 'tool_use', id: 'toolu_read_1', name: 'Read', input: { file_path: '/project/src/OAuthServerRegistration.cs' } },
+      ],
+    },
+  });
+  rpc.receive({
+    type: 'user',
+    parent_tool_use_id: 'toolu_sub_1',
+    message: { content: [{ type: 'tool_result', tool_use_id: 'toolu_read_1', is_error: false }] },
+  });
+
+  // Task progress updates token usage and activity
+  rpc.receive({
+    type: 'system',
+    subtype: 'task_progress',
+    task_id: 'a7b8c9',
+    tool_use_id: 'toolu_sub_1',
+    description: 'Reading OAuthServerRegistration.cs',
+    usage: { total_tokens: 263000, tool_uses: 3, duration_ms: 511000 },
+    last_tool_name: 'Read',
+  });
+
+  // Async background launch tool_result keeps subagent running until task_notification
+  rpc.receive({
+    type: 'user',
+    parent_tool_use_id: null,
+    tool_use_result: { isAsync: true, status: 'async_launched', agentId: 'a7b8c9' },
+    message: { content: [{ type: 'tool_result', tool_use_id: 'toolu_sub_1', is_error: false }] },
+  });
+
+  // Final task_notification completes it
+  rpc.receive({
+    type: 'system',
+    subtype: 'task_notification',
+    task_id: 'a7b8c9',
+    status: 'completed',
+    summary: 'Summarized OAuth handlers',
+    usage: { total_tokens: 280000 },
+  });
+
+  // Main thread never received child text or Read tool
+  assert.ok(!events.some(e => e.type === 'text'));
+  const rootTools = events.filter((e): e is Extract<ChatEvent, { type: 'tool' }> => e.type === 'tool');
+  assert.equal(rootTools.length, 1);
+  assert.equal(rootTools[0]?.name, 'Agent');
+  assert.equal(rootTools[0]?.subagentId, 'toolu_sub_1');
+
+  const subEvents = events.filter((e): e is Extract<ChatEvent, { type: 'subagent' }> => e.type === 'subagent');
+  assert.ok(subEvents.every(e => e.id === 'toolu_sub_1'));
+  assert.ok(subEvents.some(e => e.activity === 'Reading OAuthServerRegistration.cs'));
+  assert.ok(subEvents.some(e => e.tokens === 263000));
+  assert.equal(subEvents.at(-1)?.status, 'completed');
+  assert.equal(subEvents.at(-1)?.tokens, 280000);
+
+  // Disk transcript reader handles isSidechain records for model and token counts
+  const projectsDir = fs.mkdtempSync(path.join(os.tmpdir(), 'claude-sub-'));
+  t.after(() => fs.rmSync(projectsDir, { recursive: true, force: true }));
+  const subDir = path.join(projectsDir, '-project', sessionId, 'subagents');
+  fs.mkdirSync(subDir, { recursive: true });
+  fs.writeFileSync(
+    path.join(subDir, 'agent-a7b8c9.jsonl'),
+    [
+      JSON.stringify({ type: 'user', uuid: 'u1', isSidechain: true, message: { content: 'Read OAuthServerRegistration.cs' } }),
+      JSON.stringify({
+        type: 'assistant',
+        uuid: 'a1',
+        isSidechain: true,
+        message: {
+          id: 'm1',
+          model: 'claude-sonnet-4-6',
+          usage: { input_tokens: 4000, output_tokens: 500, cache_read_input_tokens: 1500 },
+          content: [{ type: 'text', text: 'Found 3 handlers.' }],
+        },
+      }),
+    ].join('\n') + '\n',
+  );
+  const disk = await readClaudeSubagentTranscript(sessionId, 'a7b8c9', projectsDir);
+  assert.ok(disk);
+  assert.equal(disk.model, 'claude-sonnet-4-6');
+  assert.equal(disk.tokens, 6000);
+  assert.equal(disk.items.length, 2);
+  assert.equal(await readClaudeSubagentTranscript(sessionId, '../escape', projectsDir), undefined);
 });
