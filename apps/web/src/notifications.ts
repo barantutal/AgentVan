@@ -14,6 +14,8 @@ declare global {
       pickDirectory?(defaultPath?: string): Promise<string | null>;
       /** Writes text to the system clipboard via Electron's native API */
       copy?(text: string): Promise<void>;
+      /** Opens a file inside a known project in the user's editor or default handler */
+      openFile?(projectPath: string, relPath: string, line?: number): Promise<{ ok: boolean; error?: string }>;
       /** Desktop-only auto-update IPC bridge (undefined in browser and mobile clients) */
       updates?: DesktopUpdateBridge;
     };

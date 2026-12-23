@@ -25,26 +25,38 @@ import { activeAgentTabs } from './sessionSwitching.ts';
 import { newChatAgent } from './newSession.ts';
 import { notificationState, showNotification } from './notifications.ts';
 
-/** Search match to highlight in the transcript */
+/** Search match to highlight in a transcript, chat, or memory view */
 export interface Find {
   query: string;
+  turnId?: string;
   itemId?: string;
   summary?: boolean;
 }
 
+export type GlobalSearchTab = 'all' | 'projects' | 'conversations' | 'memory' | 'code';
+
+export interface GlobalSearchPreset {
+  tab?: GlobalSearchTab;
+  project?: string;
+  query?: string;
+}
+
 /**
- * What the main area shows: a live terminal, a session transcript, or a
- * memory entry. An empty memory id is the overview screen.
+ * What the main area shows: a live terminal, a session transcript, a chat,
+ * a memory entry, project settings, orchestration, or a read-only code preview.
+ * An empty memory id is the overview screen.
  */
 export type Pane =
-  | { kind: 'chat'; id: string; draftKey?: string; cwd?: string; sourceId?: string; useSummary?: boolean }
+  | { kind: 'chat'; id: string; draftKey?: string; cwd?: string; initialPrompt?: string; sourceId?: string; useSummary?: boolean; find?: Find }
   | { kind: 'terminal'; id: string }
   | { kind: 'session'; id: string; find?: Find; view?: 'context' }
   /** Project settings; the id is the project directory */
   | { kind: 'config'; id: string }
-  | { kind: 'memory'; id: string; reviewIds?: string[] }
+  | { kind: 'memory'; id: string; reviewIds?: string[]; find?: Find }
   /** Multi-CLI orchestration board; empty id opens the new-run setup */
-  | { kind: 'orchestration'; id: string; cwd?: string; goal?: string };
+  | { kind: 'orchestration'; id: string; cwd?: string; goal?: string }
+  /** Read-only file preview opened from cross-project code search */
+  | { kind: 'code'; id: string; projectPath: string; relPath: string; line?: number; query?: string };
 
 export type AgentTabFilter = 'all' | 'active' | 'pinned' | 'hidden';
 export type TabFilter = AgentTabFilter | 'terminals';
@@ -57,8 +69,8 @@ export function currentView({ active, tabFilter, selectedTabGroupId }: Pick<Stat
 }
 
 /** A new key also resets the composer when replacing an unsent draft. */
-export function newChatPane(cwd?: string): Pane {
-  return { kind: 'chat', id: '', draftKey: crypto.randomUUID(), cwd };
+export function newChatPane(cwd?: string, initialPrompt?: string): Pane {
+  return { kind: 'chat', id: '', draftKey: crypto.randomUUID(), cwd, ...(initialPrompt ? { initialPrompt } : {}) };
 }
 
 export interface TabGroup {
@@ -117,6 +129,7 @@ interface State {
   launcher: LauncherPreset | null;
   settingsTab: SettingsTab | null;
   shortcutsOpen: boolean;
+  globalSearch: GlobalSearchPreset | null;
   /** Terminal whose close button is asking for confirmation; a second close request closes it */
   confirmClose: string | null;
   /** Terminals being closed (kill request in flight) */
@@ -179,6 +192,9 @@ interface State {
   openShellLauncher(): void;
   setSettingsTab(tab: SettingsTab | null): void;
   setShortcutsOpen(open: boolean): void;
+  openGlobalSearch(preset?: GlobalSearchPreset): void;
+  closeGlobalSearch(): void;
+  closeCodePreview(): void;
   /** First call asks for confirmation (expires after a few seconds); a second call closes the terminal. */
   requestClose(id: string): void;
   acknowledge(session: SessionDTO): void;
@@ -362,6 +378,7 @@ export const useStore = create<State>((set, get) => ({
   launcher: null,
   settingsTab: null,
   shortcutsOpen: false,
+  globalSearch: null,
   confirmClose: null,
   closing: {},
   acknowledged: {},
@@ -491,7 +508,11 @@ export const useStore = create<State>((set, get) => ({
   },
   activate(active) {
     const state = get();
-    if (state.active?.kind === 'chat' && (active?.kind === 'memory' || active?.kind === 'session')) {
+    if (state.active?.kind === 'chat' && (active?.kind === 'memory' || active?.kind === 'session' || active?.kind === 'code')) {
+      set({ active, stash: state.active });
+      return;
+    }
+    if (active?.kind === 'code' && state.active && state.active.kind !== 'code') {
       set({ active, stash: state.active });
       return;
     }
@@ -547,6 +568,18 @@ export const useStore = create<State>((set, get) => ({
   },
   setShortcutsOpen(shortcutsOpen) {
     set({ shortcutsOpen });
+  },
+  openGlobalSearch(preset = {}) {
+    set({ globalSearch: preset });
+  },
+  closeGlobalSearch() {
+    set({ globalSearch: null });
+  },
+  closeCodePreview() {
+    const state = get();
+    const first = firstVisibleTerminalPane(state);
+    const back = state.stash?.kind === 'chat' ? state.stash : isCompatibleStash(state.stash, state) ? state.stash : null;
+    set({ active: back ?? first, stash: null });
   },
   requestClose(id) {
     const { confirmClose, closing } = get();

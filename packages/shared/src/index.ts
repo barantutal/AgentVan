@@ -121,10 +121,15 @@ export interface ProjectDTO {
   path: string;
   name: string;
   sessionCount: number;
+  chatCount?: number;
+  memoryCount?: number;
+  terminalCount?: number;
+  exists?: boolean;
   lastActivityAt: string | null;
 }
 
 export * from './chat.ts';
+export * from './search.ts';
 import type { ChatAgent, ChatFileInfo, PhoneChatRequest, ChatSummary } from './chat.ts';
 
 export interface StateSnapshot {

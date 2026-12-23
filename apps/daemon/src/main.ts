@@ -133,6 +133,7 @@ async function main() {
   sessions.markStaleAfterRestart(live);
 
   const search = new SearchIndex(db);
+  search.backfillChats();
   const indexers = [...adapters.values()].map(adapter => new Indexer(adapter, store, sessions, search, () => {
     store.emit('change', { type: 'indexing', indexing: indexer.state });
   }));
@@ -204,6 +205,7 @@ async function main() {
     if (request) notifier.chatRequest(chat, request);
   }, id => sessionSource(store, search, id), path.join(config.home, 'answer-images'), undefined, config.claudeProjectsDir);
   const offChatActivity = activity.bindChats(chats);
+  const offChatSearch = chats.onSaved((chat, turn) => search.upsertChatTurn(chat.id, turn));
   store.on('change', message => {
     if (message.type === 'session' && message.session.agentKind === 'codex') {
       chats.codexSessionUpdated(message.session.id);
@@ -307,6 +309,7 @@ async function main() {
     for (const i of indexers) i.stop();
     chats.close();
     offChatActivity();
+    offChatSearch();
     episodes.stop();
     await reviews.stop();
     await orchestration.stop();

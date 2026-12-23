@@ -248,6 +248,26 @@ const MIGRATIONS: string[] = [
   );
   CREATE INDEX IF NOT EXISTS activity_event_reads_device ON activity_event_reads (device_id, event_seq);
   `,
+  `
+  -- Full-text index for structured chat turns (Cross-project Search).
+  CREATE TABLE IF NOT EXISTS chat_messages (
+    id      INTEGER PRIMARY KEY,
+    chat_id TEXT NOT NULL REFERENCES chats(id) ON DELETE CASCADE,
+    turn_id TEXT NOT NULL,
+    item_id TEXT NOT NULL,
+    kind    TEXT NOT NULL,
+    at      TEXT,
+    text    TEXT NOT NULL,
+    UNIQUE (chat_id, turn_id, item_id, kind)
+  );
+  CREATE INDEX IF NOT EXISTS chat_messages_chat ON chat_messages (chat_id, id DESC);
+  CREATE INDEX IF NOT EXISTS chat_messages_turn ON chat_messages (chat_id, turn_id);
+  CREATE INDEX IF NOT EXISTS chat_messages_at ON chat_messages (at DESC);
+
+  CREATE VIRTUAL TABLE IF NOT EXISTS chat_messages_fts USING fts5(
+    folded, content='', contentless_delete=1, tokenize='trigram'
+  );
+  `,
 ];
 
 // Only index fields visible on the summary card. A damaged cache entry must not prevent startup.

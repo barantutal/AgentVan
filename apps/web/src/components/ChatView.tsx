@@ -1,4 +1,4 @@
-import { codexAgentsEnabled, phoneChatRestriction, type AgentModelChoice, type ChatSlashCommand, type ChatSubagentTranscript, type ChatToolProfile, type SessionChatPreview, type ChatAgent, type ChatAnswer, type ChatCommand, type ChatPermission, type ChatFrame, type ChatRequest, type ChatSummary, type ChatTurn } from '@agentvan/shared';
+import { codexAgentsEnabled, phoneChatRestriction, searchTerms, type AgentModelChoice, type ChatSlashCommand, type ChatSubagentTranscript, type ChatToolProfile, type SessionChatPreview, type ChatAgent, type ChatAnswer, type ChatCommand, type ChatPermission, type ChatFrame, type ChatRequest, type ChatSummary, type ChatTurn } from '@agentvan/shared';
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { api, ApiError, wsUrl } from '../api.ts';
 import { activityLabel, chatStatusLabel, groupActivity, toolTitle } from '../chatActivity.ts';
@@ -7,7 +7,7 @@ import { chatDefaults, chatToolProfile } from '../newSession.ts';
 import { agents, chatAgentLabel, chatEffort, effortChoices, effortLabel, useAgentModels } from '../chatModels.ts';
 import { EarlierMessages, OriginalSession, SourceEditor, type SessionDraft } from './SessionChat.tsx';
 import { sessionTitle } from '../format.ts';
-import { newChatPane, useStore } from '../store.ts';
+import { newChatPane, type Find, useStore } from '../store.ts';
 import { AttachButton, CheckoutPicker, ChatTools, DraftFiles, PermissionPicker, useAttachments } from './ChatComposer.tsx';
 import { ChatSubagentBar, SubagentContextView } from './ChatSubagents.tsx';
 import { ChatPanel, ChatShell, type ChatTab } from './ChatWorkspace.tsx';
@@ -165,15 +165,19 @@ const Turn = memo(function Turn({
   chatId,
   modelBadge,
   onOpenSubagent,
+  terms = [],
+  targetItemId,
 }: {
   turn: ChatTurn;
   quote: React.RefObject<(source: string) => void>;
   chatId?: string;
   modelBadge?: string;
   onOpenSubagent?: (subagentId: string) => void;
+  terms?: string[];
+  targetItemId?: string;
 }) {
   return (
-    <article className="space-y-3">
+    <article data-turn-id={turn.id} className="space-y-3">
       {turn.history && <EarlierMessages messages={turn.history} />}
       {modelBadge && <div className="mx-3 flex items-center gap-2 text-[11px] text-faint" aria-label={'Switched to ' + modelBadge}>
         <span className="h-px flex-1 bg-border" />
@@ -215,12 +219,12 @@ const Turn = memo(function Turn({
         </section>
       ) : item.kind === 'assistant' ? (
         <div key={item.id} className="group/reply">
-          <Item item={item} terms={[]} target={false} />
+          <Item item={item} terms={terms} target={item.id === targetItemId} />
           <button type="button" title="Quote this reply or the selected text" onMouseDown={e => e.preventDefault()}
             className="ml-3 mt-1 rounded px-1 py-1 text-xs text-muted hover:text-accent pointer-fine:opacity-0 group-hover/reply:opacity-100 focus:opacity-100"
             onClick={e => quote.current(selectionOrMessage(e.currentTarget.previousElementSibling!, item.text))}>Quote</button>
         </div>
-      ) : <Item key={item.id} item={item} terms={[]} target={false} />)}
+      ) : <Item key={item.id} item={item} terms={terms} target={item.id === targetItemId} />)}
       {turn.error && <p role="alert" className="mx-3 rounded-lg bg-error-soft px-3 py-2 text-sm text-error">{turn.error}</p>}
     </article>
   );
@@ -355,10 +359,29 @@ export function SessionChat({ id, useSummary }: { id: string; useSummary?: boole
   </main>;
 }
 
-export function ChatView({ id, origin, initialCwd }: { id: string; origin?: SessionDraft; initialCwd?: string }) {
+export function ChatView({
+  id,
+  origin,
+  initialCwd,
+  initialPrompt,
+  find,
+}: {
+  id: string;
+  origin?: SessionDraft;
+  initialCwd?: string;
+  initialPrompt?: string;
+  find?: Find;
+}) {
   const { data, online, missing } = useConversation(id);
   const connected = useStore(s => s.connected);
   const [cwd, setCwd] = useState(origin?.preview.cwd ?? initialCwd ?? '');
+  const [activeFind, setActiveFind] = useState<Find | undefined>(find);
+  useEffect(() => { setActiveFind(find); }, [id, find?.query, find?.turnId, find?.itemId]);
+  const highlightTerms = useMemo(
+    () => (activeFind?.query ? searchTerms(activeFind.query).filter(t => t.length >= 2) : []),
+    [activeFind?.query],
+  );
+  const scrolledFindKey = useRef<string>('');
   const [summarizing, setSummarizing] = useState(false);
   const [summary, setSummary] = useState(origin?.preview.prompt ?? '');
   const [preferSummary, setPreferSummary] = useState(origin?.useSummary ?? false);
@@ -379,6 +402,14 @@ export function ChatView({ id, origin, initialCwd }: { id: string; origin?: Sess
   const [retry, setRetry] = useState<ChatCommand>();
   const draft = useAttachments(setError, id);
   const { text, setText } = draft;
+  const seededPrompt = useRef(false);
+  useEffect(() => {
+    if (!id && initialPrompt && !seededPrompt.current) {
+      seededPrompt.current = true;
+      setText(initialPrompt);
+      requestAnimationFrame(() => input.current?.focus());
+    }
+  }, [id, initialPrompt, setText]);
   const [dragging, setDragging] = useState(false);
   const [mode, setMode] = useState<{ turnId?: string; key: string; value: ChatPermission }>();
   const [tools, setTools] = useState<{ turnId?: string; key: string; value: ChatToolProfile }>();
@@ -491,8 +522,24 @@ export function ChatView({ id, origin, initialCwd }: { id: string; origin?: Sess
   const canSend = (input: string) => ready && (!!input.trim() || !!draft.files.length) && input.length <= 64000;
   useLayoutEffect(() => {
     const el = scroller.current;
-    if (el && pinned.current) el.scrollTop = el.scrollHeight;
-  }, [data, shell, tab]);
+    if (!el) return;
+    if (activeFind && data?.turns.length) {
+      const key = `${id}:${activeFind.query}:${activeFind.turnId ?? ''}:${activeFind.itemId ?? ''}`;
+      if (scrolledFindKey.current !== key) {
+        const target =
+          (activeFind.itemId && el.querySelector(`[data-item-id="${CSS.escape(activeFind.itemId)}"]`)) ||
+          (activeFind.turnId && el.querySelector(`[data-turn-id="${CSS.escape(activeFind.turnId)}"]`)) ||
+          el.querySelector('mark');
+        if (target) {
+          scrolledFindKey.current = key;
+          pinned.current = false;
+          target.scrollIntoView({ block: 'center' });
+          return;
+        }
+      }
+    }
+    if (pinned.current) el.scrollTop = el.scrollHeight;
+  }, [data, shell, tab, activeFind, id]);
 
   async function pick() {
     setPicking(true);
@@ -614,6 +661,20 @@ export function ChatView({ id, origin, initialCwd }: { id: string; origin?: Sess
             const el = e.currentTarget;
             pinned.current = el.scrollHeight - el.scrollTop - el.clientHeight < 56;
           }} className="min-h-0 flex-1 overflow-y-auto">
+            {activeFind && (
+              <div className="sticky top-0 z-10 flex items-center justify-between gap-2 border-b border-border bg-raised/95 px-4 py-1.5 text-xs backdrop-blur">
+                <span className="truncate text-muted">
+                  Highlighting matches for <strong className="font-medium text-text">“{activeFind.query}”</strong>
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setActiveFind(undefined)}
+                  className="shrink-0 text-accent hover:underline"
+                >
+                  Clear
+                </button>
+              </div>
+            )}
             <div className={column + ' space-y-6 py-6 @min-[900px]/chat:space-y-8'}>
               {origin && <EarlierMessages messages={origin.preview.messages} />}
               {data?.turns.map((turn, index) => (
@@ -624,6 +685,8 @@ export function ChatView({ id, origin, initialCwd }: { id: string; origin?: Sess
                   chatId={chat?.id}
                   modelBadge={turnModelBadge(turn, index > 0 ? data.turns[index - 1] : undefined, models)}
                   onOpenSubagent={subagents.length ? openSubagent : undefined}
+                  terms={highlightTerms}
+                  targetItemId={activeFind?.itemId}
                 />
               ))}
               {id && <div role="status" className="flex items-center gap-2 px-3 text-xs text-muted">

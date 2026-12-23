@@ -386,6 +386,12 @@ export class ChatService {
       this.db.prepare('INSERT INTO chat_turns VALUES (?, ?, ?) ON CONFLICT(id) DO UPDATE SET data = excluded.data')
         .run(turn.id, chat.id, JSON.stringify(turn));
     })();
+    this.events.emit('saved', chat, turn);
+  }
+
+  onSaved(listener: (chat: ChatSummary, turn: ChatTurn) => void) {
+    this.events.on('saved', listener);
+    return () => { this.events.off('saved', listener); };
   }
 
   subscribe(id: string, send: (frame: ChatFrame) => void) {

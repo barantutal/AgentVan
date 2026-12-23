@@ -21,8 +21,11 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { ConfigError } from './adapters/claude-code/project-config.ts';
 import {
+  ALL_SEARCH_DOMAINS,
   LAUNCH_AGENTS,
   MEMORY_TYPES,
+  type CodeFilePreviewResponse,
+  type CodeSearchResponse,
   type MemoryImportRequest,
   type AgentStatusDTO,
   type AgentVanMemoryResponse,
@@ -46,18 +49,23 @@ import {
   type StateSnapshot,
   type TermClientMessage,
   type TranscriptResponse,
+  type UnifiedSearchDomain,
+  type UnifiedSearchResponse,
 } from '@agentvan/shared';
 import cookie from '@fastify/cookie';
 import fastifyStatic from '@fastify/static';
 import websocket from '@fastify/websocket';
 import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from 'fastify';
 import type { AgentAdapter } from './adapters/types.ts';
+import { CodePreviewError, readCodePreview } from './code-preview.ts';
+import { CodeSearchService } from './code-search.ts';
 import type { Config } from './config.ts';
 import type { EpisodeService } from './episodes.ts';
 import { handoffPrompt, workspaceStatus } from './handoff.ts';
 import type { Indexer } from './indexer.ts';
 import type { McpContext, McpServer } from './mcp.ts';
 import { MemoryError, type MemoryStore, slugify } from './memory-store.ts';
+import { ProjectCatalog } from './projects.ts';
 import type { SearchIndex } from './search.ts';
 import type { SessionService } from './sessions.ts';
 import type { Notifier } from './notifier.ts';
@@ -65,6 +73,7 @@ import { isEffort, isModel, isSummaryModel, SettingsError, type Settings } from 
 import { SleepController, SleepError } from './sleep.ts';
 import { type Store, toSessionDTO } from './store.ts';
 import { LaunchError, type TerminalManager } from './terminals.ts';
+import { UnifiedSearchService } from './unified-search.ts';
 import { expandHome } from './util.ts';
 
 const COOKIE = 'agentvan_token';
@@ -255,29 +264,7 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
   });
 
   app.get('/api/projects', async (): Promise<ProjectDTO[]> => {
-    const byPath = new Map<string, ProjectDTO>();
-    for (const row of store.listSessions()) {
-      const dto = toSessionDTO(row);
-      const projectCwd = dto.projectCwd;
-      if (!projectCwd) continue;
-      const existing = byPath.get(projectCwd);
-      if (existing) {
-        existing.sessionCount += 1;
-        if (dto.lastActivityAt && (!existing.lastActivityAt || dto.lastActivityAt > existing.lastActivityAt)) {
-          existing.lastActivityAt = dto.lastActivityAt;
-        }
-      } else {
-        byPath.set(projectCwd, {
-          path: projectCwd,
-          name: path.basename(projectCwd),
-          sessionCount: 1,
-          lastActivityAt: dto.lastActivityAt,
-        });
-      }
-    }
-    return [...byPath.values()]
-      .filter((p) => fs.existsSync(p.path))
-      .sort((a, b) => (b.lastActivityAt ?? '').localeCompare(a.lastActivityAt ?? ''));
+    return projectCatalog.list({ existingOnly: true }).map(({ aliases: _aliases, ...dto }) => dto);
   });
 
   // When the panel runs in a browser the folder picker is opened by the daemon (the desktop app uses its own dialog).
@@ -736,14 +723,7 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
     }
   });
 
-  // --- search ---
-
-  app.get('/api/search', async (req: FastifyRequest<{ Querystring: { q?: string } }>): Promise<SearchResponse> => {
-    const query = String(req.query.q ?? '').slice(0, 200);
-    return search.search(query);
-  });
-
-  // --- built-in memory (read-only) ---
+  // --- built-in memory (read-only) & cross-project search ---
 
   const nativeMemory = async (): Promise<MemoryResponse> => {
     // Map the agent's project directory name to a working directory by looking at the sessions in it.
@@ -781,6 +761,120 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
     projects.sort((a, b) => b.memories.length - a.memories.length);
     return { projects, indexLimit };
   };
+
+  const projectCatalog = new ProjectCatalog({
+    store,
+    chats: deps.chats,
+    memory,
+    orchestration: deps.orchestration,
+  });
+  const unifiedSearch = new UnifiedSearchService({
+    catalog: projectCatalog,
+    store,
+    search,
+    episodes,
+    memory,
+    chats: deps.chats,
+    listNativeMemory: async () => (await nativeMemory()).projects,
+  });
+  const codeSearch = new CodeSearchService(projectCatalog);
+
+  const onStoreChange = (message: ServerMessage) => {
+    if (
+      message.type === 'chat' ||
+      message.type === 'session' ||
+      message.type === 'terminal' ||
+      message.type === 'memory' ||
+      message.type === 'orchestration' ||
+      message.type === 'history-removed'
+    ) {
+      projectCatalog.invalidate();
+      if (message.type === 'memory') unifiedSearch.invalidateNativeCache();
+    }
+  };
+  store?.on('change', onStoreChange);
+  app.addHook('onClose', async () => {
+    store?.off('change', onStoreChange);
+  });
+
+  app.get('/api/search', async (req: FastifyRequest<{ Querystring: { q?: string } }>): Promise<SearchResponse> => {
+    const query = String(req.query.q ?? '').slice(0, 200);
+    return search.search(query);
+  });
+
+  app.get(
+    '/api/search/unified',
+    async (
+      req: FastifyRequest<{
+        Querystring: { q?: string; project?: string; domains?: string; archived?: string };
+      }>,
+    ): Promise<UnifiedSearchResponse> => {
+      const query = String(req.query.q ?? '').slice(0, 200);
+      const project = typeof req.query.project === 'string' && req.query.project.trim() ? req.query.project.trim() : undefined;
+      const domainsRaw = typeof req.query.domains === 'string' ? req.query.domains.split(',').map((d) => d.trim()) : [];
+      const domains = domainsRaw.filter((d): d is UnifiedSearchDomain => (ALL_SEARCH_DOMAINS as readonly string[]).includes(d));
+      const includeArchived = req.query.archived === '1' || req.query.archived === 'true';
+      return unifiedSearch.search({
+        query,
+        project,
+        ...(domains.length ? { domains } : {}),
+        includeArchived,
+      });
+    },
+  );
+
+  app.get(
+    '/api/search/code',
+    async (
+      req: FastifyRequest<{
+        Querystring: { q?: string; project?: string; case?: string; regex?: string; glob?: string };
+      }>,
+      reply,
+    ): Promise<CodeSearchResponse> => {
+      reply.header('cache-control', 'no-store');
+      const controller = new AbortController();
+      const onClose = () => controller.abort();
+      req.raw.once('close', onClose);
+      try {
+        return await codeSearch.search({
+          query: String(req.query.q ?? '').slice(0, 200),
+          project: typeof req.query.project === 'string' && req.query.project.trim() ? req.query.project.trim() : undefined,
+          caseSensitive: req.query.case === '1' || req.query.case === 'true',
+          regex: req.query.regex === '1' || req.query.regex === 'true',
+          glob: typeof req.query.glob === 'string' ? req.query.glob : undefined,
+          signal: controller.signal,
+        });
+      } finally {
+        req.raw.off('close', onClose);
+      }
+    },
+  );
+
+  app.get(
+    '/api/code/file',
+    async (
+      req: FastifyRequest<{ Querystring: { project?: string; path?: string; line?: string; context?: string } }>,
+      reply,
+    ): Promise<CodeFilePreviewResponse | undefined> => {
+      reply.header('cache-control', 'no-store');
+      const project = typeof req.query.project === 'string' ? req.query.project : '';
+      const relPath = typeof req.query.path === 'string' ? req.query.path : '';
+      if (!project || !relPath) return reply.code(400).send({ error: 'Project and file path are required.' });
+      const line = req.query.line ? Number(req.query.line) : undefined;
+      const context = req.query.context ? Number(req.query.context) : undefined;
+      try {
+        return await readCodePreview(projectCatalog, {
+          project,
+          relPath,
+          line: Number.isFinite(line) ? line : undefined,
+          context: Number.isFinite(context) ? context : undefined,
+        });
+      } catch (err) {
+        if (err instanceof CodePreviewError) return reply.code(err.status).send({ error: err.message });
+        throw err;
+      }
+    },
+  );
 
   app.get('/api/memory', nativeMemory);
 

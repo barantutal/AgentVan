@@ -1,8 +1,9 @@
 import { fold, type MemoryDTO, type MemoryProjectDTO, searchTerms } from '@agentvan/shared';
 import { useEffect, useMemo, useState } from 'react';
-import { memoryProjectLabel, relativeTime } from '../format.ts';
+import { IS_MAC, memoryProjectLabel, relativeTime } from '../format.ts';
 import { useStore } from '../store.ts';
 import { AgentVanMemorySections } from './AgentVanMemory.tsx';
+import { Icon } from './Icon.tsx';
 import { SearchBox, SectionTitle } from './Sidebar.tsx';
 
 const TYPE_CLASS: Record<string, string> = {
@@ -64,9 +65,19 @@ export function MemoryPanel() {
 
   return (
     <>
-      <SearchBox value={query} onChange={setQuery} placeholder="Search memory records" />
+      <SearchBox value={query} onChange={setQuery} placeholder="Filter memory records" />
 
       <div className="min-h-0 flex-1 overflow-y-auto px-2.5 pb-3">
+        {query.trim() && (
+          <button
+            type="button"
+            onClick={() => useStore.getState().openGlobalSearch({ tab: 'all', query })}
+            className="mb-2 flex w-full items-center justify-center gap-1.5 rounded-lg border border-border bg-bg px-2.5 py-1.5 text-[11.5px] text-accent hover:bg-raised"
+          >
+            <Icon name="search" size={13} />
+            Search all projects ({IS_MAC ? '⌘K' : 'Ctrl K'})
+          </button>
+        )}
         <button
           type="button"
           onClick={() => activate({ kind: 'memory', id: '' })}

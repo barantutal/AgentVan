@@ -1,7 +1,8 @@
-import type { MemoryDTO, MemoryProjectDTO, MemoryResponse } from '@agentvan/shared';
+import { searchTerms, type MemoryDTO, type MemoryProjectDTO, type MemoryResponse } from '@agentvan/shared';
 import { memoryProjectLabel, relativeTime } from '../format.ts';
-import { useStore } from '../store.ts';
+import { type Find, useStore } from '../store.ts';
 import { AGENTVAN_PREFIX, AgentVanMemoryView, AgentVanOverview } from './AgentVanMemory.tsx';
+import { HighlightTerms } from './Highlight.tsx';
 import { MemoryImport } from './MemoryImport.tsx';
 import { Markdown } from './Markdown.tsx';
 import { TYPE_LABEL, TypeBadge } from './MemoryPanel.tsx';
@@ -12,7 +13,7 @@ const number = (n: number) => n.toLocaleString('en-US');
 const HOOK_LIMIT_CHARS = 10_000;
 
 /** Renders the body as Markdown; [[name]] links to the record in the same project. */
-function Body({ memory, project }: { memory: MemoryDTO; project: MemoryProjectDTO }) {
+function Body({ memory, project, terms = [] }: { memory: MemoryDTO; project: MemoryProjectDTO; terms?: string[] }) {
   const activate = useStore((s) => s.activate);
   const byName = new Map(project.memories.map((m) => [m.name, m]));
 
@@ -20,6 +21,7 @@ function Body({ memory, project }: { memory: MemoryDTO; project: MemoryProjectDT
     <div className="text-[13px] leading-relaxed">
       <Markdown
         text={memory.body}
+        terms={terms}
         wikiLink={(name) => {
           const target = byName.get(name);
           return target ? (
@@ -41,7 +43,7 @@ function Body({ memory, project }: { memory: MemoryDTO; project: MemoryProjectDT
   );
 }
 
-function Detail({ memory, project }: { memory: MemoryDTO; project: MemoryProjectDTO }) {
+function Detail({ memory, project, terms = [] }: { memory: MemoryDTO; project: MemoryProjectDTO; terms?: string[] }) {
   const activate = useStore((s) => s.activate);
   const origin = useStore((s) => (memory.originSessionId ? s.sessions[memory.originSessionId] : undefined));
 
@@ -49,7 +51,9 @@ function Detail({ memory, project }: { memory: MemoryDTO; project: MemoryProject
     <section className="flex min-h-0 flex-1 flex-col">
       <header className="shrink-0 border-b border-border bg-panel px-4 py-2.5">
         <div className="flex items-center gap-2.5">
-          <h1 className="min-w-0 truncate font-mono text-sm font-semibold">{memory.name}</h1>
+          <h1 className="min-w-0 truncate font-mono text-sm font-semibold">
+            <HighlightTerms text={memory.name} terms={terms} />
+          </h1>
           <TypeBadge type={memory.type} />
           {origin && (
             <button
@@ -71,11 +75,13 @@ function Detail({ memory, project }: { memory: MemoryDTO; project: MemoryProject
       <div className="min-h-0 flex-1 overflow-y-auto">
         <div className="mx-auto max-w-3xl px-4 py-4">
           {memory.description && (
-            <p className="mb-4 border-l-2 border-accent pl-3 text-[13px] text-muted">{memory.description}</p>
+            <p className="mb-4 border-l-2 border-accent pl-3 text-[13px] text-muted">
+              <HighlightTerms text={memory.description} terms={terms} />
+            </p>
           )}
           <MemoryImport key={memory.id} project={project} single={memory} />
           <div className="mt-4">
-            <Body memory={memory} project={project} />
+            <Body memory={memory} project={project} terms={terms} />
           </div>
           <p className="mt-6 border-t border-border pt-3 text-xs text-faint">
             Shown read-only from Claude Code's built-in memory.
@@ -202,11 +208,12 @@ function Overview({ memory }: { memory: MemoryResponse }) {
 }
 
 /** Main-area memory view: an empty ID is the overview, otherwise a single record. */
-export function MemoryView({ id }: { id: string }) {
+export function MemoryView({ id, find }: { id: string; find?: Find }) {
   const memory = useStore((s) => s.memory);
   const error = useStore((s) => s.memoryError);
+  const terms = find?.query ? searchTerms(find.query).filter((t) => t.length >= 2) : [];
 
-  if (id.startsWith(AGENTVAN_PREFIX)) return <AgentVanMemoryView id={id} />;
+  if (id.startsWith(AGENTVAN_PREFIX)) return <AgentVanMemoryView id={id} terms={terms} />;
 
   if (!memory) {
     return <div className="flex flex-1 items-center justify-center text-sm text-muted">{error ?? 'Reading memory…'}</div>;
@@ -215,7 +222,7 @@ export function MemoryView({ id }: { id: string }) {
 
   for (const project of memory.projects) {
     const found = project.memories.find((m) => m.id === id);
-    if (found) return <Detail memory={found} project={project} />;
+    if (found) return <Detail memory={found} project={project} terms={terms} />;
   }
   return (
     <div className="flex flex-1 items-center justify-center text-sm text-muted">

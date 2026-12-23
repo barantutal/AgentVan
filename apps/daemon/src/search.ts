@@ -1,4 +1,6 @@
 import {
+  type ChatSearchSnippet,
+  type ChatTurn,
   fold,
   matchRanges,
   PHONE_PAGE_SIZE,
@@ -6,6 +8,7 @@ import {
   type SearchResponse,
   type SearchSessionHit,
   type SearchSnippet,
+  type SearchSummaryHit,
   searchTerms,
   type TranscriptItem,
 } from '@agentvan/shared';
@@ -30,6 +33,22 @@ interface Row {
   kind: 'user' | 'assistant' | 'tool';
   at: string | null;
   text: string;
+}
+
+interface ChatMessageRow {
+  chat_id: string;
+  turn_id: string;
+  item_id: string;
+  kind: 'user' | 'assistant' | 'tool';
+  at: string | null;
+  text: string;
+}
+
+export interface ChatMessageSearchResult {
+  byChat: Map<string, { hits: number; snippets: ChatSearchSnippet[] }>;
+  totalHits: number;
+  truncated: boolean;
+  tooShort: boolean;
 }
 
 const itemText = (item: TranscriptItem): string | null => {
@@ -75,16 +94,87 @@ export function makeSnippet(text: string, terms: string[], radius = SNIPPET_RADI
   };
 }
 
-/** Full-text index of transcripts. Design: docs/03-injection.md, J9. */
+/** Full-text index of transcripts and structured chats. Design: docs/03-injection.md, J9. */
 export class SearchIndex {
   private readonly insertMessage;
   private readonly insertFts;
+  private readonly insertChatMessage;
+  private readonly insertChatFts;
 
   constructor(private readonly db: DB) {
     this.insertMessage = db.prepare(
       'INSERT OR IGNORE INTO messages (session_id, item_id, kind, at, text) VALUES (?, ?, ?, ?, ?)',
     );
     this.insertFts = db.prepare('INSERT INTO messages_fts (rowid, folded) VALUES (?, ?)');
+    this.insertChatMessage = db.prepare(
+      'INSERT OR IGNORE INTO chat_messages (chat_id, turn_id, item_id, kind, at, text) VALUES (?, ?, ?, ?, ?, ?)',
+    );
+    this.insertChatFts = db.prepare('INSERT INTO chat_messages_fts (rowid, folded) VALUES (?, ?)');
+  }
+
+  /** Replaces the indexed items of a single structured chat turn. */
+  upsertChatTurn(chatId: string, turn: Pick<ChatTurn, 'id' | 'items'>): number {
+    let added = 0;
+    this.db.transaction(() => {
+      this.db
+        .prepare('DELETE FROM chat_messages_fts WHERE rowid IN (SELECT id FROM chat_messages WHERE chat_id = ? AND turn_id = ?)')
+        .run(chatId, turn.id);
+      this.db.prepare('DELETE FROM chat_messages WHERE chat_id = ? AND turn_id = ?').run(chatId, turn.id);
+      for (const item of turn.items ?? []) {
+        const text = itemText(item);
+        if (!text || !text.trim()) continue;
+        const result = this.insertChatMessage.run(chatId, turn.id, item.id, item.kind, item.at, text);
+        if (result.changes === 1) {
+          this.insertChatFts.run(result.lastInsertRowid, fold(text));
+          added += 1;
+        }
+      }
+    })();
+    return added;
+  }
+
+  /** Removes all indexed messages for a chat. */
+  removeChat(chatId: string): void {
+    this.db.transaction(() => {
+      this.db
+        .prepare('DELETE FROM chat_messages_fts WHERE rowid IN (SELECT id FROM chat_messages WHERE chat_id = ?)')
+        .run(chatId);
+      this.db.prepare('DELETE FROM chat_messages WHERE chat_id = ?').run(chatId);
+    })();
+  }
+
+  /**
+   * Backfills `chat_messages` / `chat_messages_fts` from existing `chat_turns` rows.
+   * Safe to call on every startup; skips work once completed unless `force` is set.
+   */
+  backfillChats(force = false): number {
+    const version = '1';
+    if (!force) {
+      const existing = this.db.prepare("SELECT value FROM meta WHERE key = 'chat_fts_version'").get() as
+        | { value: string }
+        | undefined;
+      if (existing?.value === version) return 0;
+    }
+    const rows = this.db
+      .prepare<[], { chat_id: string; id: string; data: string }>('SELECT chat_id, id, data FROM chat_turns ORDER BY rowid')
+      .all();
+    let indexed = 0;
+    this.db.transaction(() => {
+      for (const row of rows) {
+        try {
+          const turn = JSON.parse(row.data) as ChatTurn;
+          indexed += this.upsertChatTurn(row.chat_id, { id: turn.id ?? row.id, items: turn.items ?? [] });
+        } catch {
+          // Ignore malformed turn JSON.
+        }
+      }
+      this.db.prepare("INSERT OR REPLACE INTO meta (key, value) VALUES ('chat_fts_version', ?)").run(version);
+    })();
+    return indexed;
+  }
+
+  chatMessageCount(): number {
+    return (this.db.prepare('SELECT COUNT(*) AS n FROM chat_messages').get() as { n: number }).n;
   }
 
   /** Adds a session's new items. The same item is never added twice. */
@@ -157,7 +247,7 @@ export class SearchIndex {
     return (this.db.prepare('SELECT COUNT(*) AS n FROM messages').get() as { n: number }).n;
   }
 
-  private summaries(match: string, terms: string[], short: string[]) {
+  private summaries(match: string, terms: string[], short: string[], allowSessionIds?: ReadonlySet<string>, limit = SESSION_LIMIT) {
     const filters = short.map(() => 'AND instr(fold_text(episode_text(e.content)), ?) > 0').join(' ');
     const rows = this.db.prepare<unknown[], { sessionId: string; at: string; text: string }>(
       `SELECT e.session_id AS sessionId, e.updated_at AS at, episode_text(e.content) AS text
@@ -167,13 +257,74 @@ export class SearchIndex {
           ${filters}
         ORDER BY e.updated_at DESC, e.session_id
         LIMIT ?`,
-    ).all(match, ...short, SESSION_LIMIT + 1);
+    ).all(match, ...short, allowSessionIds ? Math.max(limit * 4, ROW_LIMIT) : limit + 1);
+    const filtered = allowSessionIds ? rows.filter((r) => allowSessionIds.has(r.sessionId)) : rows;
     return {
-      summaries: rows.slice(0, SESSION_LIMIT).map(({ sessionId, at, text }) => ({
+      summaries: filtered.slice(0, limit).map(({ sessionId, at, text }): SearchSummaryHit => ({
         sessionId, at, ...makeSnippet(text, terms),
       })),
-      summariesTruncated: rows.length > SESSION_LIMIT,
+      summariesTruncated: filtered.length > limit,
     };
+  }
+
+  /** Searches indexed structured chat turns via FTS5 trigram index. */
+  searchChatMessages(
+    query: string,
+    opts: { allowChatIds?: ReadonlySet<string>; chatLimit?: number; snippetsPerChat?: number } = {},
+  ): ChatMessageSearchResult {
+    const terms = searchTerms(query);
+    const indexed = terms.filter((t) => [...t].length >= MIN_TERM);
+    const short = terms.filter((t) => [...t].length < MIN_TERM);
+    const empty: ChatMessageSearchResult = { byChat: new Map(), totalHits: 0, truncated: false, tooShort: terms.length > 0 };
+    if (indexed.length === 0) return empty;
+    if (opts.allowChatIds && opts.allowChatIds.size === 0) {
+      return { byChat: new Map(), totalHits: 0, truncated: false, tooShort: false };
+    }
+
+    const match = indexed.map((t) => `"${t.replace(/"/g, '""')}"`).join(' ');
+    let rows: ChatMessageRow[];
+    try {
+      rows = this.db
+        .prepare(
+          `SELECT m.chat_id, m.turn_id, m.item_id, m.kind, m.at, m.text
+             FROM chat_messages_fts
+             JOIN chat_messages m ON m.id = chat_messages_fts.rowid
+            WHERE chat_messages_fts MATCH ?
+            ORDER BY m.at DESC, m.id DESC
+            LIMIT ?`,
+        )
+        .all(match, ROW_LIMIT + 1) as ChatMessageRow[];
+    } catch {
+      return { byChat: new Map(), totalHits: 0, truncated: false, tooShort: false };
+    }
+
+    const truncated = rows.length > ROW_LIMIT;
+    if (truncated) rows.length = ROW_LIMIT;
+    if (opts.allowChatIds) rows = rows.filter((r) => opts.allowChatIds!.has(r.chat_id));
+    if (short.length) rows = rows.filter((row) => short.every((t) => fold(row.text).includes(t)));
+
+    const chatLimit = opts.chatLimit ?? SESSION_LIMIT;
+    const snippetsPerChat = opts.snippetsPerChat ?? SNIPPETS_PER_SESSION;
+    const byChat = new Map<string, { hits: number; snippets: ChatSearchSnippet[] }>();
+    for (const row of rows) {
+      let hit = byChat.get(row.chat_id);
+      if (!hit) {
+        if (byChat.size >= chatLimit) continue;
+        hit = { hits: 0, snippets: [] };
+        byChat.set(row.chat_id, hit);
+      }
+      hit.hits += 1;
+      if (hit.snippets.length < snippetsPerChat) {
+        hit.snippets.push({
+          turnId: row.turn_id,
+          itemId: row.item_id,
+          kind: row.kind,
+          at: row.at,
+          ...makeSnippet(row.text, terms),
+        });
+      }
+    }
+    return { byChat, totalHits: rows.length, truncated, tooShort: false };
   }
 
   /**
@@ -181,7 +332,10 @@ export class SearchIndex {
    * match to oldest: for "which session did we discuss this in", recency is more
    * predictable than a statistical relevance score.
    */
-  search(query: string): SearchResponse {
+  search(
+    query: string,
+    opts: { allowSessionIds?: ReadonlySet<string>; excludeSessionIds?: ReadonlySet<string>; sessionLimit?: number } = {},
+  ): SearchResponse {
     const terms = searchTerms(query);
     const indexed = terms.filter((t) => [...t].length >= MIN_TERM);
     const short = terms.filter((t) => [...t].length < MIN_TERM);
@@ -191,10 +345,11 @@ export class SearchIndex {
 
     // Each term is a quoted phrase; the space between them means AND.
     const match = indexed.map((t) => `"${t.replace(/"/g, '""')}"`).join(' ');
+    const sessionLimit = opts.sessionLimit ?? SESSION_LIMIT;
     let rows: Row[];
     let summaries: Pick<SearchResponse, 'summaries' | 'summariesTruncated'>;
     try {
-      summaries = this.summaries(match, terms, short);
+      summaries = this.summaries(match, terms, short, opts.allowSessionIds, sessionLimit);
       rows = this.db
         .prepare(
           `SELECT m.session_id, m.item_id, m.kind, m.at, m.text
@@ -212,6 +367,8 @@ export class SearchIndex {
     const truncated = rows.length > ROW_LIMIT;
     if (truncated) rows.length = ROW_LIMIT;
 
+    if (opts.allowSessionIds) rows = rows.filter((r) => opts.allowSessionIds!.has(r.session_id));
+    if (opts.excludeSessionIds) rows = rows.filter((r) => !opts.excludeSessionIds!.has(r.session_id));
     // Short terms can't be searched in the index; they are checked separately on the rows found.
     if (short.length) rows = rows.filter((row) => short.every((t) => fold(row.text).includes(t)));
 
@@ -219,7 +376,7 @@ export class SearchIndex {
     for (const row of rows) {
       let hit = bySession.get(row.session_id);
       if (!hit) {
-        if (bySession.size >= SESSION_LIMIT) continue;
+        if (bySession.size >= sessionLimit) continue;
         hit = { sessionId: row.session_id, hits: 0, snippets: [] };
         bySession.set(row.session_id, hit);
       }

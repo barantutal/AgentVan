@@ -289,26 +289,7 @@ function SessionsPanel() {
   const [folderLimits, setFolderLimits] = useState<Record<string, number>>({});
   const [removeTarget, setRemoveTarget] = useState<{ cwd: string; label: string } | null>(null);
   const { result, searching } = useContentSearch(query, removedHistory);
-  const searchRef = useRef<HTMLInputElement>(null);
-
-  // ⌘K / Ctrl+K focuses the search box. Listened for in the capture phase so a focused terminal doesn't swallow the key.
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'k') {
-        if (document.querySelector('dialog[data-session-switcher][open]')) return;
-        e.preventDefault();
-        e.stopPropagation();
-        const state = useStore.getState();
-        if (!state.sidebarOpen) state.setSidebarOpen(true);
-        requestAnimationFrame(() => {
-          searchRef.current?.focus();
-          searchRef.current?.select();
-        });
-      }
-    };
-    window.addEventListener('keydown', onKey, true);
-    return () => window.removeEventListener('keydown', onKey, true);
-  }, []);
+  const openGlobalSearch = useStore((s) => s.openGlobalSearch);
 
   // Keep relative times ("3m") current.
   const [, setTick] = useState(0);
@@ -428,9 +409,7 @@ function SessionsPanel() {
           setQuery(value);
           setExpandedSummaries(false);
         }}
-        placeholder="Search all sessions"
-        inputRef={searchRef}
-        shortcut
+        placeholder="Filter sessions"
       />
 
       <div
@@ -644,6 +623,14 @@ function SessionsPanel() {
             {searchingContent && result?.truncated && (
               <p className="px-3 py-1 text-xs text-faint">Too many matches; showing only the most recent.</p>
             )}
+            <button
+              type="button"
+              onClick={() => openGlobalSearch({ tab: 'all', query })}
+              className="mt-2 flex w-full items-center justify-center gap-1.5 rounded-lg border border-border bg-bg px-3 py-2 text-xs text-accent hover:bg-raised"
+            >
+              <Icon name="search" size={13} />
+              Search across projects, chats, memory & code ({IS_MAC ? '⌘K' : 'Ctrl K'})
+            </button>
           </>
         )}
       </div>
@@ -891,6 +878,7 @@ function Rail({ view }: { view: RailView }) {
   const theme = useThemePref();
   const setSettingsTab = useStore((s) => s.setSettingsTab);
   const setShortcutsOpen = useStore((s) => s.setShortcutsOpen);
+  const openGlobalSearch = useStore((s) => s.openGlobalSearch);
   const updateStatus = useUpdateStore((s) => s.status);
   const updateIndicator = hasUpdateIndicator(updateStatus);
 
@@ -954,6 +942,15 @@ function Rail({ view }: { view: RailView }) {
       <span role="img" aria-label="AgentVan" title="AgentVan" className="mb-3 flex">
         <Logo size={32} />
       </span>
+      <button
+        type="button"
+        onClick={() => openGlobalSearch({ tab: 'all' })}
+        aria-label={`Search across projects (${IS_MAC ? '⌘K' : 'Ctrl K'})`}
+        title={`Search everything (${IS_MAC ? '⌘K' : 'Ctrl K'}) · Code (${IS_MAC ? '⌘⇧F' : 'Ctrl ⇧ F'})`}
+        className={`${railButton} mb-1 border border-border/70 bg-bg/60`}
+      >
+        <Icon name="search" size={17} />
+      </button>
       {navItems.map((item) => {
         const selected = view === item.value;
         return (

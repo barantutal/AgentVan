@@ -3,7 +3,7 @@ import { useState } from 'react';
 import { api } from '../api.ts';
 import { chatStatusLabel } from '../chatActivity.ts';
 import { chatAgentLabel } from '../chatModels.ts';
-import { projectLabels, relativeTime } from '../format.ts';
+import { IS_MAC, projectLabels, relativeTime } from '../format.ts';
 import { newChatPane, useStore } from '../store.ts';
 import { Icon } from './Icon.tsx';
 import { matchesChat, useChatPins } from '../chatTools.ts';
@@ -105,9 +105,19 @@ export function ChatList() {
         <Icon name="plus" size={16} /> New chat
       </button>
       {error && <p role="alert" className="sticky top-0 z-10 mb-2 rounded-lg bg-error-soft p-2 text-xs text-error">{error}</p>}
-      <input type="search" aria-label="Search chats" placeholder="Search chats, folders, agents" value={query}
-        onChange={e => setQuery(e.target.value)} className="mb-4 w-full rounded-lg border border-border bg-panel px-3 py-2 text-xs" />
-      {!ordered.length && <p className="px-2 text-xs leading-relaxed text-muted">{query ? 'No matching chats.' : 'Your chats will appear here, grouped by project.'}</p>}
+      <input type="search" aria-label="Filter chats" placeholder="Filter chats, folders, agents" value={query}
+        onChange={e => setQuery(e.target.value)} className="mb-2 w-full rounded-lg border border-border bg-panel px-3 py-2 text-xs" />
+      {query.trim() && (
+        <button
+          type="button"
+          onClick={() => useStore.getState().openGlobalSearch({ tab: 'all', query })}
+          className="mb-3 flex w-full items-center justify-center gap-1.5 rounded-lg border border-border bg-bg px-2.5 py-1.5 text-[11.5px] text-accent hover:bg-raised"
+        >
+          <Icon name="search" size={13} />
+          Search messages & code ({IS_MAC ? '⌘K' : 'Ctrl K'})
+        </button>
+      )}
+      {!ordered.length && <p className="px-2 text-xs leading-relaxed text-muted">{query ? 'No matching chat titles.' : 'Your chats will appear here, grouped by project.'}</p>}
       {pending.length > 0 && (
         <section className="mb-4">
           <h3 className="mb-1 px-2 text-xs font-semibold text-attention">Needs you · {pending.length}</h3>

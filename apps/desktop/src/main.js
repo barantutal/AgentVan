@@ -625,6 +625,78 @@ async function start() {
     return machines(input);
   });
 
+  ipcMain.handle('agentvan:openFile', async (event, /** @type {unknown} */ payload) => {
+    assertTrustedPanelSender(event);
+    if (event.senderFrame !== event.sender.mainFrame) throw new Error('Expected panel main frame.');
+    if (!payload || typeof payload !== 'object') return { ok: false, error: 'Invalid request.' };
+    const { projectPath, relPath, line } = /** @type {{ projectPath?: unknown, relPath?: unknown, line?: unknown }} */ (payload);
+    if (typeof projectPath !== 'string' || typeof relPath !== 'string' || !path.isAbsolute(projectPath)) {
+      return { ok: false, error: 'Invalid file path.' };
+    }
+    const cleanRel = relPath.replace(/\\/g, '/').replace(/^\.\//, '');
+    const parts = cleanRel.split('/');
+    const baseName = parts[parts.length - 1] ?? '';
+    if (
+      !cleanRel ||
+      path.isAbsolute(cleanRel) ||
+      /[\x00-\x1f\x7f]/.test(cleanRel) ||
+      parts.some((p) => !p || p === '.' || p === '..' || p === '.git') ||
+      baseName === '.env' ||
+      baseName.startsWith('.env.') ||
+      /\.(?:pem|key|p12|pfx)$/i.test(baseName)
+    ) {
+      return { ok: false, error: 'File path is not allowed.' };
+    }
+    try {
+      // Confirm the project belongs to AgentVan's known project catalog before opening.
+      const res = await fetch(`${base}/api/projects`, {
+        headers: { cookie: `${COOKIE}=${daemonToken ?? ''}` },
+        signal: AbortSignal.timeout(2000),
+      });
+      if (!res.ok) return { ok: false, error: 'Could not verify project.' };
+      const projects = /** @type {Array<{ path?: string }>} */ (await res.json());
+      const realProject = fs.realpathSync(projectPath);
+      const allowed = projects.some((p) => {
+        if (typeof p?.path !== 'string') return false;
+        try { return fs.realpathSync(p.path) === realProject; } catch { return false; }
+      });
+      if (!allowed) return { ok: false, error: 'Unknown project.' };
+
+      const target = path.resolve(realProject, cleanRel);
+      const realTarget = fs.realpathSync(target);
+      const rel = path.relative(realProject, realTarget);
+      if (!rel || rel.startsWith('..') || path.isAbsolute(rel) || !fs.statSync(realTarget).isFile()) {
+        return { ok: false, error: 'File escapes project directory.' };
+      }
+
+      const lineNo = typeof line === 'number' && Number.isFinite(line) && line >= 1 ? Math.floor(line) : null;
+      const targetSpec = lineNo ? `${realTarget}:${lineNo}` : realTarget;
+      const pathDirs = (env.PATH ?? process.env.PATH ?? '').split(path.delimiter).filter(Boolean);
+      const extraDirs = ['/opt/homebrew/bin', '/usr/local/bin', '/Applications/Visual Studio Code.app/Contents/Resources/app/bin', '/Applications/Cursor.app/Contents/Resources/app/bin'];
+      const findEditor = (name) => {
+        for (const dir of [...pathDirs, ...extraDirs]) {
+          const bin = path.join(dir, name);
+          try {
+            fs.accessSync(bin, fs.constants.X_OK);
+            if (fs.statSync(bin).isFile()) return bin;
+          } catch { /* next */ }
+        }
+        return null;
+      };
+      const editor = findEditor('code') ?? findEditor('cursor');
+      if (editor) {
+        await new Promise((resolve, reject) => {
+          execFile(editor, ['-g', targetSpec], { env, timeout: 5000 }, (err) => (err ? reject(err) : resolve(undefined)));
+        });
+        return { ok: true };
+      }
+      const errMsg = await shell.openPath(realTarget);
+      return errMsg ? { ok: false, error: errMsg } : { ok: true };
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : 'Could not open file.' };
+    }
+  });
+
   await initUpdates().catch((err) => {
     console.error('[updater] initialization error:', err);
   });

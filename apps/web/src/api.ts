@@ -25,6 +25,8 @@ import type {
   IntegrationConnectRequest,
   AgentVanMemoryDTO,
   AgentVanMemoryResponse,
+  CodeFilePreviewResponse,
+  CodeSearchResponse,
   ContextReport,
   EpisodeResponse,
   ProjectConfigChange,
@@ -46,6 +48,8 @@ import type {
   SleepStateDTO,
   StateSnapshot,
   TranscriptResponse,
+  UnifiedSearchDomain,
+  UnifiedSearchResponse,
 } from '@agentvan/shared';
 
 export class ApiError extends Error {
@@ -57,7 +61,7 @@ export class ApiError extends Error {
   }
 }
 
-async function request<T>(path: string, init: { method?: string; body?: unknown } = {}): Promise<T> {
+async function request<T>(path: string, init: { method?: string; body?: unknown; signal?: AbortSignal } = {}): Promise<T> {
   const hasBody = init.body !== undefined;
   const response = await fetch(path, {
     method: init.method ?? 'GET',
@@ -65,6 +69,7 @@ async function request<T>(path: string, init: { method?: string; body?: unknown 
     // No content-type for requests without a body.
     headers: hasBody ? { 'content-type': 'application/json' } : undefined,
     body: hasBody ? JSON.stringify(init.body) : undefined,
+    signal: init.signal,
   });
   if (!response.ok) {
     const detail = (await response.json().catch(() => null)) as { error?: string } | null;
@@ -155,6 +160,40 @@ export const api = {
   setProjectConfig: (cwd: string, change: ProjectConfigChange) =>
     request<ProjectConfigDTO>('/api/project-config', { method: 'POST', body: { cwd, change } }),
   search: (query: string) => request<SearchResponse>(`/api/search?q=${encodeURIComponent(query)}`),
+  unifiedSearch: (
+    params: { q: string; project?: string; domains?: UnifiedSearchDomain[]; archived?: boolean },
+    signal?: AbortSignal,
+  ) => {
+    const qs = new URLSearchParams();
+    qs.set('q', params.q);
+    if (params.project) qs.set('project', params.project);
+    if (params.domains?.length) qs.set('domains', params.domains.join(','));
+    if (params.archived) qs.set('archived', '1');
+    return request<UnifiedSearchResponse>(`/api/search/unified?${qs.toString()}`, { signal });
+  },
+  codeSearch: (
+    params: { q: string; project?: string; caseSensitive?: boolean; regex?: boolean; glob?: string },
+    signal?: AbortSignal,
+  ) => {
+    const qs = new URLSearchParams();
+    qs.set('q', params.q);
+    if (params.project) qs.set('project', params.project);
+    if (params.caseSensitive) qs.set('case', '1');
+    if (params.regex) qs.set('regex', '1');
+    if (params.glob) qs.set('glob', params.glob);
+    return request<CodeSearchResponse>(`/api/search/code?${qs.toString()}`, { signal });
+  },
+  codeFile: (
+    params: { project: string; path: string; line?: number; context?: number },
+    signal?: AbortSignal,
+  ) => {
+    const qs = new URLSearchParams();
+    qs.set('project', params.project);
+    qs.set('path', params.path);
+    if (params.line != null) qs.set('line', String(params.line));
+    if (params.context != null) qs.set('context', String(params.context));
+    return request<CodeFilePreviewResponse>(`/api/code/file?${qs.toString()}`, { signal });
+  },
   memory: () => request<MemoryResponse>('/api/memory'),
   agentvanMemory: () => request<AgentVanMemoryResponse>('/api/agentvan-memory'),
   importMemory: (body: MemoryImportRequest) =>

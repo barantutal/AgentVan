@@ -42,7 +42,11 @@ export type IconName =
   | 'panel-right-close'
   | 'expand'
   | 'pin'
-  | 'help';
+  | 'help'
+  | 'code'
+  | 'file'
+  | 'copy'
+  | 'external';
 
 const ICON_PATHS: Record<IconName, ReactNode> = {
   archive: <><rect x="3" y="4" width="18" height="4" rx="1" /><path d="M5 8v11a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V8M10 12h4" /></>,
@@ -247,6 +251,32 @@ const ICON_PATHS: Record<IconName, ReactNode> = {
       <circle cx="12" cy="12" r="9" />
       <path d="M9.2 9.3a2.8 2.8 0 0 1 5.3 1c0 1.8-2.5 2.2-2.5 3.7" />
       <circle cx="12" cy="17.2" r="0.6" fill="currentColor" />
+    </>
+  ),
+  code: (
+    <>
+      <polyline points="8 7 3 12 8 17" />
+      <polyline points="16 7 21 12 16 17" />
+      <line x1="14" y1="5" x2="10" y2="19" />
+    </>
+  ),
+  file: (
+    <>
+      <path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z" />
+      <polyline points="14 3 14 8 19 8" />
+    </>
+  ),
+  copy: (
+    <>
+      <rect x="9" y="9" width="11" height="11" rx="2" />
+      <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
+    </>
+  ),
+  external: (
+    <>
+      <path d="M14 5h5v5" />
+      <line x1="10" y1="14" x2="19" y2="5" />
+      <path d="M19 14v5a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2h5" />
     </>
   ),
 };
