@@ -575,8 +575,8 @@ export function ChatView({ id, origin, initialCwd }: { id: string; origin?: Sess
             </div>
           </div>
           {!legacyAntigravity && <p className="mt-1 px-2 text-[11px] text-muted">
-            {restriction === 'tools' ? 'Phone · View only. For replies, choose ' + (agent === 'codex' ? 'Local' : 'Files') + ' tools and a manual permission mode.'
-              : restriction === 'permissions' ? 'Phone · View only. Choose a manual permission mode for replies.'
+            {restriction ? 'Phone · With Allow Continue, use “Continue with safe permissions” after this turn to switch to ' +
+              (agent === 'codex' ? 'Local' : 'Files') + ' tools and Ask before edits.'
               : 'Phone · Replies supported with folder sharing and Allow Continue.'}
           </p>}
           {!id && project.error && !override && <p role="alert" className="px-2 text-xs text-error">{project.error}

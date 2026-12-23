@@ -8,6 +8,7 @@ test('outbox holds only explicit text and consumes a single send across simultan
   const box = new PhoneOutbox();
   assert.equal(box.add(chat, '/command'), false);
   assert.equal(box.add({ ...chat, action: 'decide' }, 'yes'), false);
+  assert.equal(box.add({ ...chat, action: 'send-safe' }, 'next'), false);
   assert.ok(box.add(chat, 'one'));
   assert.ok(box.add(chat, 'two'));
   const posted = [];
