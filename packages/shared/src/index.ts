@@ -1294,6 +1294,7 @@ export interface HostBattery {
 }
 
 export interface PhoneChatOptions {
+  machineHandoff?: boolean;
   projects: { id: string; name: string }[];
   agents: { agent: ChatAgent; models: { value: string; label: string }[] }[];
   ticket: string;

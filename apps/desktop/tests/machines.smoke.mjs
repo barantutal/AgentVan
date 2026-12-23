@@ -4,6 +4,7 @@ import { app, BrowserWindow, ipcMain } from 'electron';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { createServer } from 'node:http';
+import { WebSocketServer } from 'ws';
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
@@ -16,14 +17,32 @@ app.setPath('userData', home);
 app.once('quit', () => fs.rmSync(home, { recursive: true, force: true }));
 const here = path.dirname(fileURLToPath(import.meta.url));
 const dist = path.resolve(here, '../../web/dist');
-const server = createServer((req, res) => {
+const local = { id: randomUUID(), turnId: randomUUID(), agent: 'codex', cwd: home, status: 'ready',
+  updatedAt: new Date().toISOString(), model: '', title: 'Local task' };
+const localPosts = [];
+const server = createServer(async (req, res) => {
+  if (req.url === '/api/chats/' + local.id + '/machine-handoff')
+    return res.end(JSON.stringify({ turnId: local.turnId, prompt: 'Review local task', readOnly: true }));
+  if (req.url === '/api/chat-preferences') return res.end(JSON.stringify({ projectId: 'pinned', rules: [] }));
+  if (req.url === '/api/chats' && req.method === 'POST') {
+    let data = '';
+    for await (const chunk of req) data += chunk;
+    localPosts.push(JSON.parse(data));
+    return res.end(JSON.stringify(local));
+  }
   const file = req.url === '/' ? 'index.html' : /^\/assets\/[\w.-]+$/.test(req.url) ? req.url : '';
   if (!file || !fs.existsSync(path.join(dist, file))) { res.writeHead(404); res.end(); return; }
   res.setHeader('Content-Type', file.endsWith('.js') ? 'text/javascript' : file.endsWith('.css') ? 'text/css' : 'text/html');
   res.end(fs.readFileSync(path.join(dist, file)));
 });
 const id = randomUUID();
+const events = new WebSocketServer({ server });
+let panel;
+events.on('connection', (socket, req) => {
+  if (req.url === '/ws/events') panel = socket;
+});
 const sent = [];
+let sourceTurn = 'turn';
 const client = machineClient(home, { isEncryptionAvailable: () => false }, async (url, init) => {
   const { pathname, hostname } = new URL(url);
   const host = hostname.split('.')[0];
@@ -34,7 +53,10 @@ const client = machineClient(home, { isEncryptionAvailable: () => false }, async
     chats: [{ id, turnId: 'turn', grant: host, agent: 'codex', status: 'ready', title: 'Shared task',
       project: 'Atlas', updatedAt: new Date().toISOString(), model: 'Default', action: 'send' }],
   });
-  if (pathname === '/api/chats/options') return Response.json({ ticket: 'ticket',
+  if (pathname.endsWith('/handoff')) return Response.json({
+    turnId: sourceTurn, grant: host, prompt: 'Review the draft from ' + host, readOnly: false,
+  });
+  if (pathname === '/api/chats/options') return Response.json({ ticket: 'ticket', machineHandoff: true,
     projects: [{ id: 'folder', name: 'Atlas' }], agents: [{ agent: 'codex', models: [] }] });
   if (init.method === 'POST') {
     sent.push({ host, pathname, ...JSON.parse(init.body) });
@@ -52,8 +74,11 @@ app.whenReady().then(async () => {
     return client(input);
   });
   for (const name of ['getStatus', 'getPreferences']) ipcMain.handle('agentvan:updates:' + name, () => null);
+  ipcMain.handle('agentvan:pickDirectory', () => home);
   await win.loadURL('http://127.0.0.1:' + server.address().port);
-  const evaluate = script => win.webContents.executeJavaScript(script);
+  const evaluate = script => win.webContents.executeJavaScript(script).catch(error => {
+    throw new Error('Failed renderer script: ' + script, { cause: error });
+  });
   const until = async script => {
     for (let n = 0; n < 80; n++) {
       if (await evaluate(script)) return;
@@ -96,7 +121,70 @@ app.whenReady().then(async () => {
   assert.equal(sent[1].host, 'beta');
   assert.equal(sent[1].pathname, '/api/chats');
   assert.equal(sent[1].project, 'folder');
-  console.log('Desktop machine switching, draft isolation, message and launch routing passed.');
+  const choose = (name, value) => evaluate(`(() => {
+    const el = document.querySelector('select[aria-label="${name}"]');
+    el.value = [...el.options].find(o => o.textContent.includes("${value}")).value;
+    el.dispatchEvent(new Event("change", { bubbles: true }));
+  })()`);
+  const start = button('Start on destination');
+  await evaluate(button('Continue on another machine') + '.click()');
+  await until(`document.querySelector('dialog dialog textarea')?.value === 'Review the draft from beta'`);
+  assert.equal(await evaluate(`document.querySelector('dialog dialog select').innerText.includes('beta')`), false);
+  await choose('Destination machine', 'alpha');
+  await until(`!!document.querySelector('select[aria-label="Destination folder"]')`);
+  assert.equal(await evaluate(start + '.disabled'), true);
+  await choose('Destination folder', 'Atlas');
+  await evaluate(`(() => {
+    const el = document.querySelector('dialog dialog textarea');
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(el, 'Reviewed text');
+    el.dispatchEvent(new Event('input', { bubbles: true }));
+  })()`);
+  await until(start + '?.disabled === false');
+  if (process.env.AGENTVAN_HANDOFF_CAPTURE) {
+    await wait(200);
+    fs.writeFileSync(process.env.AGENTVAN_HANDOFF_CAPTURE, (await win.webContents.capturePage()).toPNG());
+  }
+  sourceTurn = 'different';
+  await evaluate(start + '.click()');
+  await until('document.body.innerText.includes("The source changed")');
+  assert.equal(sent.length, 2);
+  sourceTurn = 'turn';
+  await evaluate(start + '.click()');
+  await until('document.body.innerText.includes("Response from alpha")');
+  assert.deepEqual(sent.slice(2), [{ host: 'alpha', pathname: '/api/chats', project: 'folder', ticket: 'ticket',
+    prompt: 'Reviewed text', agent: 'codex', model: '', handoff: 'ask' }]);
+  panel.send(JSON.stringify({ type: 'snapshot', sessions: [], terminals: [], episodes: [], indexing: { running: false },
+    chatAgents: ['codex'], chats: [local] }));
+  await evaluate(button('Overview') + '.click()');
+  await until('document.body.innerText.includes("Recent handoffs")');
+  const links = await evaluate('localStorage.getItem("agentvan.machineHandoffs")');
+  assert.equal(JSON.parse(links).length, 1);
+  assert.doesNotMatch(links, /Reviewed text|Shared task|example.ts.net/);
+  await choose('Filter by machine', 'This computer');
+  await until(`!!document.querySelector('button[aria-label="Hand off Local task"]')`);
+  await evaluate(`document.querySelector('button[aria-label="Hand off Local task"]').click()`);
+  await until(`document.querySelector('dialog dialog textarea')?.value === 'Review local task'`);
+  await choose('Destination machine', 'beta');
+  await until(`!!document.querySelector('select[aria-label="Destination folder"]')`);
+  await choose('Destination folder', 'Atlas');
+  await until(start + '?.disabled === false');
+  await evaluate(start + '.click()');
+  await until('document.body.innerText.includes("Response from beta")');
+  assert.equal(sent[3].host, 'beta');
+  assert.equal(sent[3].prompt, 'Review local task');
+  assert.equal(sent[3].handoff, 'deny-edits');
+  await evaluate(button('Continue on another machine') + '.click()');
+  await until('!!document.querySelector("dialog dialog textarea")');
+  await choose('Destination machine', 'This computer');
+  await until('!!' + button('Choose local project folder…'));
+  await evaluate(button('Choose local project folder…') + '.click()');
+  await until(start + '?.disabled === false');
+  await evaluate(start + '.click()');
+  await until('!document.querySelector("dialog[open]")');
+  assert.equal(localPosts.length, 1);
+  assert.deepEqual(localPosts[0], { action: 'create', portable: true, turnId: localPosts[0].turnId,
+    agent: 'codex', model: '', permission: 'ask', cwd: home, projectId: 'pinned', text: 'Review the draft from beta' });
+  console.log('Desktop machine switching, draft isolation, message, launch and all three handoff routes passed.');
   app.exit(0);
 }).catch(error => {
   console.error(error);

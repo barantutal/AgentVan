@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { filesInProject } from '../chat/paths.ts';
 import { PassThrough } from 'node:stream';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
@@ -82,6 +82,8 @@ export function chatRoutes(api: FastifyInstance, chats: ChatService | undefined,
   });
 
   const forms = new Map<string, PhoneChatOptions & { expires: number }>();
+  // One receipt per device covers an ambiguous POST without retaining prompt text.
+  const receipts = new Map<string, { ticket: string; hash: string; id: string; expires: number }>();
   const creatable = (device?: Device) =>
     device?.canContinue ? device.chatProjects?.filter(p => p.create && available(p)) ?? [] : [];
 
@@ -98,9 +100,10 @@ export function chatRoutes(api: FastifyInstance, chats: ChatService | undefined,
     const projects = projectNames(creatable(identify(req)));
     const ticket = randomUUID();
     for (const [id, form] of forms) if (form.expires <= Date.now()) forms.delete(id);
+    for (const [id, receipt] of receipts) if (receipt.expires <= Date.now()) receipts.delete(id);
     if (projects.length && agents.length)
       forms.set(device.id, { ticket, agents, projects, expires: Date.now() + 30 * 60_000 });
-    return { projects, agents: projects.length ? agents : [], ticket } satisfies PhoneChatOptions;
+    return { projects, agents: projects.length ? agents : [], ticket, machineHandoff: true } satisfies PhoneChatOptions;
   });
 
   const upload = {
@@ -109,26 +112,34 @@ export function chatRoutes(api: FastifyInstance, chats: ChatService | undefined,
       if (!identify(req)) return reply.code(401).send({ error: 'Pair this device.' });
     },
   };
-  type Start = { ticket: string; project: string; agent: string; model: string; prompt: string; attachments?: ChatAttachment[] };
+  type Start = { ticket: string; project: string; agent: string; model: string; prompt: string; attachments?: ChatAttachment[];
+    handoff?: 'ask' | 'deny-edits' };
   api.post<{ Body: Start }>('/chats', upload, async (req, reply) => {
-    const { ticket, project, agent, model, attachments } = req.body ?? {};
+    const { ticket, project, agent, model, attachments, handoff } = req.body ?? {};
     const device = identify(req)!;
     const grant = creatable(device).find(p => p.id === project);
     if (!grant || !chats) return reply.code(403).send({ error: 'Check new chat access on desktop.' });
+    if (handoff !== undefined && ((handoff !== 'ask' && handoff !== 'deny-edits') || attachments !== undefined))
+      return reply.code(400).send({ error: 'Invalid handoff.' });
+    const receipt = receipts.get(device.id);
+    const hash = handoff && createHash('sha256').update(JSON.stringify(req.body)).digest('hex');
+    if (hash && receipt && receipt.ticket === ticket && receipt.hash === hash && receipt.expires > Date.now())
+      return { id: receipt.id };
     const form = forms.get(device.id);
     if (!form || form.ticket !== ticket || form.expires <= Date.now() || !form.projects.some(p => p.id === project))
       return reply.code(409).send({ error: 'Form expired or already used. Check Chats before retrying.' });
     const choice = form.agents.find(a => a.agent === agent);
     if (!choice || (model !== '' && !choice.models.some(m => m.value === model)) ||
-        Object.keys(req.body).some(key => !['ticket', 'project', 'agent', 'model', 'prompt', 'attachments'].includes(key)))
+        Object.keys(req.body).some(key => !['ticket', 'project', 'agent', 'model', 'prompt', 'attachments', 'handoff'].includes(key)))
       return reply.code(400).send({ error: 'Choose an available agent and model.' });
     try {
       const text = prompt(req.body.prompt, attachments);
       // Consume before awaiting the Git baseline, then recheck permission just before launch.
       forms.delete(device.id);
       const chat = await chats.submit({ action: 'create', cwd: grant.path, turnId: randomUUID(),
-        agent: choice.agent, model, text, attachments, permission: 'ask' },
+        agent: choice.agent, model, text, attachments, permission: handoff ?? 'ask', portable: handoff ? true : undefined },
         { grant: grant.id, authorized: () => !reply.raw.destroyed && creatable(identify(req)).some(p => p.id === grant.id) });
+      if (hash) receipts.set(device.id, { ticket, hash, id: chat.id, expires: form.expires });
       return { id: chat.id };
     } catch (err) {
       if (err instanceof AttachmentError) return reply.code(400).send({ error: err.message });
@@ -169,6 +180,21 @@ export function chatRoutes(api: FastifyInstance, chats: ChatService | undefined,
         !devices.watchChat(current.device.id, current.chat.id, current.grant.id, req.body.enabled))
       return reply.code(409).send({ error: 'Enable notifications under More first.' });
     return { ok: true };
+  });
+
+  api.get<{ Params: { id: string } }>('/chat/:id/handoff', async (req, reply) => {
+    const current = resolve(req, req.params.id);
+    if (!current?.device.canContinue || !chats) return reply.code(403).send({ error: 'Check chat sharing on desktop.' });
+    try {
+      const grant = current.grant.id;
+      // Apply the same visibility and truncation as history, excluding question answers and tools.
+      const draft = chats.machineHandoff(current.chat.id, turn =>
+        messagesFor({ ...turn, items: turn.items.filter(item => item.kind !== 'marker') }, grant));
+      return { ...draft, grant };
+    } catch (err) {
+      if (err instanceof ChatError) return reply.code(409).send({ error: err.message });
+      throw err;
+    }
   });
 
   api.get<{ Params: { id: string }; Querystring: { before?: string } }>('/chat/:id', async (req, reply) => {

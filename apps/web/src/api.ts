@@ -2,6 +2,7 @@ import type { SessionChatPreview, ChatPreferences, ChatPreferenceRequest, ChatCh
 import type { ReviewAction, MemoryReview, ReviewSummary, ReviewRequest } from '@agentvan/shared';
 import type {
   ChatArchiveRequest,
+  MachineDraft,
   DirectiveMode,
   OrchestrationResource,
   OrchestrationRun,
@@ -83,6 +84,7 @@ export const api = {
   chatChanges: (id: string, file?: string) => request<ChatChanges>(
     '/api/chats/' + encodeURIComponent(id) + '/changes' + (file ? '?file=' + encodeURIComponent(file) : '')),
   chatHandoff: (id: string) => request<{ turnId: string; prompt: string }>('/api/chats/' + encodeURIComponent(id) + '/handoff'),
+  machineHandoff: (id: string) => request<MachineDraft>('/api/chats/' + encodeURIComponent(id) + '/machine-handoff'),
   mobile: () => request<MobileSettings>('/api/mobile'),
   mobileAction: (action: 'enable' | 'disable' | 'revoke' | 'pause' | 'resume' | 'release' | 'enable-google-reviews' | 'disable-google-reviews' | 'allow-continue' | 'deny-continue' | 'allow-project' | 'remove-project' | 'allow-chat' | 'remove-chat' | 'allow-new-chats' | 'deny-new-chats' | 'allow-review' | 'remove-review', options?: { origin?: string; id?: string; project?: string }) =>
     request<MobileSettings>('/api/mobile', { method: 'POST', body: { action, ...options } }),

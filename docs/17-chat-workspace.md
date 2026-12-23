@@ -32,6 +32,12 @@ Choose **Review in terminal launcher** to open the same folder and editable draf
 
 Choose an installed chat agent and model. Sending starts a separate thread in the same directory. Only the reviewed message is submitted as the first prompt. The daemon checks the source turn, directory and target agent. A changed source turn requires a fresh draft. Delivery retries reuse the same message ID. **Original chat** and **Context → Linked chats** connect the threads across reloads.
 
+### Across machines
+
+The [desktop handoff](guide.md#cross-machine-handoff) prepares a separate, text-only draft. For a remote source, the paired interface limits excerpts to visible chat text. The desktop checks the source turn, grant, permissions and original draft again before submitting the edited message. The new chat uses the destination’s folder and installed agent. A local folder is pinned by project identity. A remote folder is pinned by its sharing grant. The first turn uses restricted tools and skips saved approval rules.
+
+The desktop reuses the local turn ID or the remote new-chat ticket on retries. Each remote host keeps one short-lived receipt per device for an identical retry. The receipt contains a request digest and identifiers. The desktop stores links separately from chat records so hosts never have to recognize each other’s chat IDs.
+
 ## Verification
 
 Run `npm run check`. The [worktree tests](../apps/daemon/src/chat/changes.test.ts) exercise isolation, mixed staging, path restrictions and attribution. The [chat tests](../apps/daemon/src/chat/service.test.ts) cover stale handoffs, retries and source continuity.

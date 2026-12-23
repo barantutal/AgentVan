@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { EventEmitter } from 'node:events';
 import {
-  canArchiveChat, codexAgentsEnabled, phoneChatRestriction, type ChatArchiveRequest,
+  canArchiveChat, codexAgentsEnabled, phoneChatRestriction, phoneChatText, type ChatArchiveRequest,
   EFFORT_CHOICES, MODEL_CHOICES, type ChatAgent, type ChatChanges, type ChatFileInfo, type ChatPreferenceRequest, type ChatCommand, type ChatFrame, type ChatRequest,
   type ChatSlashCommand, type ChatStatus, type ChatSubagent, type ChatSubagentStatus, type ChatSubagentTranscript, type ChatSummary, type ChatTurn, type TranscriptItem,
 } from '@agentvan/shared';
@@ -17,7 +17,7 @@ import { filesInProject } from './paths.ts';
 import { defaultMode, preferences, projectIdentity, projectRule, remember, remembered } from './preferences.ts';
 import { AnswerFiles, resolveAnswers } from './questions.ts';
 import { checkout, fileDiff } from './changes.ts';
-import { handoffPrompt, workspaceStatus } from '../handoff.ts';
+import { handoffPrompt, machinePrompt, workspaceStatus } from '../handoff.ts';
 import { prepareAttachments, AttachmentError, type ChatImage } from './attachments.ts';
 import { expandHome } from '../util.ts';
 
@@ -858,14 +858,31 @@ export class ChatService {
     return { turnId: chat.turnId, prompt: this.excerpts(id, status) };
   }
 
-  private excerpts(id: string, status: string) {
+  machineHandoff(id: string, visible?: (turn: ChatTurn) => Parameters<typeof machinePrompt>[0]) {
+    const chat = this.get(id);
+    if (this.live.has(id) || !['ready', 'stopped', 'error'].includes(chat.status) ||
+        this.readTurn(chat.turnId).queued?.length)
+      throw new ChatError('Finish the turn and resolve queued messages before handing off.');
+    const turns = this.excerptTurns(id);
+    const messages = visible ? turns.flatMap(visible) : this.messages(turns);
+    return { turnId: chat.turnId, readOnly: chat.permission === 'deny-edits', prompt: machinePrompt(messages) };
+  }
+
+  private excerptTurns(id: string) {
     const rows = this.db.prepare<[string, string], string>(`
       SELECT data FROM chat_turns WHERE rowid = (SELECT min(rowid) FROM chat_turns WHERE chat_id = ?)
       OR rowid IN (SELECT rowid FROM chat_turns WHERE chat_id = ? ORDER BY rowid DESC LIMIT 5)
       ORDER BY rowid`).pluck().all(id, id);
-    const messages = rows.flatMap(raw => (JSON.parse(raw) as ChatTurn).items)
+    return rows.map(raw => JSON.parse(raw) as ChatTurn);
+  }
+
+  private messages(turns: ChatTurn[]) {
+    return turns.flatMap(turn => turn.items)
       .filter(item => item.kind === 'user' || item.kind === 'assistant');
-    return handoffPrompt(messages, null, status);
+  }
+
+  private excerpts(id: string, status: string) {
+    return handoffPrompt(this.messages(this.excerptTurns(id)), null, status);
   }
 
   async submit(cmd: ChatCommand, phone?: PhoneInput) {
@@ -1039,9 +1056,13 @@ export class ChatService {
     // Missing fields from older clients always launch the original tool set.
     const claudeProfile = cmd.claudeProfile === 'files' ? undefined : cmd.claudeProfile;
     const antigravityProfile = cmd.antigravityProfile === 'files' ? undefined : cmd.antigravityProfile;
-    if (phoneGrant) {
+    const portable = cmd.action === 'create' && cmd.portable === true;
+    if (portable && (cmd.source || cmd.from || cmd.attachments || !phoneChatText(cmd.text) ||
+        !['ask', 'deny-edits'].includes(cmd.permission ?? '')))
+      throw new ChatError('Invalid machine handoff.');
+    if (phoneGrant || portable) {
       // Never inherit desktop tools, automatic approvals or a saved project rule.
-      if (claudeProfile || codexProfile || antigravityProfile || (cmd.permission && cmd.permission !== 'ask')) throw new ChatError(stale);
+      if (claudeProfile || codexProfile || antigravityProfile || (!portable && cmd.permission && cmd.permission !== 'ask')) throw new ChatError(stale);
       if (cmd.action === 'send' && (cmd.model !== undefined || cmd.effort !== undefined || cmd.fast !== undefined)) throw new ChatError(stale);
       if (previous && this.phoneControls(previous).restriction && cmd.permission !== 'ask') throw new ChatError(stale);
       if (previous?.permission === 'deny-edits' && cmd.permission) throw new ChatError(stale);
@@ -1145,7 +1166,7 @@ export class ChatService {
     const context = restartingCodex ? this.excerpts(chat.id, '') : '';
     if (!restartingCodex) chat.codexProfile = codexProfile;
     const user: TranscriptItem = { kind: 'user', id: cmd.turnId, text: cmd.text, at: now() };
-    const live: Live = { chat, startedAt: Date.now(), restartingCodex, project: phoneGrant ? undefined : projectIdentity(chat.cwd, agent), uploads: new AnswerFiles(this.uploadRoot),
+    const live: Live = { chat, startedAt: Date.now(), restartingCodex, project: phoneGrant || portable ? undefined : projectIdentity(chat.cwd, agent), uploads: new AnswerFiles(this.uploadRoot),
       queue: [], tools: new Map(), blocked: new Map(), subagents: new Map(), subagentItems: new Map(), subagentMetricChecks: new Map(),
       turn: { queued, id: cmd.turnId, items: [user], history, permission: chat.permission, claudeProfile, codexProfile, antigravityProfile,
       model: chat.model, effort: chat.effort, fast: chat.fast,
