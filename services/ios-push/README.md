@@ -11,6 +11,14 @@ This service is separate from the desktop and phone builds. It accepts a random 
 
 The relay keeps channel hashes, device tokens, expiry times and the last accepted random reference in SQLite. Registrations expire after 90 days, with hourly cleanup. Disable, disconnect and desktop revocation request deletion. APNs invalidations remove matching tokens. Keep body logging off. Restrict access to the host and any backups. For key rotation, install the new private file and ID, recreate the container and confirm delivery before retiring the old key.
 
+## ActivityKit
+
+An independent random channel handles background Live Activities. The existing register endpoint accepts a push-to-start token, its rotation, a per-activity update token bound to a random run or a dismissal. The desktop sends only counts to the send endpoint. The relay constructs the liveactivity topic, alert and timestamps. HTTP 202 means the desktop should retry current counts after the phone has registered an update token. A 410 from an update token does not invalidate ordinary push or the push-to-start token.
+
+The activities table is created at startup. It holds the channel hash, tokens, expiry, random run, latest counts, delivery timestamp and dismissal flag. A successful end clears the run state. Channel revocation and expiry remove the row. The Nginx endpoints, key mount and ordinary alert table remain unchanged. Keep the previous image for rollback. If reverting, turn off background activities on test phones first.
+
+Verify push-to-start, update and end on a physical device using the [mobile test plan](../../docs/20-mobile-apps.md). Check for APNs topic errors in the service logs if starts fail. Never log tokens, channels or payloads.
+
 ## Verification
 
 Run `node --test services/ios-push/server.test.mjs` from the repository root on Node 24. Tests use an in-memory database and simulated delivery.

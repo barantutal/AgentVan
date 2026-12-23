@@ -59,6 +59,13 @@ export async function phoneServer(
   const canContinue = (token?: string) => devices.identify(token)?.canContinue === true;
   const origin = devices.origin!;
   const host = new URL(origin).host;
+  if (deps.chats) {
+    const chats = deps.chats;
+    const timer = setInterval(() => {
+      if (devices.active.some(d => d.activity)) void devices.syncActivities(chats.activeChats());
+    }, 3000).unref();
+    app.addHook('preClose', async () => { clearInterval(timer); });
+  }
   app.addHook('onReady', async () => {
     deps.sessions.onTurnResult = (session, terminal, result) => {
       if (devices.origin === origin) devices.notifyTurn(session, terminal, result);
@@ -125,6 +132,7 @@ export async function phoneServer(
           publicKey: devices.publicKey,
           subscribed: !!device.push,
           iosAlerts: !!device.push && 'ios' in device.push,
+          iosActivity: deps.chats ? !!device.activity : undefined,
           battery: battery(now),
           usage,
           now,
@@ -199,11 +207,26 @@ export async function phoneServer(
         devices.setDrafts(device.id, req.body.enabled);
         return { ok: true };
       });
+      api.post('/push/activity', async (req, reply) => {
+        const channel = iosChannel(req.body)?.ios;
+        if (!channel || !deps.chats) return reply.code(400).send({ error: 'Invalid activity channel.' });
+        const device = identify(req)!;
+        if (devices.active.some(d => (d.id !== device.id && d.activity === channel) ||
+            (d.push && 'ios' in d.push && d.push.ios === channel)))
+          return reply.code(409).send({ error: 'Channel already paired.' });
+        if (device.activity !== channel) devices.setActivity(device.id, channel);
+        return { ok: true };
+      });
+      api.delete('/push/activity', async (req) => {
+        devices.setActivity(identify(req)!.id);
+        return { ok: true };
+      });
       api.post('/push/ios', async (req, reply) => {
         const push = iosChannel(req.body);
         if (!push) return reply.code(400).send({ error: 'Invalid iOS channel.' });
         const device = identify(req)!;
-        if (devices.active.some(d => d.id !== device.id && d.push && 'ios' in d.push && d.push.ios === push.ios))
+        if (devices.active.some(d => d.activity === push.ios ||
+            (d.id !== device.id && d.push && 'ios' in d.push && d.push.ios === push.ios)))
           return reply.code(409).send({ error: 'Channel already paired.' });
         if (!device.push || !('ios' in device.push) || device.push.ios !== push.ios) devices.subscribe(device.id, push);
         return { ok: true };

@@ -28,6 +28,10 @@ export class IOSPush {
     return true;
   }
 
+  activity(channel: string, working: number, waiting: number) {
+    return this.post('send', { channel, activity: 'counts', working, waiting });
+  }
+
   resolve(channel: string, ref: string) {
     const item = this.links.get(ref);
     if (item?.channel === channel && item.expires > Date.now()) return item.target;

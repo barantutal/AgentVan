@@ -1189,6 +1189,55 @@ async function chatFixture(t: TestContext, agent: ChatAgent = 'claude-code') {
   return { chat, chats, auth, notifications, steered, send: (e: ChatEvent) => emit(e), devices, device, cwd, get, list, grant, post, app, url };
 }
 
+test('background activity sends only shared counts, retries pending starts, and stops on revocation', async t => {
+  const { devices, device, app, auth, cwd, grant, send, chats } = await chatFixture(t, 'codex');
+  const channel = '8'.repeat(64);
+  const url = '/api/push/activity';
+  const calls: unknown[] = [];
+  let pending = false;
+  devices.ios.activity = async (...args) => {
+    calls.push(args);
+    if (pending) throw new Error('pending');
+    return true;
+  };
+  const revoked: string[] = [];
+  devices.ios.revoke = id => { revoked.push(id); };
+  const sync = (time = 1000) => devices.syncActivities(chats.activeChats(), time);
+  await sync();
+  assert.equal(calls.length, 0);
+  const register = (headers: typeof auth, value = channel) =>
+    app.inject({ url, method: 'POST', headers, payload: { channel: value } });
+  assert.equal((await register(auth, 'oops')).statusCode, 400);
+  assert.equal((await register(auth)).statusCode, 200);
+  const state = await app.inject({ url: '/api/state', headers: auth });
+  assert.equal(state.json().iosActivity, true);
+  assert.equal(state.json().iosAlerts, false);
+  assert.ok(!state.body.includes(channel));
+  await sync();
+  devices.allowProject(device, cwd, 'chatProjects');
+  pending = true;
+  await sync();
+  pending = false;
+  await sync();
+  await sync();
+  assert.deepEqual(calls, [[channel, 0, 0], [channel, 1, 0], [channel, 1, 0]]);
+  await sync(541000);
+  assert.equal(calls.length, 4);
+  send({ type: 'request', request: { id: 'patch', tool: 'Patch',
+    changes: [{ path: 'x', diff: '+one', kind: 'add' }] }, answer() {} });
+  await sync();
+  assert.deepEqual(calls.at(-1), [channel, 0, 1]);
+  devices.removeProject(device, grant()!, 'chatProjects');
+  await sync();
+  assert.deepEqual(calls.at(-1), [channel, 0, 0]);
+  assert.equal((await app.inject({ url, method: 'DELETE', headers: auth })).statusCode, 200);
+  await sync();
+  assert.equal(calls.length, 6);
+  assert.deepEqual(revoked, [channel]);
+  send({ type: 'cancel', id: 'patch' });
+  send({ type: 'end' });
+});
+
 test('draft keys require opt-in, Continue and the original device and folder grant', async t => {
   const { devices, device, cwd, get, grant, send, app, auth } = await chatFixture(t);
   send({ type: 'end' });

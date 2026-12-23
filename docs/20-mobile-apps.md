@@ -35,7 +35,11 @@ Tap **Switch chat** to open a shared conversation. Widget counts reflect the las
 
 After pairing, turn on **Live Activities** in the network menu. When a shared chat is working or needs your decision, AgentVan shows one summary on the Lock Screen and in the Dynamic Island on supported iPhones. The hand icon highlights decisions. Touch and hold the island to see both counts. Tap the activity to refresh and open **Shared chats**.
 
-The activity shows counts for unarchived shared chats and the last sync time. Terminal sessions and tasks do not count. While AgentVan is in the foreground, the phone page normally polls 3.5 seconds after each successful response. The app checks the page every 4 seconds and requests an update when counts change or after a minute with unchanged counts. Short turns can finish between checks. When you leave the app, it keeps the last snapshot and hides the counts after 15 minutes without a refresh. Push notifications are separate and do not update these counts.
+The activity shows counts for unarchived shared chats and the last sync time. Terminal sessions and tasks do not count. By default, the phone page polls 3.5 seconds after each successful response while open. The app checks the page every 4 seconds and requests an update when counts change or after a minute with unchanged counts. Short turns can finish between checks. After 15 minutes without a refresh, the activity hides stale counts.
+
+For updates while locked, use the iOS 1.2.0 (6) distribution build or later on iOS 17.2 or later with a compatible desktop. Turn on **Live Activities** and then **Background Live Activities** in the network menu. Confirm the separate data sharing prompt. The computer must remain awake and online. The **Push notifications** setting and individual chat follows control regular alerts independently.
+
+With background updates on, APNs manages the activity from start to finish. Desktop checks the active chats in folders shared with this device every 3 seconds and sends changed counts or a refresh after 9 minutes of unchanged activity. Apple controls delivery timing and may delay or throttle updates. The phone registers a separate ActivityKit channel and Apple tokens. Only counts and a random code leave the computer for this feature. The Home Screen widget continues to use foreground sync. Swiping away the activity suppresses new starts until the shared chats are idle.
 
 The activity ends when a sync finds no work or decisions, when you turn it off, or when the app detects that pairing has ended. Disconnecting also clears the preference. Demo mode does not start an activity.
 
@@ -69,7 +73,9 @@ Open an editable message and choose **Dictate** or the microphone. Review the dr
 
 Test startup with the computer asleep and then wake it. Verify automatic recovery and manual retry. Pair a new phone, share an empty project and then open a chat there. With foreground alerts enabled, trigger a question and finish a turn. Check that repeated refreshes do not duplicate alerts. Disable alerts and repeat. Test background Web Push separately.
 
-On an iPhone with Dynamic Island, enable Live Activities and start two chats. Check that one activity shows both chats working, then trigger a decision and check the compact and expanded views. Lock the phone for 15 minutes and verify the refresh prompt. Tap it, resolve the decision and finish both chats. Verify dismissal after sync. Repeat with Live Activities disabled and after disconnecting.
+First test with **Background Live Activities** off. Start two shared chats and verify one activity shows both. Lock the phone for 15 minutes and verify the refresh prompt. Open AgentVan, finish both chats and verify dismissal.
+
+Then enable **Background Live Activities**, lock the phone while idle and start a long shared chat on desktop. Allow the activity if iOS prompts. Start a second chat and request a file edit. Check the hand icon and expanded counts, approve on desktop, finish both and confirm dismissal without opening AgentVan. Repeat with a private folder, a removed grant, a dismissed activity and after disabling the feature. Verify that ordinary push alerts remain independent.
 
 On a clean iOS simulator, run the **AgentVanUITests** scheme to check demo entry, approval, exit and reset. From the repository root, use an installed simulator name and a separate bundle identifier to keep test data isolated.
 

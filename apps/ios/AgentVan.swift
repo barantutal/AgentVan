@@ -15,6 +15,7 @@ private final class PushDelegate: NSObject, UIApplicationDelegate {
     func application(_ application: UIApplication,
                      didFinishLaunchingWithOptions options: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
         UNUserNotificationCenter.current().delegate = AlertPresenter.shared
+        ActivityRelay.shared.restore()
         return true
     }
 
@@ -57,6 +58,7 @@ private struct Snapshot: Decodable {
     }
     let alert: Alert?
     let iosAlerts: Bool?
+    let iosActivity: Bool?
     struct Row: Decodable, Identifiable {
         let id: UUID
         let title: String
@@ -111,6 +113,11 @@ private final class Connection: NSObject, ObservableObject, WKNavigationDelegate
     @Published var alertsEnabled = UserDefaults.standard.bool(forKey: "foregroundAlerts")
     @Published private(set) var liveActivitiesEnabled = UserDefaults.standard.bool(forKey: "liveActivities")
     @Published var liveActivityUnavailable = false
+    @Published var activitySupported = false
+    @Published var activityBusy = false
+    @Published var activityError = false
+    @Published var backgroundActivity = false
+    private var enrolledAt = Date.distantPast
     private typealias ChatActivity = Activity<ChatActivityAttributes>
     private var liveActivity: ChatActivity?
     private var lastAlert = 0
@@ -144,7 +151,9 @@ private final class Connection: NSObject, ObservableObject, WKNavigationDelegate
         }
         if !demo {
             PushDelegate.connection = self
-            liveActivity = ChatActivity.activities.first
+            ActivityRelay.shared.restore()
+            backgroundActivity = ActivityRelay.shared.channel != nil
+            liveActivity = ChatActivity.activities.first { $0.attributes.run == nil }
             if origin == nil || !liveActivitiesEnabled { setLiveActivities(false) }
             if PushRelay.available, UserDefaults.standard.string(forKey: "pushServer") == origin?.absoluteString,
                origin != nil, let saved = PushRelay.saved {
@@ -256,16 +265,16 @@ private final class Connection: NSObject, ObservableObject, WKNavigationDelegate
         if !pushEnabled { clearPush() }
     }
 
-    private func updateDesktop(_ channel: String?) async throws {
+    private func updateDesktop(_ channel: String?, activity: Bool = false) async throws {
         let ok = try await web.callAsyncJavaScript("""
             if (location.origin !== new URL(expected).origin) return false
             const options = { method: 'DELETE', redirect: 'error', signal: AbortSignal.timeout(8000) }
             if (channel) Object.assign(options, { method: 'POST', headers: {'Content-Type':'application/json'},
                 body: JSON.stringify({channel}) })
-            const response = await fetch(channel ? '/api/push/ios' : '/api/push', options)
+            const response = await fetch(activity ? '/api/push/activity' : channel ? '/api/push/ios' : '/api/push', options)
             if (response.ok) window.dispatchEvent(new Event('agentvan-widget-sync'))
             return response.ok
-            """, arguments: ["expected": origin?.absoluteString ?? "", "channel": channel ?? ""],
+            """, arguments: ["expected": origin?.absoluteString ?? "", "channel": channel ?? "", "activity": activity],
             in: nil, contentWorld: .defaultClient)
         guard ok as? Bool == true else { throw URLError(.badServerResponse) }
     }
@@ -323,6 +332,48 @@ private final class Connection: NSObject, ObservableObject, WKNavigationDelegate
         }
     }
 
+    func enableBackgroundActivity() async {
+        guard #available(iOS 17.2, *), let origin, paired, !isDemo, liveActivitiesEnabled,
+              !activityBusy, !backgroundActivity, activitySupported else { return }
+        activityBusy = true
+        defer { activityBusy = false }
+        var pending: String?
+        do {
+            let token = await ActivityRelay.shared.startToken()
+            guard let token, self.origin == origin, paired, liveActivitiesEnabled else { throw URLError(.cancelled) }
+            PushRelay.forget(activity: true)
+            let id = try PushRelay.create(activity: true)
+            pending = id
+            try await PushRelay.post(id, token: token, activity: "start")
+            guard self.origin == origin, paired, liveActivitiesEnabled else { throw URLError(.cancelled) }
+            try await updateDesktop(id, activity: true)
+            guard self.origin == origin, paired, liveActivitiesEnabled else { throw URLError(.cancelled) }
+            UserDefaults.standard.set(origin.absoluteString, forKey: "activityServer")
+            ActivityRelay.shared.observe(id)
+            enrolledAt = Date()
+            backgroundActivity = true
+            endLiveActivity()
+        } catch {
+            if let pending {
+                PushRelay.forget(activity: true)
+                try? await PushRelay.post(pending)
+            }
+            activityError = true
+        }
+    }
+
+    func disableBackgroundActivity() {
+        guard backgroundActivity else { return }
+        backgroundActivity = false
+        ActivityRelay.shared.stop()
+        activityBusy = true
+        Task {
+            defer { activityBusy = false }
+            do { try await updateDesktop(nil, activity: true) }
+            catch { if paired { activityError = true } }
+        }
+    }
+
     func setLiveActivities(_ enabled: Bool) {
         guard !isDemo else { return }
         if enabled {
@@ -337,6 +388,7 @@ private final class Connection: NSObject, ObservableObject, WKNavigationDelegate
         if enabled {
             Task { await refresh() }
         } else {
+            disableBackgroundActivity()
             endLiveActivity()
         }
     }
@@ -348,7 +400,8 @@ private final class Connection: NSObject, ObservableObject, WKNavigationDelegate
     }
 
     private func syncLiveActivity(_ summary: ActivitySummary) async {
-        guard liveActivitiesEnabled, paired, !isDemo else { return }
+        // When opted in the relay owns the full lifecycle, including starts.
+        guard liveActivitiesEnabled, paired, !isDemo, !backgroundActivity else { return }
         guard summary.hasActivity else {
             endLiveActivity()
             return
@@ -489,6 +542,15 @@ private final class Connection: NSObject, ObservableObject, WKNavigationDelegate
         if let since = widgetRequest, state.updated < since { return }
         widgetRequest = nil
         pushSupported = PushRelay.available && state.iosAlerts != nil
+        if #available(iOS 17.2, *) {
+            activitySupported = PushRelay.available && state.iosActivity != nil
+            if backgroundActivity && !activityBusy && state.iosActivity == false &&
+                state.updated > enrolledAt.addingTimeInterval(8).timeIntervalSince1970 * 1000 {
+                backgroundActivity = false
+                ActivityRelay.shared.stop()
+                activityError = true
+            }
+        }
         if !paired && pushEnabled && pushSupported { requestToken() }
         paired = true
         if pushEnabled, let ref = PushDelegate.pendingRef {
@@ -585,6 +647,7 @@ private struct Home: View {
     @State private var confirm = false
     @State private var backgroundHelp = false
     @State private var pushConsent = false
+    @State private var activityConsent = false
     @AppStorage("hapticFeedback") private var hapticFeedback = true
     @State private var manual = false
     @State private var scanning = false
@@ -666,6 +729,13 @@ private struct Home: View {
                                 if connection.paired {
                                     Toggle("Live Activities", isOn: Binding(get: { connection.liveActivitiesEnabled },
                                         set: connection.setLiveActivities))
+                                    if connection.liveActivitiesEnabled && (connection.activitySupported || connection.backgroundActivity) {
+                                        Toggle("Background Live Activities", isOn: Binding(get: { connection.backgroundActivity },
+                                            set: { value in
+                                                if value { activityConsent = true }
+                                                else { connection.disableBackgroundActivity() }
+                                            })).disabled(connection.activityBusy)
+                                    }
                                     if connection.pushSupported || connection.pushEnabled {
                                         Toggle("Push notifications", isOn: Binding(get: { connection.pushEnabled },
                                             set: { value in
@@ -693,6 +763,17 @@ private struct Home: View {
                     Button("OK", role: .cancel) {}
                 } message: {
                     Text("Check that Live Activities are allowed for AgentVan in Settings, then try again.")
+                }
+                .alert("Enable background Live Activities?", isPresented: $activityConsent) {
+                    Button("Enable") { Task { await connection.enableBackgroundActivity() } }
+                    Button("Cancel", role: .cancel) {}
+                } message: {
+                    Text("Your iPhone shares ActivityKit tokens with push.barantutal.com.tr. Your computer sends only working and waiting counts for shared chats and a random code. Apple can show these counts on your Lock Screen. Chat content stays private.")
+                }
+                .alert("Could not sync background Live Activities.", isPresented: $connection.activityError) {
+                    Button("OK", role: .cancel) {}
+                } message: {
+                    Text("Check your connection and desktop version, then try again.")
                 }
                 .alert("Enable push notifications?", isPresented: $pushConsent) {
                     Button("Enable") { Task { await connection.enablePush() } }
