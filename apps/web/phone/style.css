@@ -933,7 +933,116 @@ nav b {
   color: #ffb3af;
 }
 
+.ios .empty,
+.ios .no-messages {
+  text-align: center;
+  background: #14171d;
+  border: 1px solid var(--edge);
+  border-radius: 18px;
+  padding: 16px;
+  margin-top: 16px;
+}
+.ios .empty svg {
+  display: block;
+  box-sizing: content-box;
+  margin: 0 auto 8px;
+  padding: 9px;
+  border-radius: 15px;
+  color: var(--lime);
+  background: #272d1c;
+}
+.ios .empty h2 {
+  margin-top: 0;
+}
+.ios .empty p {
+  margin: 8px 0;
+}
+.ios .empty button {
+  color: var(--lime);
+  width: auto;
+  margin-top: 8px;
+  padding-inline: 20px;
+}
+.ios .conversation article {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  width: fit-content;
+  max-width: 96%;
+  margin-block: 8px 16px;
+  padding: 12px 14px;
+  border: 1px solid var(--edge);
+  border-radius: 18px 18px 18px 5px;
+  background: #16191f;
+}
+.ios .conversation article.user {
+  margin-left: auto;
+  max-width: 92%;
+  background: #222c3e;
+  border-color: #304059;
+  border-radius: 18px 18px 5px 18px;
+  transform-origin: bottom right;
+}
+.ios .conversation article > :is(div, p) {
+  grid-column: 1 / -1;
+  min-width: 0;
+}
+.ios .conversation article small {
+  color: var(--lime);
+}
+.ios .conversation .user small {
+  color: #b4d1ff;
+}
+.ios .conversation article:has(.insert) {
+  padding-top: 0;
+}
+.ios .conversation article:has(.insert) small {
+  margin: 0;
+}
+.ios .conversation .insert {
+  grid-area: 1 / 2;
+  color: #c2c9d5;
+  padding: 0 12px;
+  margin-right: -12px;
+  justify-self: end;
+  white-space: nowrap;
+}
+.ios .conversation .markdown code,
+.ios .conversation .markdown pre {
+  background: #0d1015;
+}
+.ios .thread-title .loading {
+  color: #9cbfff;
+  white-space: nowrap;
+}
+.ios p.loading {
+  text-align: center;
+  padding-block: 20px;
+}
+.ios .loading::before,
+.ios button[aria-busy=true]::before {
+  content: '';
+  display: inline-block;
+  width: .78em;
+  height: .78em;
+  margin-right: .5em;
+  vertical-align: -.1em;
+  border: 2px solid currentColor;
+  border-right-color: transparent;
+  border-radius: 50%;
+}
+.ios button[aria-busy=true] {
+  opacity: .85;
+}
+
 @media (prefers-reduced-motion: no-preference) {
+  .ios .loading::before,
+  .ios button[aria-busy=true]::before {
+    animation: loading-spin .85s linear infinite;
+  }
+  @keyframes loading-spin {
+    to { transform: rotate(1turn); }
+  }
   .ios nav::before {
     transition: transform 220ms cubic-bezier(.2, .8, .2, 1);
   }

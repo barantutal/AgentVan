@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { outbox } from './outbox.ts';
 import { statusPoller } from './poll.ts';
-import { mobileSnapshot, foregroundAlerts, iosFeedback } from './native.ts';
+import { mobileSnapshot, foregroundAlerts, feedback, isIOS, native } from './native.ts';
 import { createRoot } from 'react-dom/client';
 import type { PhoneApproval, PhoneSession, PhoneState } from '@agentvan/shared';
 import { AnswerQuestions, Continue } from './Continue.tsx';
@@ -17,9 +17,7 @@ import { NewTask } from './NewTask.tsx';
 import './style.css';
 
 const fragment = new URLSearchParams(location.hash.slice(1));
-const native = navigator.userAgent.includes('AgentVanMobile/1');
-const feedback = native ? iosFeedback(window) : undefined;
-if (feedback) document.documentElement.classList.add('ios');
+if (isIOS) document.documentElement.classList.add('ios');
 if (location.hash) history.replaceState(null, '', '/');
 const labels: Record<string, string> = {
   working: 'Working',
@@ -181,6 +179,16 @@ const icons = {
   More: 'M5 11a1 1 0 1 0 0 2 1 1 0 0 0 0-2Zm7 0a1 1 0 1 0 0 2 1 1 0 0 0 0-2Zm7 0a1 1 0 1 0 0 2 1 1 0 0 0 0-2Z',
 };
 type Tab = keyof typeof icons;
+
+function TabIcon({ name }: { name: Tab }) {
+  return (
+    <svg aria-hidden="true" width="23" height="23" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+      strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+      <path d={icons[name]} />
+    </svg>
+  );
+}
+
 type Selection =
   | { newChat: true }
   | { chat: string }
@@ -197,6 +205,7 @@ function App() {
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<string | { text: string; tone: 'success' | 'error' }>('');
   const [query, setQuery] = useState('');
+  const search = useRef<HTMLInputElement>(null);
   const { pins, toggle } = useChatPins();
   const outgoing = useSyncExternalStore(outbox.subscribe, outbox.snapshot);
   const [tab, setTab] = useState<Tab>(fragment.has('request') || fragment.has('watch') ? 'Sessions' : 'Chats');
@@ -427,7 +436,7 @@ function App() {
       {paired === false ? (
         <Pair refresh={() => retryStatus.current()} />
       ) : !data ? (
-        !offline && <p>Connecting…</p>
+        !offline && <p className="loading" role="status">Connecting…</p>
       ) : selection ? (
         <>
           <div className={chat ? 'thread-actions' : undefined}>
@@ -691,9 +700,16 @@ function App() {
               {tab === 'Chats' ? (
                 chats.length ? (
                   <>
-                    <input type="search" aria-label="Search chats" placeholder="Search chats, projects or agents"
+                    <input ref={search} type="search" aria-label="Search chats" placeholder="Search chats, projects or agents"
                       value={query} onChange={e => setQuery(e.target.value)} />
-                    {query.trim() && !results.length && <p>No matching chats outside Needs you.</p>}
+                    {query.trim() && !results.length && (isIOS ? (
+                      <section className="empty">
+                        <TabIcon name="Chats" />
+                        <h2 role="status">No matching chats</h2>
+                        <p>Try another chat, project or agent name.{decisions.length > 0 && ' Chats in Needs you stay visible above.'}</p>
+                        <button onClick={() => { setQuery(''); search.current?.focus(); }}>Clear search</button>
+                      </section>
+                    ) : <p>No matching chats outside Needs you.</p>)}
                     {pinned.length > 0 && <section>
                       <small>Pinned</small>
                       <ChatList chats={pinned} open={openChat} now={data.now} />
@@ -711,6 +727,7 @@ function App() {
                   </>
                 ) : (
                   <section className="empty">
+                    {isIOS && <TabIcon name="Chats" />}
                     <small>✓ Phone paired</small>
                     {data.sharedChatFolders ? <>
                       <h2>Folder shared</h2>
@@ -730,7 +747,13 @@ function App() {
                   {sessions.map((s) => row(s))}
                 </section>
               ) : (
-                !data.sessions.length && <p>No open sessions. Start a new task here or open an agent on desktop.</p>
+                !data.sessions.length && (isIOS ? (
+                  <section className="empty">
+                    <TabIcon name="Sessions" />
+                    <h2>No open sessions</h2>
+                    <p>Tap + New task above or open an agent on desktop.</p>
+                  </section>
+                ) : <p>No open sessions. Start a new task here or open an agent on desktop.</p>)
               )}
             </>
           )}
@@ -748,19 +771,7 @@ function App() {
                     window.scrollTo(0, 0);
                   }}
                 >
-                  <svg
-                    aria-hidden="true"
-                    width="23"
-                    height="23"
-                    viewBox="0 0 24 24"
-                    fill="none"
-                    stroke="currentColor"
-                    strokeWidth="1.8"
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                  >
-                    <path d={icons[name]} />
-                  </svg>
+                  <TabIcon name={name} />
                   {name}
                   {count > 0 && <b>{count}</b>}
                 </button>

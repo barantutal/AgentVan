@@ -16,6 +16,18 @@ export function iosFeedback(host: Window & { webkit?: { messageHandlers?: { agen
   };
 }
 
+export const native = typeof window !== 'undefined' && navigator.userAgent.includes('AgentVanMobile/1');
+export const feedback = native ? iosFeedback(window) : undefined;
+export const isIOS = !!feedback;
+
+// Undefined marks the first render, null an already displayed empty transcript.
+export function isAppendedMessage(keys: string[], previousTail: string | null | undefined, index: number) {
+  if (previousTail === undefined || index < 0 || index >= keys.length) return false;
+  if (previousTail === null) return true;
+  const anchor = keys.lastIndexOf(previousTail);
+  return anchor >= 0 && index > anchor;
+}
+
 // Native readers poll independently. Keep the latest event across unchanged snapshots.
 export function foregroundAlerts() {
   let previous: Map<string, string> | undefined;

@@ -167,7 +167,7 @@ function ReviewContent({ project, view, open }: { project: string; view: View; o
   return (
     <>
       <div className="actions review-toolbar">
-        <span>
+        <span className={loading ? 'loading' : undefined}>
           {loading
             ? 'Loading…'
             : result && 'run' in result

@@ -1,6 +1,17 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mobileSnapshot, foregroundAlerts, iosFeedback } from '../phone/native.ts';
+import { mobileSnapshot, foregroundAlerts, iosFeedback, isAppendedMessage } from '../phone/native.ts';
+
+test('bubble motion skips initial, prepended, streamed and replaced history', () => {
+  const page = ['a:0', 'a:1'];
+  assert.equal(isAppendedMessage(page, undefined, 0), false);
+  assert.equal(isAppendedMessage(['older:0', ...page], 'a:1', 1), false);
+  assert.equal(isAppendedMessage(page, 'a:1', 0), false);
+  assert.equal(isAppendedMessage([...page, 'a:2'], 'a:1', 0), false);
+  assert.equal(isAppendedMessage(page, 'missing', 0), false);
+  assert.equal(isAppendedMessage(page, null, 0), true);
+  assert.equal(isAppendedMessage([...page, 'b:0', 'b:1'], 'a:1', 2), true);
+});
 
 test('iOS feedback is optional and a detached handler cannot fail an action', () => {
   assert.equal(iosFeedback({}), undefined);

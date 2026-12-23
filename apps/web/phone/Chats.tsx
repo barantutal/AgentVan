@@ -8,6 +8,7 @@ import { phoneAnswers, phoneDraftKey, phoneQuestionKey, useChatDraft } from '../
 import { AnswerQuestions, Continue } from './Continue.tsx';
 import { outbox, type PendingText } from './outbox.ts';
 import { Dictation } from './Dictation.tsx';
+import { isAppendedMessage, isIOS } from './native.ts';
 
 const label = {
   working: 'Working',
@@ -122,9 +123,25 @@ const Transcript = memo(function Transcript({ messages, agent, canInsert, disabl
   insert: RefObject<(text: string, quote: boolean) => void>;
 }) {
   const keys = messageKeys(messages);
+  const previousTail = useRef<string | null | undefined>(undefined);
+  const outgoing = useRef<HTMLElement>(null);
+  const latestUser = isIOS ? messages.findLastIndex(m => m.kind === 'user') : -1;
+  useLayoutEffect(() => {
+    if (!isIOS) return;
+    // Only animate a new bubble after the previous tail, never a history page or a streamed edit.
+    const tail = previousTail.current;
+    previousTail.current = keys.at(-1) ?? null;
+    if (!outgoing.current || !isAppendedMessage(keys, tail, latestUser)) return;
+    if (matchMedia('(prefers-reduced-motion: no-preference)').matches) {
+      outgoing.current.animate([
+        { opacity: 0.5, transform: 'translateY(8px) scale(.98)' },
+        { opacity: 1, transform: 'none' },
+      ], { duration: 200, easing: 'ease-out' });
+    }
+  }, [keys, latestUser]);
   return messages.map((m, index) => (
     <Fragment key={keys[index]}>
-      <article className={m.kind}>
+      <article className={m.kind} ref={index === latestUser ? outgoing : undefined}>
         <small>{m.kind === 'user' ? 'You' : agents[agent]}</small>
         {m.kind === 'assistant' ? (
           <div className="markdown">
@@ -327,7 +344,9 @@ export function ChatDetail({
         <h1>{chat.title || chat.project}</h1>
         <span>
           {chat.project} · {agents[chat.agent]}
-          {chat.model && ' · ' + chat.model} · {chat.action === 'decide' ? 'Needs you' : label[chat.status]}
+          {chat.model && ' · ' + chat.model} · <span className={chat.status === 'working' && chat.action !== 'decide' && !offline && !error ? 'loading' : undefined}>
+            {chat.action === 'decide' ? 'Needs you' : label[chat.status]}
+          </span>
           {chat.archived && (chat.action === 'send' ? ' · Archived · Sending restores this chat' : ' · Archived')}
         </span>
       </div>
@@ -347,7 +366,7 @@ export function ChatDetail({
         </section>)}
       </details>}
       {!page ? (
-        !error && <p>Loading conversation…</p>
+        !error && (!isIOS || !offline) && <p className="loading" role="status">Loading conversation…</p>
       ) : (
         <div className="history-pane">
           <div
@@ -362,9 +381,12 @@ export function ChatDetail({
             }}
           >
             {before && (
-              <button disabled={loading || !current || disabled} onClick={() => void load()}>
+              <button aria-busy={loading} disabled={loading || !current || disabled} onClick={() => void load()}>
                 {loading ? 'Loading…' : olderError ? 'Could not load earlier messages · Retry' : 'Load earlier messages'}
               </button>
+            )}
+            {isIOS && !before && !page.messages.length && !pending && !error && (
+              <p className="no-messages">{chat.status === 'working' ? 'Waiting for the first reply…' : 'No messages yet.'}</p>
             )}
             <Transcript messages={page.messages} agent={chat.agent} canInsert={!!canInsert}
               disabled={disabled || error} insert={insertRef} />
@@ -425,18 +447,21 @@ export function ChatDetail({
   );
 }
 
+type MessageAction = 'send' | 'queue' | 'steer';
+
 function ChatInput({ chat, disabled, offline, send }: {
   chat: PhoneChat; disabled: boolean; offline: boolean; send: (fields: object, notice: string) => Promise<boolean>;
 }) {
   const draft = useChatDraft(phoneDraftKey(chat));
   const [reading, setReading] = useState(false);
+  const [sending, setSending] = useState<MessageAction>();
   const working = chat.action === 'stop';
   const [full, setFull] = useState(false);
   const invalid = phoneChatText(draft.text) === undefined;
   const blocked = disabled || reading || invalid || (!draft.text.trim() && !draft.files.length) ||
     ((working || offline) && !!draft.files.length);
   const submission = useRef<{ text: string; action: string; id: string } | undefined>(undefined);
-  async function submit(action: 'send' | 'queue' | 'steer') {
+  async function submit(action: MessageAction) {
     if (blocked) return;
     const text = draft.text;
     if (offline) {
@@ -447,12 +472,17 @@ function ChatInput({ chat, disabled, offline, send }: {
     }
     if (submission.current?.text !== text || submission.current.action !== action)
       submission.current = { text, action, id: crypto.randomUUID() };
-    const sent = await send({ action, text, ...(action === 'send'
-      ? { attachments: payload(draft.files) } : { messageId: submission.current.id }) },
-      action === 'queue' ? 'Queued for the next turn.' : action === 'steer' ? 'Sent to the current turn.' : 'Message sent.');
-    if (sent) {
-      submission.current = undefined;
-      draft.clear();
+    if (isIOS) setSending(action);
+    try {
+      const sent = await send({ action, text, ...(action === 'send'
+        ? { attachments: payload(draft.files) } : { messageId: submission.current.id }) },
+        action === 'queue' ? 'Queued for the next turn.' : action === 'steer' ? 'Sent to the current turn.' : 'Message sent.');
+      if (sent) {
+        submission.current = undefined;
+        draft.clear();
+      }
+    } finally {
+      if (isIOS) setSending(undefined);
     }
   }
   return <form className="compose" onSubmit={e => { e.preventDefault(); void submit(working ? 'queue' : 'send'); }}>
@@ -467,8 +497,10 @@ function ChatInput({ chat, disabled, offline, send }: {
       'Queue for the next turn' + (chat.canSteer ? ' · Steer this turn' : '')}</small>}
     <div className="actions">
       <span>{draft.text.length} / 4,000</span>
-      {!offline && chat.canSteer && <button type="button" disabled={blocked} onClick={() => void submit('steer')}>Steer</button>}
-      <button className="primary" disabled={blocked || (working && (chat.queuedCount ?? 0) >= 10)}>
+      {!offline && chat.canSteer && <button type="button" aria-busy={sending === 'steer'} disabled={blocked}
+        onClick={() => void submit('steer')}>Steer</button>}
+      <button className="primary" aria-busy={sending === 'send' || sending === 'queue'}
+        disabled={blocked || (working && (chat.queuedCount ?? 0) >= 10)}>
         {offline ? (working ? 'Queue when online' : 'Send when online') :
           working ? 'Queue' + (chat.queuedCount ? ' (' + chat.queuedCount + ')' : '') : 'Send'}
       </button>
