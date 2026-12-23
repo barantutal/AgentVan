@@ -42,7 +42,7 @@
 | **Context & local memory** | Inspect token growth and cache rewrites per turn, and approve extracted project rules stored locally on your machine. |
 | **Private mobile companion** | Reply to shared chats, approve commands and review Git diffs from iPhone, iPad or a mobile browser over Tailscale. |
 | **[Desktop machines](docs/guide.md#desktop-machines)** | Pair another computer over Tailscale, search shared chats and start or continue work on its host from the desktop app. |
-| **[Cross-machine handoff](docs/guide.md#cross-machine-handoff)** | Continue a chat on another computer with an editable message and optional reviewed Git changes. Choose the destination folder, agent and model. |
+| **[Cross-machine handoff](docs/guide.md#cross-machine-handoff)** | From desktop or the [native mobile apps](docs/20-mobile-apps.md#hand-off-a-chat-from-your-phone), continue a chat on another computer with an editable message and optional reviewed Git changes. Choose the destination folder, agent and model. |
 
 <details>
 <summary><strong>More desktop views</strong> — Orchestrator, Context Inspector &amp; Memory</summary>

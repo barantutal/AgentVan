@@ -76,13 +76,24 @@ private final class MachineRequest: NSObject, URLSessionTaskDelegate {
     }
 
     @MainActor static func read(_ url: URL, store: WKWebsiteDataStore) async throws -> MachineOverview {
+        let data = try await fetch(url, store: store, path: "api/machine")
+        return try JSONDecoder().decode(MachineOverview.self, from: data)
+    }
+
+    @MainActor static func fetch(_ url: URL, store: WKWebsiteDataStore, path: String, body: Data? = nil) async throws -> Data {
         let cookies = await store.httpCookieStore.allCookies()
         guard let cookie = cookies.first(where: {
             $0.name == "__Host-agentvan_phone" && $0.domain == url.host && $0.path == "/" && $0.isSecure
         }) else { throw URLError(.userAuthenticationRequired) }
-        var request = URLRequest(url: url.appending(path: "api/machine"), timeoutInterval: 7)
+        var request = URLRequest(url: url.appending(path: path), timeoutInterval: 10)
         request.httpShouldHandleCookies = false
         request.allHTTPHeaderFields = HTTPCookie.requestHeaderFields(with: [cookie])
+        if let body {
+            request.httpMethod = "POST"
+            request.setValue(url.absoluteString.trimmingCharacters(in: CharacterSet(charactersIn: "/")), forHTTPHeaderField: "Origin")
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            request.httpBody = body
+        }
         let config = URLSessionConfiguration.ephemeral
         config.httpCookieStorage = nil
         config.urlCache = nil
@@ -92,13 +103,16 @@ private final class MachineRequest: NSObject, URLSessionTaskDelegate {
         let status = (response as? HTTPURLResponse)?.statusCode
         if status == 401 { throw URLError(.userAuthenticationRequired) }
         if status == 404 { throw URLError(.unsupportedURL) }
+        if status == 403 { throw HandoffError.access }
+        if status == 409 { throw HandoffError.changed }
+        if status == 422 { throw HandoffError.git }
         guard status == 200 else { throw URLError(.badServerResponse) }
         var data = Data()
         for try await byte in bytes {
             guard data.count < 2_000_000 else { throw URLError(.dataLengthExceedsMaximum) }
             data.append(byte)
         }
-        return try JSONDecoder().decode(MachineOverview.self, from: data)
+        return data
     }
 }
 
@@ -787,9 +801,15 @@ private final class Connection: NSObject, ObservableObject, WKNavigationDelegate
         else if let total = ActivitySummary.latest { await syncLiveActivity(total) }
     }
 
-    func open(_ id: UUID, on machine: URL? = nil) {
+    func handoffRequest(_ url: URL, path: String, body: Data?) async throws -> Data {
+        guard !isDemo, showingChats, machines.contains(url), UIApplication.shared.applicationState == .active
+        else { throw HandoffError.access }
+        return try await MachineRequest.fetch(url, store: store(for: url), path: path, body: body)
+    }
+
+    func open(_ id: UUID, on machine: URL? = nil, created: Bool = false) {
         if let machine, machine != origin {
-            guard others[machine]?.rows.contains(where: { $0.id == id }) == true else { return }
+            guard machines.contains(machine), created || others[machine]?.rows.contains(where: { $0.id == id }) == true else { return }
             showingChats = false
             leavingPage { [weak self] in
                 self?.connect(machine, pairingPage: URL(string: machine.absoluteString + "/#chat=" + id.uuidString.lowercased()))
@@ -859,7 +879,7 @@ private struct HelpLinks: View {
     }
 }
 
-private extension URL {
+extension URL {
     var machineName: String { (host ?? "") + (port.map { ":" + String($0) } ?? "") }
 }
 
@@ -884,6 +904,7 @@ private struct Home: View {
     @State private var scanError = ""
     @State private var adding = false
     @State private var filter: URL?
+    @State private var handoff: HandoffRoute?
 
     private func addMachine() {
         manual = false
@@ -904,10 +925,24 @@ private struct Home: View {
 
     private func chatRows(_ rows: [Snapshot.Row], machine: URL?) -> some View {
         ForEach(rows.filter { query.isEmpty || $0.title.localizedCaseInsensitiveContains(query) }) { row in
-            Button { connection.open(row.id, on: machine) } label: {
-                VStack(alignment: .leading) {
-                    Text(row.title).foregroundStyle(.primary).lineLimit(2)
-                    Text(row.status.capitalized).font(.caption).foregroundStyle(.secondary)
+            HStack {
+                Button { connection.open(row.id, on: machine) } label: {
+                    VStack(alignment: .leading) {
+                        Text(row.title).foregroundStyle(.primary).lineLimit(2)
+                        Text(row.status.capitalized).font(.caption).foregroundStyle(.secondary)
+                    }.frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
+                }.buttonStyle(.plain)
+                if let machine, connection.machines.count > 1, ["ready", "stopped", "error"].contains(row.status) {
+                    Menu {
+                        Section("Continue on another machine") {
+                            ForEach(connection.machines.filter { $0.host != machine.host }, id: \.self) { target in
+                                Button(target.machineName) {
+                                    handoff = HandoffRoute(source: machine, chat: row.id, title: row.title, destination: target)
+                                }
+                            }
+                        }
+                    } label: { Label("Hand off", systemImage: "arrow.right.circle").font(.subheadline) }
+                    .buttonStyle(.borderless)
                 }
             }
         }
@@ -950,6 +985,12 @@ private struct Home: View {
             }
             .searchable(text: $query)
             .navigationTitle("Shared chats")
+            .sheet(item: $handoff) { route in
+                HandoffView(route: route, request: connection.handoffRequest) { id in
+                    handoff = nil
+                    connection.open(id, on: route.destination, created: true)
+                }
+            }
             .toolbar {
                 if !connection.isDemo {
                     ToolbarItem(placement: .topBarLeading) {

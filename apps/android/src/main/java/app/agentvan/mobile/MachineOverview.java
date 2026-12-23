@@ -13,7 +13,7 @@ import java.util.HashMap;
 import java.util.UUID;
 import javax.net.ssl.HttpsURLConnection;
 
-// Only the foreground WebView can approve or send. Other machines return switcher metadata.
+// Background polling only reads switcher metadata. Handoffs use explicit native actions.
 final class MachineOverview {
     final String machineId;
     final int working, waiting;
@@ -59,18 +59,37 @@ final class MachineOverview {
     }
 
     static MachineOverview read(String address, String cookie) throws IOException, JSONException {
+        return new MachineOverview(request(address, cookie, "/api/machine", null));
+    }
+
+    static final class Rejected extends IOException {
+        final int status;
+        Rejected(int status) { this.status = status; }
+    }
+
+    static JSONObject request(String address, String cookie, String path, String payload) throws IOException, JSONException {
         if (cookie == null) throw new java.net.ProtocolException();
-        HttpsURLConnection request = (HttpsURLConnection) new URL(address + "/api/machine").openConnection();
+        if (!address.equals(Server.origin(address)) || !path.startsWith("/api/")) throw new IOException();
+        HttpsURLConnection request = (HttpsURLConnection) new URL(address + path).openConnection();
         try {
             request.setInstanceFollowRedirects(false);
             request.setUseCaches(false);
             request.setConnectTimeout(5000);
             request.setReadTimeout(7000);
             request.setRequestProperty("Cookie", cookie);
+            if (payload != null) {
+                byte[] json = payload.getBytes(java.nio.charset.StandardCharsets.UTF_8);
+                request.setRequestMethod("POST");
+                request.setRequestProperty("Origin", address);
+                request.setRequestProperty("Content-Type", "application/json");
+                request.setDoOutput(true);
+                request.setFixedLengthStreamingMode(json.length);
+                try (var output = request.getOutputStream()) { output.write(json); }
+            }
             int status = request.getResponseCode();
             if (status == 401) throw new java.net.ProtocolException();
             if (status == 404) throw new java.io.FileNotFoundException();
-            if (status != 200) throw new IOException();
+            if (status != 200) throw new Rejected(status);
             try (InputStream input = request.getInputStream()) {
                 ByteArrayOutputStream body = new ByteArrayOutputStream();
                 byte[] buffer = new byte[8192];
@@ -79,7 +98,7 @@ final class MachineOverview {
                     if (body.size() + n > 2_000_000) throw new IOException();
                     body.write(buffer, 0, n);
                 }
-                return new MachineOverview(new JSONObject(body.toString("UTF-8")));
+                return new JSONObject(body.toString("UTF-8"));
             }
         } finally {
             request.disconnect();
