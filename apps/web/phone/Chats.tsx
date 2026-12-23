@@ -8,6 +8,7 @@ import { phoneAnswers, phoneDraftKey, phoneQuestionKey, useChatDraft } from '../
 import { AnswerQuestions, Continue } from './Continue.tsx';
 import { outbox, type PendingText } from './outbox.ts';
 import { Dictation } from './Dictation.tsx';
+import { isAppendedMessage, isIOS } from './native.ts';
 
 const label = {
   working: 'Working',
@@ -122,9 +123,25 @@ const Transcript = memo(function Transcript({ messages, agent, canInsert, disabl
   insert: RefObject<(text: string, quote: boolean) => void>;
 }) {
   const keys = messageKeys(messages);
+  const previousTail = useRef<string | null | undefined>(undefined);
+  const outgoing = useRef<HTMLElement>(null);
+  const latestUser = isIOS ? messages.findLastIndex(m => m.kind === 'user') : -1;
+  useLayoutEffect(() => {
+    if (!isIOS) return;
+    // Only animate a new bubble after the previous tail, never a history page or a streamed edit.
+    const tail = previousTail.current;
+    previousTail.current = keys.at(-1) ?? null;
+    if (!outgoing.current || !isAppendedMessage(keys, tail, latestUser)) return;
+    if (matchMedia('(prefers-reduced-motion: no-preference)').matches) {
+      outgoing.current.animate([
+        { opacity: 0.5, transform: 'translateY(8px) scale(.98)' },
+        { opacity: 1, transform: 'none' },
+      ], { duration: 200, easing: 'ease-out' });
+    }
+  }, [keys, latestUser]);
   return messages.map((m, index) => (
     <Fragment key={keys[index]}>
-      <article className={m.kind}>
+      <article className={m.kind} ref={index === latestUser ? outgoing : undefined}>
         <small>{m.kind === 'user' ? 'You' : agents[agent]}</small>
         {m.kind === 'assistant' ? (
           <div className="markdown">
@@ -177,6 +194,7 @@ export function ChatDetail({
   const anchor = useRef<{ height: number; top: number; before: number } | undefined>(undefined);
   const draft = useChatDraft(phoneDraftKey(chat));
   const [insertError, setInsertError] = useState('');
+  const [safeTurn, setSafeTurn] = useState<string>();
   const controls = useRef<HTMLDivElement>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState(false);
@@ -305,7 +323,9 @@ export function ChatDetail({
     return api(url, 'POST', { action: chat.action, grant: chat.grant, turnId: chat.turnId, ...fields });
   }
   const current = page?.turnId === chat.turnId;
-  const canInsert = (current || offline) && (chat.action === 'send' || chat.canQueue);
+  const safe = chat.action === 'send-safe';
+  const composing = chat.action === 'send' || (safe && safeTurn === chat.turnId);
+  const canInsert = (current || offline) && (composing || chat.canQueue);
   function insert(source: string, quote: boolean) {
     const next = quote ? quoteText(draft.text, source, 4000) : (draft.text ? draft.text + '\n\n' : '') + source;
     if (!next || next.length > 4000) return setInsertError('Message too long. Select a shorter passage or shorten your draft.');
@@ -327,8 +347,10 @@ export function ChatDetail({
         <h1>{chat.title || chat.project}</h1>
         <span>
           {chat.project} · {agents[chat.agent]}
-          {chat.model && ' · ' + chat.model} · {chat.action === 'decide' ? 'Needs you' : label[chat.status]}
-          {chat.archived && (chat.action === 'send' ? ' · Archived · Sending restores this chat' : ' · Archived')}
+          {chat.model && ' · ' + chat.model} · <span className={chat.status === 'working' && chat.action !== 'decide' && !offline && !error ? 'loading' : undefined}>
+            {chat.action === 'decide' ? 'Needs you' : label[chat.status]}
+          </span>
+          {chat.archived && (chat.action === 'send' || safe ? ' · Archived · Sending restores this chat' : ' · Archived')}
         </span>
       </div>
       {error && !offline && <aside role="status">Could not refresh chat. Retrying…</aside>}
@@ -347,7 +369,7 @@ export function ChatDetail({
         </section>)}
       </details>}
       {!page ? (
-        !error && <p>Loading conversation…</p>
+        !error && (!isIOS || !offline) && <p className="loading" role="status">Loading conversation…</p>
       ) : (
         <div className="history-pane">
           <div
@@ -362,9 +384,12 @@ export function ChatDetail({
             }}
           >
             {before && (
-              <button disabled={loading || !current || disabled} onClick={() => void load()}>
+              <button aria-busy={loading} disabled={loading || !current || disabled} onClick={() => void load()}>
                 {loading ? 'Loading…' : olderError ? 'Could not load earlier messages · Retry' : 'Load earlier messages'}
               </button>
+            )}
+            {isIOS && !before && !page.messages.length && !pending && !error && (
+              <p className="no-messages">{chat.status === 'working' ? 'Waiting for the first reply…' : 'No messages yet.'}</p>
             )}
             <Transcript messages={page.messages} agent={chat.agent} canInsert={!!canInsert}
               disabled={disabled || error} insert={insertRef} />
@@ -396,14 +421,25 @@ export function ChatDetail({
         </div>
       )}
       {chat.status === 'approval' && !chat.action && <aside>Handle this request on desktop.</aside>}
-      {(current || offline) && (chat.action === 'send' || chat.action === 'stop') && (
+      {(current || offline) && (composing || safe || chat.action === 'stop') && (
         <div className="chat-controls" ref={controls}>
           {insertError && <p role="alert">{insertError}</p>}
           {chat.status === 'error' && (
             <aside>Check the project on desktop before resuming this interrupted chat.</aside>
           )}
-          {(chat.action === 'send' || chat.canQueue) && <ChatInput key={chat.turnId} chat={chat} offline={offline}
-            disabled={busy || (!offline && error)}
+          {safe && <div className="safe-reply">
+            {composing ? <>
+              <span>{chat.agent === 'codex' ? 'Local' : 'Files'} · Ask before edits</span>
+              <button type="button" disabled={busy} onClick={() => setSafeTurn(undefined)}>Cancel</button>
+            </> : <>
+              <p>Sending switches this chat and its follow-ups to <strong>{chat.agent === 'codex' ? 'Local' : 'Files'}</strong> tools
+                and <strong>Ask before edits</strong>. You can change these settings on desktop.</p>
+              <button type="button" className="primary" disabled={disabled || error || !current}
+                onClick={() => setSafeTurn(chat.turnId)}>Continue with safe permissions</button>
+            </>}
+          </div>}
+          {(composing || chat.canQueue) && <ChatInput key={chat.turnId} chat={chat} offline={offline}
+            disabled={busy || (!offline && error) || (safe && offline)}
             send={(fields, notice) => act(() => post(fields), notice)} />}
           {chat.action === 'stop' && <Continue key={chat.turnId} disabled={disabled}
             session={{ action: { kind: 'stop', token: chat.turnId } }}
@@ -425,21 +461,26 @@ export function ChatDetail({
   );
 }
 
+type MessageAction = 'send' | 'queue' | 'steer';
+
 function ChatInput({ chat, disabled, offline, send }: {
   chat: PhoneChat; disabled: boolean; offline: boolean; send: (fields: object, notice: string) => Promise<boolean>;
 }) {
   const draft = useChatDraft(phoneDraftKey(chat));
   const [reading, setReading] = useState(false);
+  const [sending, setSending] = useState<MessageAction>();
   const working = chat.action === 'stop';
+  const safe = chat.action === 'send-safe';
   const [full, setFull] = useState(false);
   const invalid = phoneChatText(draft.text) === undefined;
   const blocked = disabled || reading || invalid || (!draft.text.trim() && !draft.files.length) ||
     ((working || offline) && !!draft.files.length);
   const submission = useRef<{ text: string; action: string; id: string } | undefined>(undefined);
-  async function submit(action: 'send' | 'queue' | 'steer') {
+  async function submit(action: MessageAction) {
     if (blocked) return;
     const text = draft.text;
     if (offline) {
+      if (safe) return;
       const added = outbox.add(chat, text);
       setFull(!added);
       if (added) draft.clear();
@@ -447,12 +488,17 @@ function ChatInput({ chat, disabled, offline, send }: {
     }
     if (submission.current?.text !== text || submission.current.action !== action)
       submission.current = { text, action, id: crypto.randomUUID() };
-    const sent = await send({ action, text, ...(action === 'send'
-      ? { attachments: payload(draft.files) } : { messageId: submission.current.id }) },
-      action === 'queue' ? 'Queued for the next turn.' : action === 'steer' ? 'Sent to the current turn.' : 'Message sent.');
-    if (sent) {
-      submission.current = undefined;
-      draft.clear();
+    if (isIOS) setSending(action);
+    try {
+      const sent = await send({ action: safe ? 'send-safe' : action, text, ...(action === 'send'
+        ? { attachments: payload(draft.files) } : { messageId: submission.current.id }) },
+        action === 'queue' ? 'Queued for the next turn.' : action === 'steer' ? 'Sent to the current turn.' : 'Message sent.');
+      if (sent) {
+        submission.current = undefined;
+        draft.clear();
+      }
+    } finally {
+      if (isIOS) setSending(undefined);
     }
   }
   return <form className="compose" onSubmit={e => { e.preventDefault(); void submit(working ? 'queue' : 'send'); }}>
@@ -461,15 +507,18 @@ function ChatInput({ chat, disabled, offline, send }: {
       <Dictation value={draft.text} edit={draft.setText} disabled={disabled || reading} />
     </FileInput>
     {invalid && <p>Use plain text without CLI commands.</p>}
-    {offline && <small>{full && outbox.snapshot().length >= 10 ? 'Outbox full. Remove an entry to continue.' :
+    {offline && <small>{safe ? 'Reconnect to send with safe permissions.' :
+      full && outbox.snapshot().length >= 10 ? 'Outbox full. Remove an entry to continue.' :
       'Text only. Keep this page open. Reloading clears the outbox.'}</small>}
     {working && !offline && <small>{draft.files.length ? 'Send files after this turn.' :
       'Queue for the next turn' + (chat.canSteer ? ' · Steer this turn' : '')}</small>}
     <div className="actions">
       <span>{draft.text.length} / 4,000</span>
-      {!offline && chat.canSteer && <button type="button" disabled={blocked} onClick={() => void submit('steer')}>Steer</button>}
-      <button className="primary" disabled={blocked || (working && (chat.queuedCount ?? 0) >= 10)}>
-        {offline ? (working ? 'Queue when online' : 'Send when online') :
+      {!offline && chat.canSteer && <button type="button" aria-busy={sending === 'steer'} disabled={blocked}
+        onClick={() => void submit('steer')}>Steer</button>}
+      <button className="primary" aria-busy={sending === 'send' || sending === 'queue'}
+        disabled={blocked || (working && (chat.queuedCount ?? 0) >= 10)}>
+        {safe ? 'Send safely' : offline ? (working ? 'Queue when online' : 'Send when online') :
           working ? 'Queue' + (chat.queuedCount ? ' (' + chat.queuedCount + ')' : '') : 'Send'}
       </button>
     </div>

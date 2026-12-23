@@ -71,9 +71,9 @@ export function Conversation({ session, expanded }: { session: PhoneSession; exp
       <summary>Conversation</summary>
       {error && <button onClick={() => setRetry((n) => n + 1)}>Messages unavailable · Retry</button>}
       {!history ? (
-        !error && <p>Loading…</p>
+        !error && <p className="loading" role="status">Loading…</p>
       ) : !history.rows.length ? (
-        <p>No messages indexed yet.</p>
+        <p className="no-messages">No messages indexed yet.</p>
       ) : (
         <div
           className="conversation"
@@ -88,12 +88,12 @@ export function Conversation({ session, expanded }: { session: PhoneSession; exp
           }}
         >
           {history.more && (
-            <button disabled={loading} onClick={older}>
+            <button aria-busy={loading} disabled={loading} onClick={older}>
               {loading ? 'Loading…' : 'Load earlier messages'}
             </button>
           )}
           {history.rows.map((m) => (
-            <article key={m.id}>
+            <article className={m.kind} key={m.id}>
               <small>{m.kind === 'user' ? 'You' : 'Agent'}</small>
               <div>{m.text}</div>
               {m.truncated && <p>Message shortened. Read the full text on desktop.</p>}

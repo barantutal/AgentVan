@@ -1,3 +1,4 @@
+import ActivityKit
 import SwiftUI
 import WebKit
 import WidgetKit
@@ -67,6 +68,30 @@ private struct Snapshot: Decodable {
     let updated: Double
 }
 
+// WebKit retains its handlers. Keep the connection weak so exiting Demo releases its store.
+@MainActor
+private final class HapticHandler: NSObject, WKScriptMessageHandler {
+    weak var connection: Connection?
+    private var lastFeedback: TimeInterval = 0
+
+    func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+        guard let connection, message.webView === connection.web, message.frameInfo.isMainFrame,
+              connection.allowsPage(message.frameInfo.request.url),
+              UIApplication.shared.applicationState == .active,
+              UserDefaults.standard.object(forKey: "hapticFeedback") as? Bool != false,
+              let event = message.body as? String else { return }
+        let now = ProcessInfo.processInfo.systemUptime
+        guard now - lastFeedback >= 0.1 else { return }
+        switch event {
+        case "selection": UISelectionFeedbackGenerator().selectionChanged()
+        case "success": UINotificationFeedbackGenerator().notificationOccurred(.success)
+        case "error": UINotificationFeedbackGenerator().notificationOccurred(.error)
+        default: return
+        }
+        lastFeedback = now
+    }
+}
+
 @MainActor
 private final class Connection: NSObject, ObservableObject, WKNavigationDelegate {
     @Published var origin: URL?
@@ -84,6 +109,10 @@ private final class Connection: NSObject, ObservableObject, WKNavigationDelegate
     private var registration: Task<Void, Never>?
     @Published var paired = false
     @Published var alertsEnabled = UserDefaults.standard.bool(forKey: "foregroundAlerts")
+    @Published private(set) var liveActivitiesEnabled = UserDefaults.standard.bool(forKey: "liveActivities")
+    @Published var liveActivityUnavailable = false
+    private typealias ChatActivity = Activity<ChatActivityAttributes>
+    private var liveActivity: ChatActivity?
     private var lastAlert = 0
     @Published private(set) var widgetRequest: Double?
     private var pendingPage: URL?
@@ -98,11 +127,14 @@ private final class Connection: NSObject, ObservableObject, WKNavigationDelegate
     init(demo: Bool) {
         isDemo = demo
         let config = WKWebViewConfiguration()
+        let haptics = HapticHandler()
+        config.userContentController.add(haptics, name: "agentvanHaptic")
         if demo { config.websiteDataStore = .nonPersistent() }
         config.applicationNameForUserAgent = "AgentVanMobile/1 ForegroundAlerts/1"
         if !demo && PushRelay.available { config.applicationNameForUserAgent? += " AgentVanAPNs/1" }
         web = WKWebView(frame: .zero, configuration: config)
         super.init()
+        haptics.connection = self
         web.navigationDelegate = self
         web.isOpaque = false
         if demo {
@@ -112,6 +144,8 @@ private final class Connection: NSObject, ObservableObject, WKNavigationDelegate
         }
         if !demo {
             PushDelegate.connection = self
+            liveActivity = ChatActivity.activities.first
+            if origin == nil || !liveActivitiesEnabled { setLiveActivities(false) }
             if PushRelay.available, UserDefaults.standard.string(forKey: "pushServer") == origin?.absoluteString,
                origin != nil, let saved = PushRelay.saved {
                 channel = saved
@@ -170,19 +204,18 @@ private final class Connection: NSObject, ObservableObject, WKNavigationDelegate
         if webView === web && (isDemo || navigation === self.navigation) { unavailable() }
     }
 
+    func allowsPage(_ url: URL?) -> Bool {
+        guard let url else { return false }
+        if isDemo { return url.isFileURL && url.path == demoPage?.path }
+        guard let origin else { return false }
+        return url.scheme == "https" && url.host == origin.host && url.port == origin.port &&
+            url.user == nil && url.password == nil && url.query == nil && ["", "/"].contains(url.path)
+    }
+
     func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction,
                  decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
-        if isDemo {
-            guard action.targetFrame?.isMainFrame == true, let url = action.request.url,
-                  url.isFileURL, url.path == demoPage?.path else { decisionHandler(.cancel); return }
-            decisionHandler(.allow)
-            return
-        }
-        guard let url = action.request.url, let origin, action.targetFrame?.isMainFrame == true,
-              url.scheme == "https", url.host == origin.host, url.port == origin.port,
-              url.user == nil, url.password == nil, url.query == nil, ["", "/"].contains(url.path)
-        else { decisionHandler(.cancel); return }
-        decisionHandler(.allow)
+        let allowed = action.targetFrame?.isMainFrame == true && allowsPage(action.request.url)
+        decisionHandler(allowed ? .allow : .cancel)
     }
 
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
@@ -280,10 +313,60 @@ private final class Connection: NSObject, ObservableObject, WKNavigationDelegate
     }
 
     func checkPermission() async {
+        if !isDemo, liveActivitiesEnabled, !ActivityAuthorizationInfo().areActivitiesEnabled {
+            setLiveActivities(false)
+        }
         guard pushEnabled else { return }
         let settings = await UNUserNotificationCenter.current().notificationSettings()
         if settings.authorizationStatus == .denied && pushEnabled {
             if paired { await disablePush() } else { clearPush() }
+        }
+    }
+
+    func setLiveActivities(_ enabled: Bool) {
+        guard !isDemo else { return }
+        if enabled {
+            guard paired else { return }
+            guard ActivityAuthorizationInfo().areActivitiesEnabled else {
+                liveActivityUnavailable = true
+                return
+            }
+        }
+        liveActivitiesEnabled = enabled
+        UserDefaults.standard.set(enabled, forKey: "liveActivities")
+        if enabled {
+            Task { await refresh() }
+        } else {
+            endLiveActivity()
+        }
+    }
+
+    private func endLiveActivity() {
+        guard let activity = liveActivity else { return }
+        liveActivity = nil
+        Task { await activity.end(nil, dismissalPolicy: .immediate) }
+    }
+
+    private func syncLiveActivity(_ summary: ActivitySummary) async {
+        guard liveActivitiesEnabled, paired, !isDemo else { return }
+        guard summary.hasActivity else {
+            endLiveActivity()
+            return
+        }
+        guard summary.isFresh(at: Date()), UIApplication.shared.applicationState == .active else { return }
+        let content = ActivityContent(state: summary, staleDate: summary.expires)
+        if let activity = liveActivity {
+            // After a swipe to dismiss, wait for idle before starting another activity.
+            guard activity.activityState == .active || activity.activityState == .stale,
+                  summary.shouldRefresh(activity.content.state) else { return }
+            await activity.update(content)
+        } else {
+            do {
+                liveActivity = try ChatActivity.request(attributes: ChatActivityAttributes(), content: content)
+            } catch {
+                setLiveActivities(false)
+                liveActivityUnavailable = true
+            }
         }
     }
 
@@ -323,6 +406,7 @@ private final class Connection: NSObject, ObservableObject, WKNavigationDelegate
 
     private func clearPairing() {
         clearPush()
+        setLiveActivities(false)
         widgetRequest = nil
         paired = false
         lastAlert = 0
@@ -392,7 +476,7 @@ private final class Connection: NSObject, ObservableObject, WKNavigationDelegate
         let previous = ActivitySummary.latest
         if text == "null" {
             widgetRequest = nil
-            if paired || alertsEnabled || pushEnabled { clearPairing() }
+            if paired || alertsEnabled || pushEnabled || liveActivitiesEnabled { clearPairing() }
             rows = []
             if previous != nil {
                 ActivitySummary.latest = nil
@@ -415,11 +499,12 @@ private final class Connection: NSObject, ObservableObject, WKNavigationDelegate
         }
         present(state.alert)
         rows = state.rows
-        if requested || previous?.waiting != state.waiting || previous?.working != state.working ||
-            state.updated - (previous?.updated ?? 0) >= 60000 {
-            ActivitySummary.latest = ActivitySummary(updated: state.updated, working: state.working, waiting: state.waiting)
+        let summary = ActivitySummary(updated: state.updated, working: state.working, waiting: state.waiting)
+        if requested || summary.shouldRefresh(previous) {
+            ActivitySummary.latest = summary
             WidgetCenter.shared.reloadAllTimelines()
         }
+        await syncLiveActivity(summary)
     }
 
     func open(_ id: UUID) {
@@ -500,6 +585,7 @@ private struct Home: View {
     @State private var confirm = false
     @State private var backgroundHelp = false
     @State private var pushConsent = false
+    @AppStorage("hapticFeedback") private var hapticFeedback = true
     @State private var manual = false
     @State private var scanning = false
     @State private var scanError = ""
@@ -552,6 +638,7 @@ private struct Home: View {
                         PhoneView(web: connection.web)
                     }
                 }
+                .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
                     ToolbarItem(placement: .topBarLeading) {
                         Button("Switch chat", systemImage: "bubble.left.and.bubble.right") {
@@ -575,7 +662,10 @@ private struct Home: View {
                         } else {
                             Menu {
                                 Text(connection.origin?.host ?? "")
+                                Toggle("Haptic feedback", isOn: $hapticFeedback)
                                 if connection.paired {
+                                    Toggle("Live Activities", isOn: Binding(get: { connection.liveActivitiesEnabled },
+                                        set: connection.setLiveActivities))
                                     if connection.pushSupported || connection.pushEnabled {
                                         Toggle("Push notifications", isOn: Binding(get: { connection.pushEnabled },
                                             set: { value in
@@ -598,6 +688,11 @@ private struct Home: View {
                 }
                 .alert("Open an editable chat message first.", isPresented: $connection.needsComposer) {
                     Button("OK", role: .cancel) {}
+                }
+                .alert("Live Activities unavailable", isPresented: $connection.liveActivityUnavailable) {
+                    Button("OK", role: .cancel) {}
+                } message: {
+                    Text("Check that Live Activities are allowed for AgentVan in Settings, then try again.")
                 }
                 .alert("Enable push notifications?", isPresented: $pushConsent) {
                     Button("Enable") { Task { await connection.enablePush() } }
@@ -652,13 +747,20 @@ private struct Home: View {
             } else {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 20) {
-                        Image("AgentVan").resizable().frame(width: 88, height: 88).accessibilityHidden(true)
-                        Text("Connect to AgentVan").font(.largeTitle.bold())
                         VStack(alignment: .leading, spacing: 12) {
-                            Label("Join the same Tailscale network on both devices.", systemImage: "1.circle")
-                            Label("On your computer, open Settings → Mobile approvals and enable access.", systemImage: "2.circle")
-                            Label("Choose Pair phone. Scan the QR code within 5 minutes.", systemImage: "3.circle")
-                        }.foregroundStyle(.secondary)
+                            Image("AgentVan").resizable().frame(width: 72, height: 72).accessibilityHidden(true)
+                            Text("Connect to AgentVan").font(.largeTitle.bold())
+                        }
+                        VStack(alignment: .leading, spacing: 16) {
+                            Label("Join the same Tailscale network on both devices.", systemImage: "1.circle.fill")
+                            Label("On your computer, open **Settings → Mobile approvals** and enable access.", systemImage: "2.circle.fill")
+                            Label("Choose **Pair phone**. Scan the QR code within 5 minutes.", systemImage: "3.circle.fill")
+                        }
+                        .font(.subheadline)
+                        .foregroundStyle(.primary, .tint)
+                        .padding(16)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 20))
                         Button { Task { await scan() } } label: {
                             Label("Scan QR code", systemImage: "qrcode.viewfinder")
                                 .font(.headline).frame(maxWidth: .infinity)

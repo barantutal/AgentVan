@@ -1,5 +1,33 @@
 import type { PhoneChat, PhoneState } from '@agentvan/shared';
 
+type Feedback = 'selection' | 'success' | 'error';
+type HapticHandler = { postMessage(event: Feedback): void };
+
+// The iOS shell advertises support by installing this handler, including in Demo.
+export function iosFeedback(host: Window & { webkit?: { messageHandlers?: { agentvanHaptic?: HapticHandler } } }) {
+  const handler = host.webkit?.messageHandlers?.agentvanHaptic;
+  if (!handler) return;
+  return (event: Feedback) => {
+    try {
+      handler.postMessage(event);
+    } catch {
+      // A detached web view must never turn a completed action into a failed one.
+    }
+  };
+}
+
+export const native = typeof window !== 'undefined' && navigator.userAgent.includes('AgentVanMobile/1');
+export const feedback = native ? iosFeedback(window) : undefined;
+export const isIOS = !!feedback;
+
+// Undefined marks the first render, null an already displayed empty transcript.
+export function isAppendedMessage(keys: string[], previousTail: string | null | undefined, index: number) {
+  if (previousTail === undefined || index < 0 || index >= keys.length) return false;
+  if (previousTail === null) return true;
+  const anchor = keys.lastIndexOf(previousTail);
+  return anchor >= 0 && index > anchor;
+}
+
 // Native readers poll independently. Keep the latest event across unchanged snapshots.
 export function foregroundAlerts() {
   let previous: Map<string, string> | undefined;
@@ -37,13 +65,15 @@ export function foregroundAlerts() {
 // The native chat switcher reads this value from the foreground page. No native
 // methods, cookies, messages or project grants are exposed through this interface.
 export function mobileSnapshot(chats: PhoneChat[], updated: number) {
+  const active = chats.filter(c => !c.archived);
   return {
     updated,
-    working: chats.filter(c => c.status === 'working').length,
-    waiting: chats.filter(c => c.action === 'decide').length,
-    rows: chats.filter(c => !c.archived).map(c => ({
+    working: active.filter(c => c.status === 'working').length,
+    // An approval may require the desktop. Counting it grants no decision rights.
+    waiting: active.filter(c => c.status === 'approval').length,
+    rows: active.map(c => ({
       id: c.id, title: c.title || c.project,
-      status: c.action === 'decide' ? 'Needs you' : c.status,
+      status: c.action === 'decide' ? 'Needs you' : c.status === 'approval' ? 'On desktop' : c.status,
     })),
   };
 }

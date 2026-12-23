@@ -604,7 +604,12 @@ export class ChatService {
     }
     // Missing fields from older clients always launch the original tool set.
     const claudeProfile = cmd.claudeProfile === 'files' ? undefined : cmd.claudeProfile;
-    if (phoneGrant && (claudeProfile || previous?.claudeProfile || codexProfile || previous?.codexProfile)) throw new ChatError(stale);
+    if (phoneGrant) {
+      // Never inherit desktop tools, automatic approvals or a saved project rule.
+      if (claudeProfile || codexProfile || (cmd.permission && cmd.permission !== 'ask')) throw new ChatError(stale);
+      if (previous && this.phoneControls(previous).restriction && cmd.permission !== 'ask') throw new ChatError(stale);
+      if (previous?.permission === 'deny-edits' && cmd.permission) throw new ChatError(stale);
+    }
     if (cmd.permission && ['supervised', 'auto', 'full'].includes(cmd.permission) && agent !== 'codex') throw new ChatError('This mode requires Codex.');
     if (cmd.permission === 'full' && cmd.confirmFull !== true) throw new ChatError('Confirm full access for this turn.');
     // A retry may follow a lost HTTP response. Never launch the turn twice.

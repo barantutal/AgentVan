@@ -95,7 +95,7 @@ export function NewTask({
     <>
       <h1>{chat ? 'New chat' : 'New task'}</h1>
       {!options ? (
-        busy && <p>Loading projects and agents…</p>
+        busy && <p className="loading" role="status">Loading projects and agents…</p>
       ) : !options.projects.length ? (
         <p>
           On desktop, open Settings → Mobile approvals. Under this phone,{' '}

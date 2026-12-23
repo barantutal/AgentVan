@@ -135,16 +135,17 @@ export function chatRoutes(api: FastifyInstance, chats: ChatService | undefined,
 
   function action(device: Device, chat: ChatSummary): PhoneChat['action'] {
     if (!device.canContinue || !chats) return;
-    // Remote follow-ups must not inherit a desktop-only automatic permission mode.
-    if (desktopOnly(chat)) {
-      return chat.status === 'working' ? 'stop' : undefined;
-    }
     if (chat.status === 'approval') {
+      if (desktopOnly(chat)) return;
       const pending = chats.pending(chat.id);
       if (devices.routing && pending && inProject(chat.cwd, pending)) return 'decide';
     } else if (chat.status === 'working') return 'stop';
     else if (chat.status !== 'stopping' && chat.sessionId && chat.agent !== 'antigravity' &&
-        chats.available().includes(chat.agent)) return 'send';
+        chats.available().includes(chat.agent)) {
+      // A restricted turn can only be continued by an explicit, online downgrade.
+      if (!desktopOnly(chat)) return 'send';
+      if (chat.permission !== 'deny-edits') return 'send-safe';
+    }
   }
 
   // Authenticate every poll and mutation. No caller-supplied project path or provider command.
@@ -248,10 +249,10 @@ export function chatRoutes(api: FastifyInstance, chats: ChatService | undefined,
         return { ok: true };
       }
       if (control !== body.action) return stale();
-      if (control === 'send') {
+      if (control === 'send' || control === 'send-safe') {
         const text = prompt(body.text, body.attachments);
         chats.phoneCommand({ action: 'send', id, previous: turnId, turnId: randomUUID(), text,
-          attachments: body.attachments }, current.grant.id);
+          permission: control === 'send-safe' ? 'ask' : undefined, attachments: body.attachments }, current.grant.id);
       } else if (control === 'stop') {
         chats.command({ action: 'stop', id, turnId });
       } else {

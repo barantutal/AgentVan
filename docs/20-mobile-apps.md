@@ -10,6 +10,12 @@ On the iPhone or iPad connection screen, tap **Try Demo**. The sample workspace 
 
 Replies and actions are simulated. The demo never runs commands or sends messages and files to a server. **Exit Demo** discards the temporary workspace and returns to pairing. The demo does not update the widget or save a server address.
 
+## iOS feedback
+
+Use **Haptic feedback** in the connection menu to turn tactile feedback on or off. Changing tabs or pinning a chat gives a light tap. Pairing, sending a message and responding to a request give feedback when the action succeeds or fails. Background refreshes stay silent. Turn on **Reduce Motion** in iOS Accessibility settings to skip the tab, button and status animations.
+
+The offline demo includes these changes. For paired use, build both the iOS app and the desktop phone interface from this checkout. Check the feel on a physical iPhone.
+
 ## Build and connect
 
 Find [Support](https://barantutal.github.io/AgentVan/support/) and the [Privacy Policy](https://barantutal.github.io/AgentVan/privacy/) on the connection screen. After connecting, use the network menu on iOS or **More** in the Android toolbar. These links open in your browser.
@@ -23,7 +29,15 @@ Find [Support](https://barantutal.github.io/AgentVan/support/) and the [Privacy 
 
 After pairing, the desktop highlights the new phone and opens **Chats**. Choose a folder and click **Allow**. The phone updates automatically and distinguishes an empty shared folder from a missing grant. Enable **Allow Continue** only on trusted devices. Each app has its own browser cookie store. Use **Disconnect** to clear local pairing data and revoke the device on desktop to invalidate its cookie.
 
-Tap **Switch chat** to open a shared conversation. Widget counts reflect the last successful foreground sync. **Needs you** counts chat decisions available to this device. After 15 minutes, the widget replaces the counts with **Tap to refresh**. System scheduling can delay that change. Tap to open AgentVan and request a fresh status before displaying shared chats. The app handles network access and keeps pairing credentials out of the widget. Use a separately paired phone browser or installed web app for Web Push.
+Tap **Switch chat** to open a shared conversation. Widget counts reflect the last successful foreground sync. **Needs you** counts shared chats awaiting a decision, including those marked **On desktop**. After 15 minutes, the widget replaces the counts with **Tap to refresh**. System scheduling can delay that change. Tap to open AgentVan and request a fresh status before displaying shared chats. The app handles network access and keeps pairing credentials out of the widget. Use a separately paired phone browser or installed web app for Web Push.
+
+## Live Activities on iOS
+
+After pairing, turn on **Live Activities** in the network menu. When a shared chat is working or needs your decision, AgentVan shows one summary on the Lock Screen and in the Dynamic Island on supported iPhones. The hand icon highlights decisions. Touch and hold the island to see both counts. Tap the activity to refresh and open **Shared chats**.
+
+The activity shows counts for unarchived shared chats and the last sync time. Terminal sessions and tasks do not count. While AgentVan is in the foreground, the phone page normally polls 3.5 seconds after each successful response. The app checks the page every 4 seconds and requests an update when counts change or after a minute with unchanged counts. Short turns can finish between checks. When you leave the app, it keeps the last snapshot and hides the counts after 15 minutes without a refresh. Push notifications are separate and do not update these counts.
+
+The activity ends when a sync finds no work or decisions, when you turn it off, or when the app detects that pairing has ended. Disconnecting also clears the preference. Demo mode does not start an activity.
 
 ## Alerts
 
@@ -54,6 +68,8 @@ Open an editable message and choose **Dictate** or the microphone. Review the dr
 ## Verification
 
 Test startup with the computer asleep and then wake it. Verify automatic recovery and manual retry. Pair a new phone, share an empty project and then open a chat there. With foreground alerts enabled, trigger a question and finish a turn. Check that repeated refreshes do not duplicate alerts. Disable alerts and repeat. Test background Web Push separately.
+
+On an iPhone with Dynamic Island, enable Live Activities and start two chats. Check that one activity shows both chats working, then trigger a decision and check the compact and expanded views. Lock the phone for 15 minutes and verify the refresh prompt. Tap it, resolve the decision and finish both chats. Verify dismissal after sync. Repeat with Live Activities disabled and after disconnecting.
 
 On a clean iOS simulator, run the **AgentVanUITests** scheme to check demo entry, approval, exit and reset. From the repository root, use an installed simulator name and a separate bundle identifier to keep test data isolated.
 
