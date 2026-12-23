@@ -1,11 +1,11 @@
 # 21 — Desktop Auto Update (macOS)
 
-**Desktop v1.2.2+** · [User guide](guide.md) · [Upgrade and recovery](19-chat-release.md#upgrade-and-recovery)
+**Desktop v1.3.0+** · [User guide](guide.md) · [Upgrade and recovery](19-chat-release.md#upgrade-and-recovery)
 
 AgentVan Desktop includes built-in automatic updates on macOS powered by `electron-updater`, Apple Developer ID code signing, Apple notarization, and public GitHub Releases (`barantutal/AgentVan`).
 
 > [!IMPORTANT]
-> **Upgrading from Desktop 1.2.1 or earlier:** Existing Desktop 1.2.1 users must manually install the first auto-update-enabled release (**Desktop 1.2.2**) once via GitHub Releases (`.dmg` or `.zip`) or Homebrew. Subsequent stable releases update automatically inside the app.
+> **Upgrading from Desktop 1.2.1 or earlier:** Install **Desktop 1.3.0** manually once from GitHub Releases (`.dmg` or `.zip`) to enable in-app updates for future stable releases. If you installed AgentVan through Homebrew, continue to update through Homebrew.
 
 ---
 
@@ -105,7 +105,7 @@ Checking the running version's Caskroom receipt avoids false positives when a us
 
 1. Bump versions consistently (`package.json`, `apps/desktop/package.json`, `packages/cli/package.json`, `apps/daemon/package.json`, `apps/web/package.json`, `packages/shared/package.json`, and daemon client version strings).
 2. Run `npm run check` locally and ensure all checks pass.
-3. Merge to `main`, then create and push a SemVer tag (for example `v1.2.2`).
+3. Merge to `main`, then create and push a SemVer tag (for example `v1.3.0`).
 4. `.github/workflows/release.yml` automatically:
    - Verifies tag/package version parity and runs `npm run check`.
    - Builds both macOS `arm64` and `x64` targets in a single `electron-builder --mac --publish never` invocation so `latest-mac.yml` merges both architectures without overwriting either one.
@@ -119,7 +119,7 @@ Checking the running version's Caskroom receipt avoids false positives when a us
 
 To rehearse a real macOS upgrade end-to-end without affecting production users or publishing a public GitHub Release:
 
-1. Build two Developer ID signed & notarized macOS builds in an isolated directory (for example `1.2.2` and `1.2.3-test` or a temporary bump `1.2.3`) using a dedicated test profile (`AGENTVAN_HOME` + `--user-data-dir`) so your live `~/.agentvan` profile is untouched.
+1. Build two Developer ID signed & notarized macOS builds in an isolated directory (for example `1.3.0` and `1.3.1`) using a dedicated test profile (`AGENTVAN_HOME` + `--user-data-dir`) so your live `~/.agentvan` profile is untouched.
 2. Start the local-only static update feed server on `127.0.0.1`:
    ```bash
    node apps/desktop/scripts/test-update-server.mjs /path/to/newer-release-dir 4899

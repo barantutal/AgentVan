@@ -6,7 +6,9 @@
 
 The App Store app includes the offline demo. If you build from source, use the current checkout. The `v1.1.0` source tag predates the demo.
 
-On the iPhone or iPad connection screen, tap **Try Demo**. The sample workspace runs offline without an account, computer or Tailscale. Answer **Plan offline search**, approve or reject the test command in **Atlas**, open **Activity** to explore the sample **While you were away** summary and timeline filters, then open **Sessions** to see the result. In **Review**, inspect changed files and the sample run. You can also start a chat, send a follow-up or try dictation.
+On the iPhone or iPad connection screen, tap **Try Demo**. The sample workspace runs offline without an account, computer or Tailscale. Answer **Plan offline search**, approve or reject the test command in **Atlas**, then open **Sessions** to see the result. In **Review**, inspect changed files and the sample run. You can also start a chat, send a follow-up or try dictation.
+
+Pair your phone with Desktop 1.3.0 or later to open **Activity** and explore the **While you were away** summary and timeline filters. The offline demo is bundled with the iOS app. It includes **Activity** only in builds made with the updated phone interface.
 
 Replies and actions are simulated. The demo never runs commands or sends messages and files to a server. **Exit Demo** discards the temporary workspace and returns to pairing. The demo does not update the widget or save a server address.
 

@@ -125,7 +125,7 @@ Open the private link printed in your terminal. Choose **Chats → New chat** to
 > [!NOTE]
 > - **Desktop 1.2.0+** supports encrypted reply drafts, automatic reconnection and native push notifications (with the iOS 1.2.0 distribution build).
 > - **Desktop 1.2.1+** adds **Continue with safe permissions** for eligible shared chats and **Background Live Activities** with the iOS 1.2.0 app on iOS 17.2 or later. See [Live Activities setup and privacy](docs/20-mobile-apps.md#live-activities-on-ios).
-> - **Desktop 1.2.2+** adds **macOS in-app automatic updates** (Apple Silicon `arm64` and Intel `x64`) via GitHub Releases with active-session safety checks and Homebrew Cask awareness. Existing Desktop 1.2.1 users must install v1.2.2 manually once to enable automatic updates for future releases. See [Desktop Auto Update](docs/21-desktop-auto-update.md).
+> - **Desktop 1.3.0+** adds **macOS in-app automatic updates** for Apple Silicon and Intel. If you use Desktop 1.2.1 or earlier, install 1.3.0 manually once from GitHub Releases. Homebrew users continue to update through Homebrew. See [Desktop Auto Update](docs/21-desktop-auto-update.md).
 > - **v1.3.0 (in development)** adds the local-first **Activity Timeline** and **While you were away** summary across shared Chats and open terminal Sessions.
 > - Each app and browser pairs separately. Use **Needs you** to find pending decisions. For replies in shared chats, choose Claude **Files** or Codex **Local** with manual permissions—some requests still require your computer.
 
