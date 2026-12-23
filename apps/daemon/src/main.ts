@@ -204,6 +204,11 @@ async function main() {
     if (request) notifier.chatRequest(chat, request);
   }, id => sessionSource(store, search, id), path.join(config.home, 'answer-images'), undefined, config.claudeProjectsDir);
   const offChatActivity = activity.bindChats(chats);
+  store.on('change', message => {
+    if (message.type === 'session' && message.session.agentKind === 'codex') {
+      chats.codexSessionUpdated(message.session.id);
+    }
+  });
   const app = await buildServer({
     activity,
     chats,

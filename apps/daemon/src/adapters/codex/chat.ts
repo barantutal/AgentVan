@@ -5,6 +5,7 @@ import { createInterface } from 'node:readline';
 import { codexAgentsEnabled, type ChatFileChange, type ChatRequest, type ChatSummary } from '@agentvan/shared';
 import type { ChatEvent, ChatProvider } from '../../chat/service.ts';
 import { chatQuestions } from '../../chat/questions.ts';
+import { codexSubagents, commandTool } from './subagents.ts';
 import { accessApproval, commandApproval, mcpApproval, type McpInvocation } from './approvals.ts';
 
 type RpcId = number | string;
@@ -76,6 +77,7 @@ export function codexProtocol(chat: ChatSummary, text: string, send: Send, emit:
   const approvalsReviewer = auto ? 'auto_review' : 'user';
   let steer: { id: string; done: (ok: boolean) => void } | undefined;
   let threadId: string | undefined;
+  let subagents: ReturnType<typeof codexSubagents> | undefined;
   let turnId: string | undefined;
   let defaultModel: string | undefined;
   let defaultEffort: string | undefined;
@@ -170,6 +172,7 @@ export function codexProtocol(chat: ChatSummary, text: string, send: Send, emit:
         return finish('Codex could not confirm the project, thread or selected permission policy. No prompt was sent.');
       }
       threadId = actual;
+      subagents = codexSubagents(actual, emit);
       emit({ type: 'session', id: actual });
       const pictures = images.map(({ mime, data }) => ({ type: 'image', url: 'data:' + mime + ';base64,' + data }));
       const turnEffort = chat.effort || (chat.sessionId ? defaultEffort : undefined);
@@ -254,7 +257,10 @@ export function codexProtocol(chat: ChatSummary, text: string, send: Send, emit:
       : 'Codex rejected the request. Check the CLI version, sign-in and model access.');
     if (result !== undefined) return response(id, result);
     if (id !== undefined) return serverRequest(id, method, p);
-    if (!threadId || p?.threadId !== threadId) return;
+    if (!threadId || p?.threadId !== threadId) {
+      if (turnId && !stopped) subagents?.notification(method, p);
+      return;
+    }
     if (method === 'turn/started') {
       if (turnId && turnId !== p.turn.id) return finish('Unexpected Codex turn.');
       turnId = p.turn.id;
@@ -295,15 +301,17 @@ export function codexProtocol(chat: ChatSummary, text: string, send: Send, emit:
         else changes.delete(key);
         if (method === 'item/started') emit({ type: 'tool', key, name: 'Patch', detail: '', files: files?.map(f => f.path) });
       } else if ((method === 'item/started' || method === 'item/completed') &&
-          ['mcpToolCall', 'webSearch', 'collabAgentToolCall', 'subAgentActivity'].includes(item.type)) {
+          (item?.type === 'collabAgentToolCall' || item?.type === 'subAgentActivity')) {
+        subagents?.parentItem(item, method === 'item/completed');
+      } else if ((method === 'item/started' || method === 'item/completed') &&
+          ['mcpToolCall', 'webSearch'].includes(item.type)) {
         if (method === 'item/started') {
           if (item.type === 'mcpToolCall') {
             if (typeof item.id !== 'string' || !item.id || mcpCalls.has(item.id)) return finish('Unexpected Codex MCP call ID.');
             mcpCalls.set(item.id, item);
           }
-          const name = item.type === 'webSearch' ? 'WebSearch' : item.type === 'mcpToolCall' ? 'MCP' : 'Agent';
-          const detail = name === 'MCP' ? item.server + ' / ' + item.tool :
-            name === 'WebSearch' ? item.query : item.tool ?? item.kind;
+          const name = item.type === 'webSearch' ? 'WebSearch' : 'MCP';
+          const detail = name === 'MCP' ? item.server + ' / ' + item.tool : item.query;
           emit({ type: 'tool', key: item.id, name, detail: String(detail ?? '').slice(0, 2000) });
         } else {
           mcpCalls.delete(item.id);
@@ -311,9 +319,7 @@ export function codexProtocol(chat: ChatSummary, text: string, send: Send, emit:
             item.status === 'interrupted' ? 'Stopped' : 'Completed' });
         }
       } else if (method === 'item/started' && item.type === 'commandExecution') {
-        const action = item.commandActions?.[0];
-        const name = action?.type === 'read' ? 'Read' : action?.type === 'search' ? 'Grep' : action?.type === 'listFiles' ? 'Glob' : 'Command';
-        emit({ type: 'tool', key: item.id, name, detail: String(action?.path ?? action?.query ?? item.command ?? '').slice(0, 2000) });
+        emit({ type: 'tool', key: item.id, ...commandTool(item) });
       } else if (method === 'item/completed' && item.type === 'commandExecution') {
         const status = item.status === 'declined' ? 'Blocked' : item.status === 'failed' || item.exitCode > 0
           ? 'Failed' : item.status === 'completed' ? 'Completed' : 'Stopped';

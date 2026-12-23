@@ -145,6 +145,8 @@ export interface ChatSubagent {
   id: string;
   /** Provider transcript/session ID on disk when distinct from `id` (e.g. Antigravity child UUID, Claude agentId). */
   childId?: string;
+  /** Native parent at launch, retained when a profile change starts a new Codex thread. */
+  parentThreadId?: string;
   /** Short role or subagent type (e.g. "general-purpose", "research", "@reviewer"). */
   role: string;
   /** Brief task description or initial prompt summary. */

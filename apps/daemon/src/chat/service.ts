@@ -9,6 +9,8 @@ import {
 } from '@agentvan/shared';
 import { readAntigravitySubagentTranscript } from '../adapters/antigravity/subagents.ts';
 import { readClaudeSubagentTranscript } from '../adapters/claude-code/subagents.ts';
+import type { TranscriptSummary } from '../adapters/types.ts';
+import { indexedTranscript } from '../search.ts';
 import type { SessionSource } from './source.ts';
 import type { DB } from '../db.ts';
 import { filesInProject } from './paths.ts';
@@ -185,9 +187,31 @@ export class ChatService {
     return [];
   }
 
+  private codexMetrics(sub: ChatSubagent) {
+    if (!sub.parentThreadId) return;
+    const raw = this.db.prepare<[string], string>(
+      "SELECT summary FROM sessions WHERE id = ? AND agent_kind = 'codex'",
+    ).pluck().get(sub.id);
+    if (!raw) return;
+    const summary: TranscriptSummary = JSON.parse(raw);
+    const child = summary.codexSubagent;
+    if (child?.id !== sub.id || child.parentId !== sub.parentThreadId) return;
+    return { model: summary.model ?? undefined, tokens: child.tokens, role: child.role, activity: child.activity };
+  }
+
+  // App Server can report only the parent lifecycle. The indexer sees the child's own rollout.
+  codexSessionUpdated(id: string) {
+    for (const live of this.live.values()) {
+      const sub = live.subagents.get(id);
+      if (!sub?.parentThreadId || sub.status !== 'running') continue;
+      const metrics = this.codexMetrics(sub);
+      if (metrics) this.receive(live, { type: 'subagent', id, ...metrics });
+    }
+  }
+
   async subagentTranscript(chatId: string, childId: string): Promise<ChatSubagentTranscript> {
     const chat = this.get(chatId);
-    if ((chat.agent !== 'antigravity' && chat.agent !== 'claude-code') || !subagentIdPattern.test(childId)) {
+    if (!subagentIdPattern.test(childId)) {
       throw new ChatError('Subagent transcript unavailable.');
     }
     const live = this.live.get(chatId);
@@ -227,6 +251,9 @@ export class ChatService {
       disk = await readAntigravitySubagentTranscript(diskId, this.antigravityBrainDir);
     } else if (chat.agent === 'claude-code') {
       disk = await readClaudeSubagentTranscript(chat.id, diskId, this.claudeProjectsDir);
+    } else if (chat.agent === 'codex' && meta) {
+      const metrics = this.codexMetrics(meta);
+      if (metrics) disk = { childId: meta.id, ...metrics, items: indexedTranscript(this.db, meta.id, MAX_SUBAGENT_ITEMS) };
     }
 
     if (live && meta && disk) {
@@ -545,6 +572,7 @@ export class ChatService {
     if (!entry) {
       entry = {
         id: event.id,
+        ...(live.chat.agent === 'codex' && { parentThreadId: live.chat.sessionId }),
         ...(event.childId ? { childId: event.childId } : {}),
         role: event.role?.trim() || 'subagent',
         ...(event.description ? { description: event.description } : {}),
@@ -559,6 +587,16 @@ export class ChatService {
       live.subagents.set(entry.id, entry);
       live.turn.subagents ??= [];
       live.turn.subagents.push(entry);
+      // A short child can be indexed before its spawn result reaches the parent.
+      if (entry.parentThreadId) {
+        const metrics = this.codexMetrics(entry);
+        if (metrics) {
+          entry.model = metrics.model ?? entry.model;
+          entry.tokens = Math.max(metrics.tokens ?? 0, entry.tokens ?? 0) || undefined;
+          entry.activity ??= metrics.activity;
+          if (entry.role === 'subagent' && metrics.role) entry.role = metrics.role;
+        }
+      }
     } else {
       if (event.childId) entry.childId = event.childId;
       const incomingRole = event.role?.trim();

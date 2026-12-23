@@ -44,6 +44,18 @@ const itemText = (item: TranscriptItem): string | null => {
   }
 };
 
+/** Read the displayable tail without reopening a growing rollout on each context refresh. */
+export function indexedTranscript(db: DB, sessionId: string, limit: number): TranscriptItem[] {
+  const rows = db.prepare<[string, number], Row>(
+    'SELECT * FROM messages WHERE session_id = ? ORDER BY id DESC LIMIT ?',
+  ).all(sessionId, limit);
+  return rows.reverse().map(({ item_id: id, at, kind, text }) => {
+    if (kind !== 'tool') return { id, at, kind, text };
+    const split = text.indexOf(': ');
+    return { id, at, kind, name: split < 0 ? text : text.slice(0, split), summary: split < 0 ? '' : text.slice(split + 2) };
+  });
+}
+
 /** Cuts a short excerpt around the match. Positions are relative to the excerpt. */
 export function makeSnippet(text: string, terms: string[], radius = SNIPPET_RADIUS): Omit<SearchSnippet, 'itemId' | 'kind' | 'at'> {
   const all = matchRanges(text, terms);

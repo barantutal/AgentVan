@@ -6,6 +6,11 @@ import { randomUUID } from 'node:crypto';
 import { test, type TestContext } from 'node:test';
 import type { ChatCommand, ChatFrame } from '@agentvan/shared';
 import { openDb } from '../db.ts';
+import { foldLine } from '../adapters/codex/index.ts';
+import { emptySummary } from '../adapters/types.ts';
+import { SearchIndex } from '../search.ts';
+import { SessionService } from '../sessions.ts';
+import { Store } from '../store.ts';
 import { Settings } from '../settings.ts';
 import { ChatError, ChatService, type ChatEvent, type ChatProvider } from './service.ts';
 
@@ -175,6 +180,62 @@ test('enabling Codex subagents starts a fresh thread with excerpts, retaining th
   assert.deepEqual(snapshot.turns.at(-1)?.items.map(item => item.kind), ['user', 'marker']);
   service.command({ ...next, previous: retry.turnId, turnId: randomUUID(), codexProfile: 'full' });
   assert.equal(calls[3]!.resume, true);
+});
+
+test('Codex context verifies indexed child and parent identities, including after a chat thread switch', async t => {
+  const { db, calls, service, create, subscribe } = fixture(t);
+  const chat = service.command({ ...create, agent: 'codex', codexProfile: 'lean' });
+  const parent = randomUUID(), child = randomUUID();
+  const { emit } = calls[0]!;
+  emit({ type: 'session', id: parent });
+  emit({ type: 'subagent', id: child, role: 'reviewer', item: { kind: 'assistant', text: 'Live' } });
+  emit({ type: 'tool', name: 'Agent', key: 'spawn', detail: 'spawnAgent', subagentId: child });
+  const read = () => service.subagentTranscript(chat.id, child);
+  assert.equal((await read()).items.length, 1);
+  const store = new Store(db);
+  const sessions = new SessionService(store);
+  const search = new SearchIndex(db);
+  function index(id: string, parentId: string) {
+    const summary = emptySummary();
+    const record = (type: string, payload: object) => search.add(child, foldLine(summary, JSON.stringify({ type, payload })));
+    record('session_meta', { id, source: { subagent: { thread_spawn: { parent_thread_id: parentId } } } });
+    record('turn_context', { model: 'child-model' });
+    record('event_msg', { type: 'token_count', info: { total_token_usage: { total_tokens: 800 } } });
+    record('event_msg', { type: 'token_count', info: { total_token_usage: { total_tokens: 1200 } } });
+    record('response_item', { type: 'function_call', name: 'exec_command', arguments: 'ls' });
+    record('event_msg', { type: 'agent_message', message: 'Indexed' });
+    sessions.applyTranscript({ sessionId: child, agentKind: 'codex', transcriptPath: '/example', summary,
+      offset: 1, fileModifiedAt: new Date().toISOString() });
+    service.codexSessionUpdated(child);
+  }
+  index(child, randomUUID());
+  assert.doesNotMatch(JSON.stringify(await read()), /Indexed|child-model/);
+  index(randomUUID(), parent);
+  assert.doesNotMatch(JSON.stringify(await read()), /Indexed|child-model/);
+  index(child, parent);
+  const snapshot = subscribe(chat.id).frames[0]!;
+  assert.equal(snapshot.type, 'snapshot');
+  const turn = snapshot.turns[0]!;
+  assert.equal(turn.subagents?.[0]?.tokens, 1200);
+  assert.equal(turn.subagents?.[0]?.model, 'child-model');
+  assert.doesNotMatch(JSON.stringify(turn), /Indexed|Live/);
+  assert.deepEqual((await read()).items.map(i => i.kind), ['tool', 'assistant']);
+  emit({ type: 'end' });
+  const other = service.command({ ...create, turnId: randomUUID(), agent: 'codex' });
+  await assert.rejects(() => service.subagentTranscript(other.id, child), ChatError);
+  await assert.rejects(() => service.subagentTranscript(chat.id, '../' + child), ChatError);
+  const local = service.command({ action: 'send', id: chat.id, previous: chat.turnId, turnId: randomUUID(), text: 'local' });
+  calls[2]!.emit({ type: 'end' });
+  service.command({ action: 'send', id: chat.id, previous: local.turnId, turnId: randomUUID(), text: 'again', codexProfile: 'lean' });
+  calls[3]!.emit({ type: 'session', id: randomUUID() });
+  calls[3]!.emit({ type: 'end' });
+  assert.notEqual(service.get(chat.id).sessionId, parent);
+  const reopened = new ChatService(db, {}, () => {});
+  const saved = await reopened.subagentTranscript(chat.id, child);
+  assert.equal(saved.status, 'completed');
+  assert.equal(saved.items[0]?.kind, 'tool');
+  assert.equal(saved.items[0].summary, 'ls');
+  assert.match(JSON.stringify(saved.items), /Indexed/);
 });
 
 test('a dropped response, reconnect and concurrent clients never replay a prompt', t => {

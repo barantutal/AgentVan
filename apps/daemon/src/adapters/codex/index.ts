@@ -8,6 +8,7 @@ import readline from 'node:readline';
 import { promisify } from 'node:util';
 import type { AgentEvent, TranscriptItem } from '@agentvan/shared';
 import { usageWindow } from '../usage.ts';
+import { formatSubagentActivity } from '../../chat/subagents.ts';
 import { emptySummary, type AgentAdapter, type TranscriptSummary } from '../types.ts';
 import { defaultBinDirs, findBin } from '../../util.ts';
 
@@ -28,6 +29,13 @@ export function foldLine(summary: TranscriptSummary, line: string): TranscriptIt
   }
   const id = crypto.createHash('sha256').update(line).digest('hex');
   if (r.type === 'session_meta') {
+    const spawn = p.source?.subagent?.thread_spawn;
+    const parentId = p.parent_thread_id ?? spawn?.parent_thread_id;
+    if (typeof parentId === 'string' && typeof p.id === 'string') {
+      const role = spawn?.agent_path ?? spawn?.agent_nickname ?? spawn?.agent_role;
+      summary.codexSubagent = { ...summary.codexSubagent, id: p.id, parentId,
+        ...(typeof role === 'string' && role ? { role: clip(path.basename(role), 80) } : {}) };
+    }
     if (typeof p.cwd === 'string') summary.cwd ??= p.cwd;
     if (typeof p.git?.branch === 'string') summary.gitBranch = p.git.branch;
   } else if (r.type === 'turn_context') {
@@ -35,6 +43,10 @@ export function foldLine(summary: TranscriptSummary, line: string): TranscriptIt
     if ('effort' in p) summary.effort = typeof p.effort === 'string' && p.effort ? p.effort : null;
     if (typeof p.cwd === 'string') summary.cwd ??= p.cwd;
   } else if (r.type === 'event_msg') {
+    const total = p.type === 'token_count' && p.info?.total_token_usage?.total_tokens;
+    if (summary.codexSubagent && Number.isSafeInteger(total) && total > 0) {
+      summary.codexSubagent.tokens = total;
+    }
     const limits = p.type === 'token_count' && p.rate_limits;
     // Model-specific pools are separate from the account's main Codex limits.
     if (limits && (limits.limit_id == null || limits.limit_id === 'codex') && at) {
@@ -90,6 +102,15 @@ export function foldLine(summary: TranscriptSummary, line: string): TranscriptIt
       return [{ kind: 'assistant', id, at, text, model: summary.model ?? undefined }];
     }
   } else if (r.type === 'response_item' && ['function_call', 'custom_tool_call'].includes(p.type) && typeof p.name === 'string') {
+    if (summary.codexSubagent) {
+      if (p.name === 'exec_command') {
+        let command: unknown;
+        try { command = JSON.parse(p.arguments).cmd; } catch { /* Incomplete arguments. */ }
+        summary.codexSubagent.activity = formatSubagentActivity('Command', typeof command === 'string' ? command : '');
+      } else {
+        summary.codexSubagent.activity = formatSubagentActivity(p.name === 'apply_patch' ? 'Patch' : p.name);
+      }
+    }
     return [{ kind: 'tool', id, at, name: p.name, summary: clip(typeof p.arguments === 'string' ? p.arguments : typeof p.input === 'string' ? p.input : '', 1000) }];
   } else if (r.type === 'compacted') {
     // The pre-compaction size no longer applies; the next token count reports the new one.
