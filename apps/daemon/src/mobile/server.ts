@@ -487,7 +487,8 @@ export function setupMobile(app: FastifyInstance, deps: Deps) {
         paired,
         subscribed: !!push,
         canContinue: !!canContinue,
-        chatProjects: (chatProjects ?? []).map(p => ({ id: p.id, path: p.path, create: p.create, unavailable: !available(p) || undefined })),
+        chatProjects: (chatProjects ?? []).map(p => ({ id: p.id, path: p.path, create: p.create,
+          gitHandoff: p.gitHandoff, unavailable: !available(p) || undefined })),
         reviews: (reviews ?? []).map(({ id, path }) => ({ id, path })),
         projects: (projects ?? []).map(({ id, path }) => ({ id, path })),
       })),
@@ -516,6 +517,10 @@ export function setupMobile(app: FastifyInstance, deps: Deps) {
           return devices.invite();
         } else if (server && id && (action === 'allow-continue' || action === 'deny-continue')) {
           devices.setContinue(id, action === 'allow-continue');
+        } else if (server && id && typeof project === 'string' &&
+            (action === 'allow-git-handoff' || action === 'deny-git-handoff')) {
+          if (!devices.setChatAccess(id, project, { gitHandoff: action === 'allow-git-handoff' }))
+            return reply.code(400).send({ error: 'Check the shared chat folder.' });
         } else if (server && id && typeof project === 'string' &&
             (action === 'allow-new-chats' || action === 'deny-new-chats')) {
           if (!devices.setChatCreation(id, project, action === 'allow-new-chats'))

@@ -36,6 +36,8 @@ Choose an installed chat agent and model. Sending starts a separate thread in th
 
 The [desktop handoff](guide.md#cross-machine-handoff) prepares a separate, text-only draft. For a remote source, the paired interface limits excerpts to visible chat text. The desktop checks the source turn, grant, permissions and original draft again before submitting the edited message. The new chat uses the destination’s folder and installed agent. A local folder is pinned by project identity. A remote folder is pinned by its sharing grant. The first turn uses restricted tools and skips saved approval rules.
 
+An optional Git transfer runs separately from the text draft. The desktop requests the tracked diff only after **Review Git changes** and checks the destination with the base commit alone. On confirmation it compares a fresh source diff and submits the reviewed patch to the selected checkout. The host checks the folder identity, access, HEAD, clean status and patch with `git apply --check --index` before applying to the working tree. The remote form allows one write attempt. Chat creation takes its baseline after application, so transferred edits count as preexisting work.
+
 The desktop reuses the local turn ID or the remote new-chat ticket on retries. Each remote host keeps one short-lived receipt per device for an identical retry. The receipt contains a request digest and identifiers. The desktop stores links separately from chat records so hosts never have to recognize each other’s chat IDs.
 
 ## Verification

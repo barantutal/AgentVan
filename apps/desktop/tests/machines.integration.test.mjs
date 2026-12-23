@@ -11,6 +11,7 @@ const { Devices } = await import('../../daemon/src/mobile/devices.ts');
 const { phoneServer } = await import('../../daemon/src/mobile/server.ts');
 const { ChatService } = await import('../../daemon/src/chat/service.ts');
 const { openDb } = await import('../../daemon/src/db.ts');
+const { git } = await import('../../daemon/src/orchestration/workspace.ts');
 
 test('a desktop pairs with the host, respects grants, starts a chat and loses access on revoke', async t => {
   const home = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'agentvan-remote-')));
@@ -95,6 +96,47 @@ test('a desktop pairs with the host, respects grants, starts a chat and loses ac
   assert.equal((await draft()).error, 'denied');
   assert.deepEqual((await summary()).chats, []);
   assert.equal((await call({ op: 'history', id, chat })).error, 'missing');
+  await t.test('Git handoff requires explicit grants on both folders and a fresh destination ticket', async () => {
+    const repo = path.join(home, 'repo'), dest = path.join(home, 'dest');
+    fs.mkdirSync(repo);
+    await git(repo, ['init', '-b', 'main']);
+    fs.writeFileSync(path.join(repo, 'sample'), 'initial\n');
+    await git(repo, ['add', '.']);
+    await git(repo, ['commit', '-m', 'base']);
+    await git(repo, ['worktree', 'add', '--detach', dest]);
+    fs.writeFileSync(path.join(repo, 'sample'), 'edited\n');
+    const project = cwd => devices.active[0].chatProjects.find(p => p.path === cwd).id;
+    for (const folder of [repo, dest]) devices.allowProject(peer, folder, 'chatProjects');
+    devices.setChatCreation(peer, project(dest), true);
+    const original = chats.command({ action: 'create', turnId: crypto.randomUUID(), cwd: repo,
+      text: 'Source', agent: 'claude-code', model: '' });
+    const read = () => call({ op: 'machinePatch', id, chat: original.id });
+    assert.equal((await read()).error, 'gitDenied');
+    devices.setChatAccess(peer, project(repo), { gitHandoff: true });
+    assert.equal((await read()).error, 'gitSource');
+    emit({ type: 'end' });
+    const { base, patch, grant } = (await read()).data;
+    assert.equal(grant, project(repo));
+    assert.match(patch, /\+edited/);
+    const form = async () => (await call({ op: 'options', id })).data;
+    const receive = (ticket, diff) => call({ op: 'receiveGit', id, body: { ticket, project: project(dest), base, patch: diff } });
+    const old = await form();
+    assert.equal((await receive(old.ticket, patch)).error, 'gitDenied');
+    devices.setChatAccess(peer, project(dest), { gitHandoff: true });
+    assert.equal((await receive(old.ticket, patch)).error, 'changed');
+    const fresh = await form();
+    assert.equal(fresh.projects[0].gitHandoff, true);
+    assert.equal((await receive(fresh.ticket)).data.applied, false);
+    assert.equal(fs.readFileSync(path.join(dest, 'sample'), 'utf8'), 'initial\n');
+    assert.equal((await receive(fresh.ticket, patch)).data.applied, true);
+    assert.equal(fs.readFileSync(path.join(dest, 'sample'), 'utf8'), 'edited\n');
+    assert.equal((await receive(fresh.ticket, patch)).error, 'changed');
+    const next = await call({ op: 'create', id, body: { ...body, project: project(dest), ticket: fresh.ticket, handoff: 'ask' } });
+    assert.equal(chats.get(next.data.id).cwd, dest);
+    emit({ type: 'end' });
+    devices.setChatAccess(peer, project(repo), { gitHandoff: false });
+    assert.equal((await read()).error, 'gitDenied');
+  });
   devices.revoke(peer);
   assert.equal((await call({ op: 'summary', id })).error, 'unpaired');
 });

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -12,6 +12,8 @@ import { buildServer, type ServerDeps } from './server.ts';
 import { SessionService } from './sessions.ts';
 import { Store } from './store.ts';
 import { shellQuote } from './util.ts';
+import { ChatService } from './chat/service.ts';
+import { git } from './orchestration/workspace.ts';
 
 test('handoff keeps the first and latest request through long runs, omitting tools and other sessions', t => {
   const db = openDb(':memory:');
@@ -73,6 +75,36 @@ test('workspace status is optional and includes branch and filenames without dif
   assert.match(status, /topic/);
   assert.match(status, /\?\? test.txt/);
   assert.doesNotMatch(status, /file contents/);
+});
+
+test('local Git handoff requires authentication, the trusted origin and the selected folder identity', async t => {
+  const db = openDb(':memory:');
+  const host = '127.0.0.1:4777';
+  const origin = 'http://' + host;
+  const cwd = realpathSync(mkdtempSync(join(tmpdir(), 'local-git-')));
+  const chats = new ChatService(db, {}, () => {});
+  const app = await buildServer({
+    config: { allowedOrigins: [origin], token: 'test', webDist: cwd }, chats, store: new Store(db),
+  } as unknown as ServerDeps);
+  t.after(async () => { await app.close(); chats.close(); db.close(); rmSync(cwd, { recursive: true, force: true }); });
+  await git(cwd, ['init', '-b', 'main']);
+  writeFileSync(join(cwd, 'sample'), 'old\n');
+  await git(cwd, ['add', 'sample']);
+  await git(cwd, ['commit', '-m', 'initial']);
+  writeFileSync(join(cwd, 'sample'), 'new\n');
+  const base = (await git(cwd, ['rev-parse', 'HEAD'])).trim();
+  const patch = await git(cwd, ['diff', '--full-index']);
+  await git(cwd, ['restore', 'sample']);
+  const agent = 'codex';
+  const { projectId } = chats.preferences({ action: 'read', cwd, agent });
+  const headers = { host, origin, cookie: 'agentvan_token=test' };
+  const request = { method: 'POST' as const, url: '/api/handoff-git', headers, payload: { projectId, cwd, agent, base, patch } };
+  assert.equal((await app.inject({ ...request, headers: { host, origin } })).statusCode, 401);
+  assert.equal((await app.inject({ ...request, headers: { ...headers, origin: 'https://example.org' } })).statusCode, 403);
+  assert.equal((await app.inject({ ...request, payload: { ...request.payload, projectId: 'stale' } })).statusCode, 409);
+  assert.equal(readFileSync(join(cwd, 'sample'), 'utf8'), 'old\n');
+  assert.equal((await app.inject(request)).json().applied, true);
+  assert.equal(readFileSync(join(cwd, 'sample'), 'utf8'), 'new\n');
 });
 
 test('authenticated previews use only the source session and work with all agents without a model', async t => {

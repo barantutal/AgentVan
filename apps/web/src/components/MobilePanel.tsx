@@ -66,7 +66,7 @@ function ProjectAccess({
   review?: boolean;
   chat?: boolean;
   expanded?: boolean;
-  change: (action: 'allow-project' | 'remove-project' | 'allow-chat' | 'remove-chat' | 'allow-new-chats' | 'deny-new-chats' | 'allow-review' | 'remove-review', project: string) => void;
+  change: (action: 'allow-project' | 'remove-project' | 'allow-chat' | 'remove-chat' | 'allow-new-chats' | 'deny-new-chats' | 'allow-git-handoff' | 'deny-git-handoff' | 'allow-review' | 'remove-review', project: string) => void;
 }) {
   const [paths, setPaths] = useState<string[]>();
   const [project, setProject] = useState('');
@@ -115,6 +115,14 @@ function ProjectAccess({
               <input type="checkbox" checked={!!device.chatProjects.find(g => g.id === p.id)?.create}
                 onChange={e => change(e.target.checked ? 'allow-new-chats' : 'deny-new-chats', p.id)} />
               Allow new chats
+            </label>}
+            {chat && <label className="mt-1 flex items-start gap-2">
+              <input type="checkbox" checked={!!device.chatProjects.find(g => g.id === p.id)?.gitHandoff}
+                onChange={e => change(e.target.checked ? 'allow-git-handoff' : 'deny-git-handoff', p.id)} />
+              <span>Allow Git handoff
+                <span className="block text-attention">With Continue, this device can read tracked changes. With new chats enabled,
+                  it can also write code to a clean checkout without another prompt here.</span>
+              </span>
             </label>}
           </div>
           <button className={button} onClick={() => change(chat ? 'remove-chat' : review ? 'remove-review' : 'remove-project', p.id)}>

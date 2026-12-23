@@ -206,6 +206,11 @@ export type ChatFrame =
   | { type: 'snapshot'; chat: ChatSummary; turns: ChatTurn[]; pending?: ChatRequest; pendingCount?: number; commands?: ChatSlashCommand[] }
   | { type: 'turn'; chat: ChatSummary; turn: ChatTurn; pending?: ChatRequest; pendingCount?: number; commands?: ChatSlashCommand[] };
 
+export interface HandoffGit {
+  base: string;
+  patch?: string;
+}
+
 export interface MachineDraft {
   turnId: string;
   prompt: string;

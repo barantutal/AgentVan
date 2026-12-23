@@ -44,6 +44,11 @@ function validRequest(p) {
 // Parse remote responses before giving them to the trusted panel. Never forward /state
 // wholesale: it also contains session information, device preferences and draft keys.
 function result(op, data) {
+  if (op === 'machinePatch' && text(data.turnId) && text(data.grant) && text(data.base) &&
+      /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(data.base) && text(data.patch) && data.patch &&
+      Buffer.byteLength(data.patch) <= 96 * 1024)
+    return { turnId: data.turnId, grant: data.grant, base: data.base, patch: data.patch };
+  if (op === 'receiveGit' && typeof data.applied === 'boolean') return { applied: data.applied };
   if (op === 'handoff' && text(data.turnId) && text(data.grant) && typeof data.readOnly === 'boolean' &&
       text(data.prompt) && data.prompt.length <= 4000)
     return { turnId: data.turnId, grant: data.grant, prompt: data.prompt, readOnly: data.readOnly };
@@ -65,9 +70,11 @@ function result(op, data) {
 function route(op, chat, before, body) {
   if (op === 'summary') return '/api/state';
   if (op === 'options') return '/api/chats/options';
+  if (op === 'receiveGit' && text(body?.ticket) && text(body.project) && text(body.base)) return '/api/handoff-git';
   if (op === 'create' && body && text(body.prompt) && text(body.ticket)) return '/api/chats';
   if (!text(chat) || !uuid.test(chat)) return;
   if (op === 'handoff') return '/api/chat/' + chat + '/handoff';
+  if (op === 'machinePatch') return '/api/chat/' + chat + '/machine-patch';
   if (op === 'history') {
     if (before == null) return '/api/chat/' + chat;
     if (Number.isSafeInteger(before) && before > 0) return '/api/chat/' + chat + '?before=' + before;
@@ -180,12 +187,17 @@ export function machineClient(home, storage, request = fetch) {
       let token;
       try { token = tokenFor(host); } catch { return { error: 'storage' }; }
       if (!token) return { error: 'storage' };
-      const write = op === 'act' || op === 'create';
+      const write = op === 'act' || op === 'create' || op === 'receiveGit';
       const response = await send(host.origin, endpoint, token, write ? body : undefined);
       if (!response.ok) {
         await response.body?.cancel();
         if (op === 'handoff' && response.status === 404) return { error: 'handoffUnavailable' };
         if (op === 'handoff' && response.status === 409) return { error: 'handoffBusy' };
+        if (op === 'machinePatch' || op === 'receiveGit') {
+          if (response.status === 403) return { error: 'gitDenied' };
+          if (response.status === 404) return { error: 'handoffUnavailable' };
+          if (response.status === 422) return { error: op === 'machinePatch' ? 'gitSource' : 'gitDestination' };
+        }
         return { error: ({ 401: 'unpaired', 403: 'denied', 404: 'missing', 409: 'changed', 400: 'invalid' })[response.status] ?? 'offline' };
       }
       const data = result(op, await json(response));

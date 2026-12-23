@@ -1,4 +1,6 @@
 import { chatCheckouts, chatFiles, ReviewError } from './chat/changes.ts';
+import { HandoffGitError, receiveGit } from './chat/handoffGit.ts';
+import type { ChatAgent, HandoffGit } from '@agentvan/shared';
 import type { ActivityService } from './activity.ts';
 import { ChatError, type ChatService } from './chat/service.ts';
 import { sessionSource } from './chat/source.ts';
@@ -346,9 +348,11 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
         if (view === 'changes') return await deps.chats.changes(id, req.query.file);
         if (view === 'handoff') return await deps.chats.handoff(id);
         if (view === 'machine-handoff') return deps.chats.machineHandoff(id);
+        if (view === 'machine-patch') return await deps.chats.machinePatch(id);
         return reply.code(404).send({ error: 'Unknown chat view.' });
       } catch (err) {
-        if (err instanceof ChatError || err instanceof ReviewError) return reply.code(409).send({ error: err.message });
+        if (err instanceof ChatError || err instanceof ReviewError || err instanceof HandoffGitError)
+          return reply.code(409).send({ error: err.message });
         throw err;
       }
     });
@@ -372,6 +376,20 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
       throw err;
     }
   });
+
+  app.post<{ Body: HandoffGit & { cwd: string; agent: ChatAgent; projectId: string } }>(
+    '/api/handoff-git', async (req, reply) => {
+      const { cwd, agent, projectId } = req.body ?? {};
+      const authorized = () => !!projectId && !reply.raw.destroyed &&
+        deps.chats?.preferences({ action: 'read', cwd, agent }).projectId === projectId;
+      try {
+        if (!authorized()) throw new ChatError('Choose the destination folder again.');
+        return await receiveGit(cwd, req.body, authorized);
+      } catch (err) {
+        if (err instanceof ChatError || err instanceof HandoffGitError) return reply.code(409).send({ error: err.message });
+        throw err;
+      }
+    });
 
   app.post<{ Body: ChatCommand }>('/api/chats', async (req, reply) => {
     if (!deps.chats) return reply.code(503).send({ error: 'Chat is unavailable.' });
