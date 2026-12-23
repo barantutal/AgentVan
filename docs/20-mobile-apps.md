@@ -1,10 +1,10 @@
 # Mobile companions
 
-The iOS and Android apps are development builds. Native screens handle connection setup, chat switching, dictation and widgets. A same-origin WKWebView or Android WebView runs the phone interface served by your computer. This keeps pairing, drafts, file uploads and permission decisions on the existing phone protocol. Run a daemon with the updated phone build.
+[Download AgentVan for iPhone and iPad on the App Store](https://apps.apple.com/app/agentvan/id6850581411) or [build the Android companion from source](#build-and-connect). Both apps include QR pairing, chat switching, dictation and widgets. Your computer serves the paired phone interface, so update the desktop app to get the latest chat and approval features.
 
 ## Try the iOS demo
 
-The demo is available in iOS 1.1.0 build 3. Build from this checkout. The published `v1.1.0` source tag contains build 2, which predates the demo.
+The App Store app includes the offline demo. If you build from source, use the current checkout. The `v1.1.0` source tag predates the demo.
 
 On the iPhone or iPad connection screen, tap **Try Demo**. The sample workspace runs offline without an account, computer or Tailscale. Answer **Plan offline search**, approve or reject the test command in **Atlas**, then open **Sessions** to see the result. In **Review**, inspect changed files and the sample run. You can also start a chat, send a follow-up or try dictation.
 
@@ -29,7 +29,7 @@ Tap **Switch chat** to open a shared conversation. Widget counts reflect the las
 
 After pairing, open the network menu on iOS or the top **More** menu on Android. Choose **Foreground alerts** and grant notification permission. The app compares consecutive status updates while open. It displays a local notification for new decisions and questions or a shared chat finishing, stopping or failing. Multiple changes can produce one alert. Fast changes between refreshes can be missed. Alerts contain no project names, prompts, paths or commands. Disconnecting or losing pairing clears the preference.
 
-**iOS push notifications.** Use an updated desktop and the production iOS app on a physical device. In the network menu choose **Push notifications**, confirm and grant permission. Under **More**, choose **Send test notification**. Follow a chat or session to receive results. The computer must be awake and online. Approval routing, Continue access and folder permissions still apply. Push replaces local foreground alerts while enabled. Turn it off in the same menu.
+**iOS push notifications.** Native push requires the iOS 1.2.0 distribution build on a physical device and desktop 1.2.0 or later. For iOS 1.1.0, use Web Push below. In the network menu choose **Push notifications**, confirm and grant permission. Under **More**, choose **Send test notification**. Follow a chat or session to receive results. The computer must be awake and online. Approval routing, Continue access and folder permissions still apply. Push replaces local foreground alerts while enabled. Turn it off in the same menu.
 
 The phone registers its APNs token with `push.barantutal.com.tr` and shares a random channel with the paired computer. The computer sends the channel, event type and a random reference. The relay forwards generic alerts to Apple. Only the computer maps a reference to its target, for up to an hour or until restart. Opening an alert rechecks access over Tailscale. Registration expires after 90 days without refresh. Disconnecting, disabling push or revoking the phone requests deletion. See [relay operations](../services/ios-push/README.md).
 

@@ -4,7 +4,7 @@
 
 AgentVan brings **Claude Code, Codex, Gemini CLI and Antigravity CLI** together in one local dashboard for macOS and Linux. Run agents side by side, search past sessions and review changes from your desktop.
 
-[Download](https://github.com/barantutal/AgentVan/releases/latest) · [Quick start](#quick-start) · [Pair a phone](#mobile-approvals) · [User guide](docs/guide.md) · [Website](https://barantutal.github.io/AgentVan/) · [Support](https://barantutal.github.io/AgentVan/support/) · [Privacy](https://barantutal.github.io/AgentVan/privacy/)
+[Desktop download](https://github.com/barantutal/AgentVan/releases/latest) · [iOS App Store](https://apps.apple.com/app/agentvan/id6850581411) · [Quick start](#quick-start) · [Pair a phone](#mobile-approvals) · [User guide](docs/guide.md) · [Website](https://barantutal.github.io/AgentVan/) · [Support](https://barantutal.github.io/AgentVan/support/) · [Privacy](https://barantutal.github.io/AgentVan/privacy/)
 
 <p align="center">
   <img src="docs/assets/terminal-grid.png" width="960" alt="AgentVan desktop with four agent terminals and a pending approval">
@@ -12,7 +12,7 @@ AgentVan brings **Claude Code, Codex, Gemini CLI and Antigravity CLI** together 
 
 ## Continue on your phone
 
-**New in 1.2.0** · Get approval and completion alerts on a paired iPhone with the 1.2.0 companion. Save encrypted reply drafts on your phone and reconnect after a network interruption.
+**[Get AgentVan on the App Store](https://apps.apple.com/app/agentvan/id6850581411)** for iPhone and iPad. Choose **Try Demo** to explore sample chats offline, or [pair your device](#mobile-approvals) to reply to shared chats, approve requests and review changes on your computer.
 
 <p align="center">
   <img src="docs/assets/mobile-chats.png" width="29%" alt="Phone showing active chats and a pending question">
@@ -51,8 +51,11 @@ Keep AgentVan running on an awake computer. Your phone and computer must be on t
 
 | On your phone | How to get started |
 | --- | --- |
-| **Browser or Home Screen web app** | Open the private URL in Safari or Chrome. For iPhone push alerts, add it to the Home Screen before pairing. Enable notifications under **More**. |
-| **iOS and Android companions** | [Companion setup](docs/20-mobile-apps.md) covers QR pairing, dictation and widgets. Native push requires the iOS 1.2.0 distribution build. The desktop and CLI downloads include the phone web app. |
+| **iPhone or iPad** | [Install from the App Store](https://apps.apple.com/app/agentvan/id6850581411) and tap **Scan QR code**. For dictation and widgets, see [Companion setup](docs/20-mobile-apps.md). |
+| **Browser or Home Screen web app** | Open the private URL in Safari or Chrome. For iPhone web push alerts, add it to the Home Screen before pairing. Enable notifications under **More**. |
+| **Android** | Use the browser or [build the companion from source](docs/20-mobile-apps.md#build-and-connect). |
+
+Desktop 1.2.0 supports encrypted reply drafts and automatic reconnection. Native push notifications require the iOS 1.2.0 distribution build and desktop 1.2.0 or later.
 
 Each app and browser pairs separately. Use **Needs you** to find pending decisions. For replies in shared chats, choose Claude **Files** or Codex **Local** with manual permissions. Some requests still require your computer.
 
