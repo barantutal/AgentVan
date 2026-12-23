@@ -211,6 +211,21 @@ Claude Code and Codex support question forms and file changes. Codex starts with
 
 ---
 
+## Desktop machines
+
+Open **Machines** in the desktop app’s left rail to see this computer and shared chats on other computers. Each agent runs on its host. Leave the host awake with AgentVan running.
+
+1. Join both computers to your private Tailscale network. On the host, follow [Mobile approvals](#mobile-approvals) to enable private HTTPS access. Choose **Pair phone** to generate a one-time code.
+2. On the other desktop, open **Machines → Add machine**. Enter the host’s private HTTPS address including its port and the eight-digit code.
+3. On the host, find **AgentVan Desktop** under **Settings → Mobile approvals**. Expand **Chats** and share a folder. Enable **Allow Continue** for replies, stopping turns, questions and eligible file reviews. Enable **Allow new chats** on a folder to start work there.
+4. Search across machines or filter by host. Select a local chat to return to the local workspace. Select a remote chat to view its history and available actions. **New chat** on a remote machine lets you pick a shared folder, agent and model.
+
+The list refreshes while **Machines** is open. Remote messages use the paired interface’s text limits. Some tools and approval requests require the host desktop. Text drafts stay in memory on this desktop, separately for each pairing and chat. If secure storage is unavailable, **Session only** means you will need to pair again after quitting.
+
+Use **Forget** to remove a local pairing. Revoke the corresponding device on the host to invalidate access. Neither action stops work on that computer.
+
+---
+
 ## Memory & Session Summaries
 
 ### Switch Agent

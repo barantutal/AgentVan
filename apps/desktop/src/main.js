@@ -8,7 +8,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, net, session, shell } from 'electron';
+import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, net, safeStorage, session, shell } from 'electron';
+import { machineClient } from './machines.js';
 import { checkDependencies } from './dependencies.js';
 import { daemonEnv } from './environment.js';
 import { detectUpdateEnvironment } from './update-environment.js';
@@ -615,6 +616,13 @@ async function start() {
     const win = panel.current();
     const result = win ? await dialog.showOpenDialog(win, options) : await dialog.showOpenDialog(options);
     return result.canceled ? null : (result.filePaths[0] ?? null);
+  });
+
+  const machines = machineClient(home, safeStorage);
+  ipcMain.handle('agentvan:machines', (event, input) => {
+    assertTrustedPanelSender(event);
+    if (event.senderFrame !== event.sender.mainFrame) throw new Error('Expected panel main frame.');
+    return machines(input);
   });
 
   await initUpdates().catch((err) => {

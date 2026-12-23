@@ -6,6 +6,7 @@ declare global {
   interface Window {
     /** Provided by the preload script in the desktop app */
     agentvanDesktop?: {
+      machines?: (input: object) => Promise<{ data?: unknown; error?: string }>;
       focus(): void;
       /** On-disk path of a dropped file; empty if it has no file on disk */
       pathForFile?(file: File): string;

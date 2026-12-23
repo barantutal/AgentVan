@@ -21,6 +21,7 @@ function subscribe(channel, listener) {
 }
 
 contextBridge.exposeInMainWorld('agentvanDesktop', {
+  machines: (input) => ipcRenderer.invoke('agentvan:machines', input),
   focus: () => ipcRenderer.send('agentvan:focus'),
   pathForFile: (file) => webUtils.getPathForFile(file),
   pickDirectory: (defaultPath) => ipcRenderer.invoke('agentvan:pickDirectory', defaultPath),
