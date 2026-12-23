@@ -205,6 +205,49 @@ const MIGRATIONS: string[] = [
     label TEXT NOT NULL,
     UNIQUE(project, fingerprint)
   );`,
+  `
+  CREATE TABLE IF NOT EXISTS activity_events (
+    seq          INTEGER PRIMARY KEY AUTOINCREMENT,
+    id           TEXT NOT NULL UNIQUE,
+    dedupe_key   TEXT NOT NULL UNIQUE,
+    source       TEXT NOT NULL,
+    event_type   TEXT NOT NULL,
+    agent        TEXT NOT NULL,
+    project_cwd  TEXT NOT NULL,
+    project_name TEXT NOT NULL,
+    target_id    TEXT NOT NULL,
+    terminal_id  TEXT,
+    title        TEXT NOT NULL,
+    request_id   TEXT,
+    tool         TEXT,
+    duration_ms  INTEGER,
+    resolved_at  TEXT,
+    updated_rev  INTEGER NOT NULL DEFAULT 0,
+    created_at   TEXT NOT NULL,
+    created_ms   INTEGER NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS activity_events_order ON activity_events (seq DESC);
+  CREATE INDEX IF NOT EXISTS activity_events_target ON activity_events (source, target_id, seq DESC);
+  CREATE INDEX IF NOT EXISTS activity_events_request ON activity_events (source, target_id, request_id);
+  CREATE INDEX IF NOT EXISTS activity_events_retention ON activity_events (created_ms);
+  CREATE INDEX IF NOT EXISTS activity_events_updated_rev ON activity_events (updated_rev);
+
+  CREATE TABLE IF NOT EXISTS activity_read_state (
+    device_id      TEXT PRIMARY KEY,
+    initialized_at TEXT NOT NULL,
+    last_seen_seq  INTEGER NOT NULL DEFAULT 0,
+    last_seen_at   TEXT NOT NULL,
+    updated_at     TEXT NOT NULL
+  );
+
+  CREATE TABLE IF NOT EXISTS activity_event_reads (
+    device_id TEXT NOT NULL,
+    event_seq INTEGER NOT NULL,
+    read_at   TEXT NOT NULL,
+    PRIMARY KEY (device_id, event_seq)
+  );
+  CREATE INDEX IF NOT EXISTS activity_event_reads_device ON activity_event_reads (device_id, event_seq);
+  `,
 ];
 
 // Only index fields visible on the summary card. A damaged cache entry must not prevent startup.

@@ -39,9 +39,32 @@ interface Pending {
   finish: (decision?: Result) => void;
 }
 
+export type ApprovalActivityEvent =
+  | {
+      type: 'enqueued';
+      request: PhoneApproval;
+      terminalId: string;
+      agent: string;
+      question: boolean;
+      at: string;
+    }
+  | {
+      type: 'approval_approved' | 'approval_denied' | 'question_answered';
+      request: PhoneApproval;
+      terminalId: string;
+      agent: string;
+      at: string;
+    }
+  | {
+      type: 'released';
+      request: PhoneApproval;
+      at: string;
+    };
+
 /** Each decision completes one specific live HTTP hook. No terminal keystrokes or stored decisions. */
 export class Approvals {
   private pending = new Map<string, Pending>();
+  onActivity?: (event: ApprovalActivityEvent) => void;
 
   constructor(
     private store: Store,
@@ -200,7 +223,29 @@ export class Approvals {
       const finish = (decision?: Result) => {
         clearTimeout(timer);
         response.off('close', cancel);
-        this.pending.delete(id);
+        const existed = this.pending.delete(id);
+        if (existed) {
+          const at = new Date().toISOString();
+          if (decision === 'allow' || decision === 'deny') {
+            this.onActivity?.({
+              type: decision === 'allow' ? 'approval_approved' : 'approval_denied',
+              request,
+              terminalId,
+              agent: env.session.agentKind,
+              at,
+            });
+          } else if (decision && typeof decision === 'object') {
+            this.onActivity?.({
+              type: 'question_answered',
+              request,
+              terminalId,
+              agent: env.session.agentKind,
+              at,
+            });
+          } else {
+            this.onActivity?.({ type: 'released', request, at });
+          }
+        }
         // A released pre-tool hook continues to the CLI's normal checks. Do not
         // clear a newer turn, a real permission prompt, or a parallel review.
         if (
@@ -214,6 +259,14 @@ export class Approvals {
       };
       response.once('close', cancel);
       this.pending.set(id, { original: input, googleSince, terminal: terminalId, request, response, finish });
+      this.onActivity?.({
+        type: 'enqueued',
+        request,
+        terminalId,
+        agent: env.session.agentKind,
+        question,
+        at: env.at,
+      });
       this.notify(id, question);
     });
   }

@@ -1,4 +1,5 @@
 import { antigravityChat } from './adapters/antigravity/chat.ts';
+import { ActivityService } from './activity.ts';
 import { codexChat } from './adapters/codex/chat.ts';
 import { claudeChat } from './adapters/claude-code/chat.ts';
 import { sessionSource } from './chat/source.ts';
@@ -57,6 +58,9 @@ async function main() {
   const db = openDb(config.dbPath);
   const store = new Store(db);
   const sessions = new SessionService(store);
+  const activity = new ActivityService(db);
+  activity.prune();
+  activity.bindSessions(sessions);
   const settings = new Settings(db, process.env, undefined, {
     summaryAuto: config.summaries.auto,
     summaryModel: config.summaries.model === 'haiku' ? '' : config.summaries.model,
@@ -66,6 +70,7 @@ async function main() {
 
   const mcpConfigPath = path.join(config.home, 'mcp-memory.json');
   const devices = new Devices(config.home);
+  activity.bindDevices(devices);
   const claude = createClaudeCodeAdapter({
     usagePort: () => devices.active.length ? config.port : undefined,
     projectsDir: config.claudeProjectsDir,
@@ -198,7 +203,9 @@ async function main() {
     store.emit('change', { type: 'chat', chat });
     if (request) notifier.chatRequest(chat, request);
   }, id => sessionSource(store, search, id), path.join(config.home, 'answer-images'));
+  const offChatActivity = activity.bindChats(chats);
   const app = await buildServer({
+    activity,
     chats,
     devices,
     reviews,
@@ -263,6 +270,7 @@ async function main() {
   const sweepTimer = setInterval(() => {
     sessions.sweepExternal();
     episodes.sweep();
+    activity.prune();
   }, SWEEP_MS);
 
   const currentSettings = settings.get();
@@ -293,6 +301,7 @@ async function main() {
     clearInterval(sweepTimer);
     for (const i of indexers) i.stop();
     chats.close();
+    offChatActivity();
     episodes.stop();
     await reviews.stop();
     await orchestration.stop();

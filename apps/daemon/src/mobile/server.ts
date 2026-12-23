@@ -5,6 +5,12 @@ import fastifyStatic from '@fastify/static';
 import Fastify, { type FastifyInstance, type FastifyRequest } from 'fastify';
 import type { MobileSettings, PhoneSession, PhoneState, ProviderUsage } from '@agentvan/shared';
 import type { ServerDeps } from '../server.ts';
+import {
+  ACTIVITY_DEFAULT_LIMIT,
+  ACTIVITY_MAX_LIMIT,
+  isActivityFilter,
+  type ActivityAccessScope,
+} from '../activity.ts';
 import { claudeUsage } from '../adapters/claude-code/usage.ts';
 import { batteryMonitor } from './battery.ts';
 import { toSessionDTO } from '../store.ts';
@@ -17,7 +23,7 @@ import { iosChannel } from './iosPush.ts';
 import { available, Devices, LIFETIME, projectNames, subscription, validOrigin } from './devices.ts';
 
 const COOKIE = '__Host-agentvan_phone';
-type Deps = Pick<ServerDeps, 'store' | 'sessions' | 'search' | 'config' | 'chats'> &
+type Deps = Pick<ServerDeps, 'store' | 'sessions' | 'search' | 'config' | 'chats' | 'activity'> &
   TaskDeps &
   ReviewDeps & {
     devices?: Devices;
@@ -55,6 +61,10 @@ export async function phoneServer(
 ) {
   const battery = batteryMonitor();
   const app = Fastify({ logger: false, bodyLimit: 8192 });
+  if (deps.activity) {
+    deps.activity.bindApprovals(approvals, deps.store);
+    deps.activity.bindDevices(devices);
+  }
   const control = deps.terminals && new Continue(deps.store, deps.terminals);
   const canContinue = (token?: string) => devices.identify(token)?.canContinue === true;
   const origin = devices.origin!;
@@ -108,6 +118,64 @@ export async function phoneServer(
       const phoneChats = chatRoutes(api, deps.chats, devices, identify, deps.adapters);
       taskRoutes(api, deps, identify);
       reviewRoutes(api, deps, identify);
+
+      const activityScope = (
+        device: NonNullable<ReturnType<Devices['identify']>>,
+        openList?: PhoneSession[],
+      ): ActivityAccessScope => {
+        const chatGrants = device.chatProjects?.filter(available) ?? [];
+        const chatNames = projectNames(chatGrants);
+        const chatFolders = new Map<string, string>();
+        for (let i = 0; i < chatGrants.length; i++) {
+          chatFolders.set(chatGrants[i]!.path, chatNames[i]!.name);
+        }
+        const taskGrants = device.projects?.filter(available) ?? [];
+        const taskNames = projectNames(taskGrants);
+        const sessionFolders = new Map<string, string>(chatFolders);
+        for (let i = 0; i < taskGrants.length; i++) {
+          sessionFolders.set(taskGrants[i]!.path, taskNames[i]!.name);
+        }
+        const open = openList ?? openSessions(deps);
+        const openSessionIds = new Set(open.map((s) => s.id));
+        const liveSessionNeedsAttention = new Set(
+          open.filter((s) => s.status === 'needs_permission').map((s) => s.id),
+        );
+        const liveSessionApprovals = new Map<string, string>();
+        for (const a of approvals.list()) {
+          if (!a.questions || device.canContinue) liveSessionApprovals.set(a.id, a.sessionId);
+        }
+        const liveChatPending = new Map<string, string>();
+        if (deps.chats) {
+          for (const chat of deps.chats.activeChats()) {
+            if (!chatFolders.has(chat.cwd)) continue;
+            const pending = deps.chats.pending(chat.id);
+            if (pending) liveChatPending.set(chat.id, pending.id);
+          }
+        }
+        const activeChatGrantIds = new Set(chatGrants.map((g) => g.id));
+        const followedChatIds = new Set(
+          (device.chatWatches ?? [])
+            .filter((w) => activeChatGrantIds.has(w.grant))
+            .map((w) => w.chat),
+        );
+        const followedSessionIds = new Set(
+          (device.watches ?? [])
+            .filter((w) => open.some((s) => s.id === w.session && s.terminalId === w.terminal))
+            .map((w) => w.session),
+        );
+        return {
+          deviceId: device.id,
+          chatFolders,
+          sessionFolders,
+          openSessionIds,
+          liveChatPending,
+          liveSessionApprovals,
+          liveSessionNeedsAttention,
+          followedChatIds,
+          followedSessionIds,
+        };
+      };
+
       api.get('/state', async (req): Promise<PhoneState> => {
         const device = identify(req)!;
         const reviews = device.reviews ?? [];
@@ -120,6 +188,7 @@ export async function phoneServer(
         const sessions = openSessions(deps, device.canContinue ? control : undefined, reviews);
         for (const s of sessions)
           s.watchId = device.watches?.find((w) => w.session === s.id && w.terminal === s.terminalId)?.key;
+        const badge = deps.activity ? deps.activity.badge(activityScope(device, sessions), now) : undefined;
         return {
           chats: phoneChats(device),
           sharedChatFolders: device.chatProjects?.filter(available).length ?? 0,
@@ -135,8 +204,97 @@ export async function phoneServer(
           iosActivity: deps.chats ? !!device.activity : undefined,
           battery: battery(now),
           usage,
+          ...(badge ? { activityUnread: badge.unread, activityAttention: badge.attention, activityRev: badge.rev } : {}),
           now,
         };
+      });
+
+      api.get<{
+        Querystring: { filter?: string; limit?: string; before?: string; since?: string; rev?: string };
+      }>('/activity', async (req, reply) => {
+        if (!deps.activity) {
+          const now = Date.now();
+          return {
+            events: [],
+            away: { since: new Date(now).toISOString(), unreadCount: 0, completed: 0, failed: 0, stopped: 0, needsAttention: 0 },
+            latestSeq: 0,
+            rev: 0,
+            hasMore: false,
+            now,
+          };
+        }
+        const device = identify(req)!;
+        const { filter = 'all', limit: rawLimit, before: rawBefore, since: rawSince, rev: rawRev } = req.query;
+        if (!isActivityFilter(filter)) return reply.code(400).send({ error: 'Invalid activity filter.' });
+        if (rawBefore !== undefined && rawSince !== undefined) {
+          return reply.code(400).send({ error: 'Choose either before or since cursor.' });
+        }
+        let limit = ACTIVITY_DEFAULT_LIMIT;
+        if (rawLimit !== undefined) {
+          if (typeof rawLimit !== 'string' || !/^[1-9]\d*$/.test(rawLimit)) {
+            return reply.code(400).send({ error: 'Invalid activity limit.' });
+          }
+          limit = Math.min(ACTIVITY_MAX_LIMIT, +rawLimit);
+        }
+        let before: number | undefined;
+        if (rawBefore !== undefined) {
+          if (typeof rawBefore !== 'string' || !/^[1-9]\d*$/.test(rawBefore) || !Number.isSafeInteger(+rawBefore)) {
+            return reply.code(400).send({ error: 'Invalid activity cursor.' });
+          }
+          before = +rawBefore;
+        }
+        let since: number | undefined;
+        if (rawSince !== undefined) {
+          if (typeof rawSince !== 'string' || !/^\d+$/.test(rawSince) || !Number.isSafeInteger(+rawSince)) {
+            return reply.code(400).send({ error: 'Invalid sync cursor.' });
+          }
+          since = +rawSince;
+        }
+        let sinceRev: number | undefined;
+        if (rawRev !== undefined) {
+          if (typeof rawRev !== 'string' || !/^\d+$/.test(rawRev) || !Number.isSafeInteger(+rawRev)) {
+            return reply.code(400).send({ error: 'Invalid sync revision.' });
+          }
+          sinceRev = +rawRev;
+        }
+        return deps.activity.feed(activityScope(device), { filter, limit, before, since, sinceRev });
+      });
+
+      api.post<{ Body: { eventIds?: unknown; upToSeq?: unknown } }>('/activity/read', async (req, reply) => {
+        if (!deps.activity) {
+          const now = Date.now();
+          return {
+            ok: true,
+            away: { since: new Date(now).toISOString(), unreadCount: 0, completed: 0, failed: 0, stopped: 0, needsAttention: 0 },
+            latestSeq: 0,
+            rev: 0,
+            now,
+          };
+        }
+        const device = identify(req)!;
+        const body = req.body ?? {};
+        let eventIds: string[] | undefined;
+        if (body.eventIds !== undefined) {
+          if (
+            !Array.isArray(body.eventIds) ||
+            body.eventIds.length > 100 ||
+            !body.eventIds.every((id) => typeof id === 'string' && id.length > 0 && id.length <= 64)
+          ) {
+            return reply.code(400).send({ error: 'Invalid event list.' });
+          }
+          eventIds = body.eventIds;
+        }
+        let upToSeq: number | undefined;
+        if (body.upToSeq !== undefined) {
+          if (typeof body.upToSeq !== 'number' || !Number.isSafeInteger(body.upToSeq) || body.upToSeq < 0) {
+            return reply.code(400).send({ error: 'Invalid read watermark.' });
+          }
+          upToSeq = body.upToSeq;
+        }
+        if (!eventIds?.length && upToSeq === undefined) {
+          return reply.code(400).send({ error: 'Specify events or read position.' });
+        }
+        return deps.activity.markRead(activityScope(device), { eventIds, upToSeq });
       });
       api.get<{ Params: { id: string }; Querystring: { before?: string } }>('/messages/:id', async (req, reply) => {
         const id = req.params.id;
