@@ -500,6 +500,27 @@ public final class MainActivity extends Activity {
     }
 
     private String filter;
+    private boolean handingOff;
+    private Handoff handoff;
+
+    private void chooseDestination(String source, String id, String title) {
+        ArrayList<String> targets = new ArrayList<>(machines);
+        targets.remove(source);
+        String[] labels = targets.stream().map(url -> url.substring(8)).toArray(String[]::new);
+        new AlertDialog.Builder(this).setTitle("Continue on another machine").setItems(labels, (dialog, index) -> {
+            String destination = targets.get(index);
+            if (!machines.contains(source) || !machines.contains(destination)) return;
+            picker.dismiss();
+            handoff = new Handoff(this, workers, source, id, title, destination,
+                () -> resumed && machines.contains(source) && machines.contains(destination),
+                chat -> {
+                    if (destination.equals(active)) web.evaluateJavascript("location.hash = 'chat=" + chat + "'", null);
+                    else leavingPage(() -> connect(destination, destination + "/#chat=" + chat));
+                });
+            Handoff shown = handoff;
+            shown.show(() -> { if (handoff == shown) handoff = null; });
+        }).setNegativeButton("Back", null).show();
+    }
     private final ArrayList<Runnable> actions = new ArrayList<>();
     private ArrayAdapter<String> adapter;
 
@@ -513,6 +534,11 @@ public final class MainActivity extends Activity {
         adapter.setNotifyOnChange(false);
         adapter.clear();
         actions.clear();
+        if (machines.size() > 1) option(handingOff ? "Back to shared chats" : "Hand off a chat…", () -> {
+            handingOff = !handingOff;
+            picker.setTitle(handingOff ? "Choose an idle chat" : "Shared chats");
+            updatePicker();
+        });
         if (machines.size() > 1) option(filter == null ? "All machines  ·  Filter…" : "Show all machines", () -> {
             if (filter != null) { filter = null; updatePicker(); return; }
             String[] hosts = machines.toArray(new String[0]);
@@ -527,12 +553,19 @@ public final class MainActivity extends Activity {
             String status = state == null ? problems.getOrDefault(address, "Syncing…") :
                 state.working + " working · " + state.waiting + " need you";
             option((address.equals(active) ? "✓ " : "") + address.substring(8) + "\n" + status, () -> {
+                if (handingOff) return;
                 picker.dismiss();
                 if (!address.equals(active)) leavingPage(() -> connect(address));
             });
             if (state == null) continue;
             for (int i = 0; i < state.ids.size(); ++i) {
                 String id = state.ids.get(i);
+                if (handingOff) {
+                    String title = state.titles.get(i);
+                    if (state.statuses.get(id).matches("ready|stopped|error"))
+                        option("    " + title + "  →", () -> chooseDestination(address, id, title));
+                    continue;
+                }
                 option("    " + state.titles.get(i), () -> {
                     picker.dismiss();
                     if (address.equals(active)) web.evaluateJavascript("location.hash = 'chat=" + id + "'", null);
@@ -544,7 +577,8 @@ public final class MainActivity extends Activity {
     }
 
     private void switchChats() {
-        if (web == null || (picker != null && picker.isShowing())) return;
+        if (web == null || (picker != null && picker.isShowing()) || (handoff != null && handoff.isShowing())) return;
+        handingOff = false;
         filter = null;
         adapter = new ArrayAdapter<>(this, android.R.layout.simple_list_item_1);
         picker = new AlertDialog.Builder(this).setTitle("Shared chats")
@@ -569,6 +603,7 @@ public final class MainActivity extends Activity {
     }
 
     private void closePage() {
+        if (handoff != null) { handoff.dismiss(); handoff = null; }
         handler.removeCallbacks(retry);
         pendingPage = null;
         voiceToken = null;
@@ -677,6 +712,7 @@ public final class MainActivity extends Activity {
         super.onPause();
     }
     @Override protected void onDestroy() {
+        if (handoff != null) handoff.dismiss();
         if (web != null) { web.destroy(); web = null; }
         reads.clear();
         workers.shutdownNow();

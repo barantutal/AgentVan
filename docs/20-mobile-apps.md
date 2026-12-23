@@ -45,7 +45,30 @@ In the native apps, open the network menu on iOS or **More** on Android and choo
 
 Chats continue running on their original computer. This feature does not copy projects, move provider sessions or require a central account. Mobile browsers still use a separate page per address.
 
+### Hand off a chat from your phone
+
+Use the native iOS or Android app built from this checkout. Pair both computers with the phone and keep them awake. On each desktop, go to **Settings → Mobile approvals**, select this phone and enable **Allow Continue**. Share the source and destination chat folders and enable **Allow new chats** on the destination.
+
+1. Finish the current turn and resolve queued messages. Open **Switch chat** or **All machines**. On iOS tap **Hand off** beside an idle chat. On Android choose **Hand off a chat…** and select the source chat. Choose another paired computer.
+2. Pick a destination folder, agent and model. Review the message, remove sensitive information and add any missing instructions. The draft contains up to 4,000 characters of conversation excerpts. Attachments, tool logs and provider sessions stay on the original computer.
+3. For text alone, tap **Start on destination** on iOS or **Start** on Android. Read-only chats stay read-only. Other handoffs start in Ask mode.
+4. To include code instead, enable **Allow Git handoff** on both folders for this phone before starting. Select **Review Git changes**, inspect the entire diff and confirm the named destination. Tap **Apply and start**. Both folders must be Git roots at the same commit and the destination must be clean. [Git handoff limits and permissions](guide.md#transfer-git-changes) apply. Read-only chats support text only.
+
+The original chat stays available. The app opens the new chat on the destination. If prompted about unsaved work, cancelling the switch leaves the new chat running. No handoff is queued for offline delivery. If a response is lost, check the destination before retrying. A confirmed Git transfer stays applied even if launching the agent fails. A retry in the same form reuses the chat request and skips an already confirmed patch.
+
 ### Multi-machine verification
+
+Run the native handoff checks from the repository root with Swift on macOS and JDK 17.
+
+```sh
+mkdir -p out
+swiftc apps/ios/HandoffFlow.swift apps/ios/tests/HandoffTests.swift -o out/handoff-tests
+out/handoff-tests
+javac -d out/handoff-java apps/android/src/main/java/app/agentvan/mobile/HandoffChecks.java apps/android/tests/HandoffTests.java
+java -ea -cp out/handoff-java app.agentvan.mobile.HandoffTests
+```
+
+On both platforms, transfer a reviewed message between disposable shared folders. Confirm the source is unchanged, the message arrives only on the chosen host and an unsaved draft triggers the switch warning. Repeat after revoking Continue. Preview a Git diff, edit the source again, then verify the old preview cannot be applied. Prepare a fresh preview and check the destination working tree after a successful transfer.
 
 Pair two computers with different shared folders. Check that identical chat titles open on the correct host, the filter selects only that host, and the widget totals include both. Queue an offline message and cancel a switch. Reconnect and verify one delivery. Put one host to sleep, answer a question on the other, then revoke a grant and confirm its rows disappear. Disconnect one host and relaunch to verify the other still opens without pairing. On a physical iPhone, test push taps from each host with the updated relay.
 

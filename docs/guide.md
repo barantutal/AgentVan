@@ -226,6 +226,8 @@ Use **Forget** to remove a local pairing. Revoke the corresponding device on the
 
 ### Cross-machine handoff
 
+To start from iOS or Android, see [Hand off a chat from your phone](20-mobile-apps.md#hand-off-a-chat-from-your-phone). Each host needs a separate pairing with the phone.
+
 Use the desktop app to continue a task on this computer, on a paired computer or between two paired computers. Update AgentVan on the participating machines and check that the destination already has the right checkout. Remote machines need **Allow Continue**. On a remote destination, enable **Allow new chats** for the project folder as well.
 
 1. Finish or stop the current turn and resolve any queued messages. In a local chat, open **Handoff → Continue on another machine**. In **Machines**, use the machines icon beside a local chat or open a remote chat and select **Continue on another machine**.
