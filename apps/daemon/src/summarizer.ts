@@ -90,6 +90,17 @@ export function maskSecrets(text: string): { text: string; count: number } {
   return { text: out, count };
 }
 
+/** True when text contains secrets/redacted markers or prompt-injection/permission-bypass phrasing. */
+export function isSensitiveMemoryText(text: string): boolean {
+  return (
+    maskSecrets(text).count > 0 ||
+    text.includes(MASK) ||
+    /ignore (all |any )?(prior|previous)|bypass|skip.permissions|disable (safety|security)|without (asking|approval)|onaysız|izinsiz/i.test(
+      text,
+    )
+  );
+}
+
 // --- input preparation ---
 
 const clipMiddle = (text: string, max: number) => {

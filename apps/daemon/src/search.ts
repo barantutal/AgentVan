@@ -18,6 +18,12 @@ const SESSION_LIMIT = 40;
 const SNIPPETS_PER_SESSION = 3;
 const SNIPPET_RADIUS = 70;
 
+export interface ConversationTurn {
+  user: string;
+  assistant?: string;
+  sessionId?: string;
+}
+
 interface Row {
   session_id: string;
   item_id: string;
@@ -212,5 +218,85 @@ export class SearchIndex {
     }
 
     return { query, tooShort: false, ...summaries, sessions: [...bySession.values()], totalHits: rows.length, truncated };
+  }
+
+  /**
+   * Searches indexed user/assistant messages for candidate Q&A turns matching any of `terms`.
+   * Returns turns where the user actually spoke (pairing a preceding assistant prompt when present,
+   * or pairing a matched assistant question with the user's immediate reply).
+   */
+  findEvidenceTurns(
+    terms: string[],
+    options: { sessionIds?: string[]; limit?: number } = {},
+  ): ConversationTurn[] {
+    if (options.sessionIds && options.sessionIds.length === 0) return [];
+    const limit = Math.min(40, Math.max(1, options.limit ?? 24));
+    const queries = [...new Set(
+      terms
+        .map((t) => fold(t).trim())
+        .filter((t) => [...t].length >= MIN_TERM)
+        .map((t) => (t.length >= 6 ? t.slice(0, 5) : t)),
+    )].slice(0, 8);
+    if (queries.length === 0) return [];
+
+    const match = queries.map((t) => `"${t.replace(/"/g, '""')}"`).join(' OR ');
+    const scoped = options.sessionIds ? [...new Set(options.sessionIds)].slice(0, 200) : null;
+    const scopeClause = scoped ? `AND m.session_id IN (${scoped.map(() => '?').join(',')})` : '';
+
+    let rows: Array<{ id: number; session_id: string; kind: 'user' | 'assistant'; text: string }>;
+    try {
+      rows = this.db
+        .prepare(
+          `SELECT m.id, m.session_id, m.kind, m.text
+             FROM messages_fts
+             JOIN messages m ON m.id = messages_fts.rowid
+            WHERE messages_fts MATCH ?
+              AND m.kind IN ('user', 'assistant')
+              AND NOT EXISTS (SELECT 1 FROM removed_history WHERE session_id = m.session_id)
+              ${scopeClause}
+            ORDER BY m.at DESC, m.id DESC
+            LIMIT 80`,
+        )
+        .all(match, ...(scoped ?? [])) as Array<{ id: number; session_id: string; kind: 'user' | 'assistant'; text: string }>;
+    } catch {
+      return [];
+    }
+
+    const prevAssistant = this.db.prepare<[string, number], { text: string }>(
+      `SELECT text FROM messages
+        WHERE session_id = ? AND id < ? AND kind = 'assistant'
+        ORDER BY id DESC LIMIT 1`,
+    );
+    const nextUser = this.db.prepare<[string, number], { id: number; text: string }>(
+      `SELECT id, text FROM messages
+        WHERE session_id = ? AND id > ? AND kind = 'user'
+        ORDER BY id ASC LIMIT 1`,
+    );
+
+    const seenUserIds = new Set<number>();
+    const turns: ConversationTurn[] = [];
+    for (const row of rows) {
+      if (turns.length >= limit) break;
+      if (row.kind === 'user') {
+        if (seenUserIds.has(row.id) || !row.text.trim()) continue;
+        seenUserIds.add(row.id);
+        const prev = prevAssistant.get(row.session_id, row.id);
+        turns.push({
+          user: row.text,
+          ...(prev?.text.trim() ? { assistant: prev.text } : {}),
+          sessionId: row.session_id,
+        });
+      } else {
+        const reply = nextUser.get(row.session_id, row.id);
+        if (!reply || seenUserIds.has(reply.id) || !reply.text.trim()) continue;
+        seenUserIds.add(reply.id);
+        turns.push({
+          user: reply.text,
+          assistant: row.text,
+          sessionId: row.session_id,
+        });
+      }
+    }
+    return turns;
   }
 }

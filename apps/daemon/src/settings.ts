@@ -10,6 +10,7 @@ import {
   DEFAULT_LAUNCH_MODEL,
   DEFAULT_LAUNCH_PERMISSION_MODE,
   DEFAULT_LAUNCH_PROFILE,
+  DEFAULT_MEMORY_APPROVAL_MODE,
   DEFAULT_MEMORY_AUTO_EXTRACT,
   DEFAULT_SUMMARY_AUTO,
   DEFAULT_SUMMARY_IDLE_MINUTES,
@@ -25,6 +26,8 @@ import {
   type GeminiApiKeySource,
   MAX_ACTIVE_TAB_WINDOW_MINUTES,
   MAX_SUMMARY_IDLE_MINUTES,
+  MEMORY_APPROVAL_MODES,
+  type MemoryApprovalMode,
   MIN_ACTIVE_TAB_WINDOW_MINUTES,
   MIN_SUMMARY_IDLE_MINUTES,
   MODEL_CHOICES,
@@ -44,6 +47,7 @@ const KEY = {
   notifyAttention: 'setting:notify_attention',
   notifyDone: 'setting:notify_done',
   memoryRequireApproval: 'setting:memory_require_approval',
+  memoryApprovalMode: 'setting:memory_approval_mode',
   summaryAuto: 'setting:summary_auto',
   summaryProvider: 'setting:summary_provider',
   summaryModel: 'setting:summary_model',
@@ -85,6 +89,9 @@ export const isModel = oneOf(MODEL_CHOICES);
 export const isEffort = oneOf(EFFORT_CHOICES);
 export function isSummaryProvider(value: unknown): value is SummaryProvider {
   return typeof value === 'string' && (SUMMARY_PROVIDERS as readonly string[]).includes(value);
+}
+export function isMemoryApprovalMode(value: unknown): value is MemoryApprovalMode {
+  return typeof value === 'string' && (MEMORY_APPROVAL_MODES as readonly string[]).includes(value);
 }
 export function isSummaryModel(value: unknown): value is string {
   return typeof value === 'string' && value.trim().length <= 120 && !/[\r\n\0]/.test(value);
@@ -206,13 +213,21 @@ export class Settings {
         : DEFAULT_SUMMARY_MODEL;
     const defaultAutoExtract = this.defaults.memoryAutoExtract ?? DEFAULT_MEMORY_AUTO_EXTRACT;
     const gemini = this.resolveGeminiApiKey();
+    const rawApprovalMode = this.read(KEY.memoryApprovalMode);
+    const legacyRequireApproval = this.flag('memoryRequireApproval', true);
+    const memoryApprovalMode: MemoryApprovalMode = isMemoryApprovalMode(rawApprovalMode)
+      ? rawApprovalMode
+      : legacyRequireApproval
+        ? DEFAULT_MEMORY_APPROVAL_MODE
+        : 'auto';
     return {
       handoffModel: isModel(model) ? model : DEFAULT_HANDOFF_MODEL,
       handoffEffort: isEffort(effort) ? effort : DEFAULT_HANDOFF_EFFORT,
       // Notifications and memory approval are on unless turned off.
       notifyAttention: this.flag('notifyAttention', true),
       notifyDone: this.flag('notifyDone', true),
-      memoryRequireApproval: this.flag('memoryRequireApproval', true),
+      memoryRequireApproval: memoryApprovalMode !== 'auto',
+      memoryApprovalMode,
       summaryAuto: this.flag('summaryAuto', defaultSummaryAuto),
       summaryProvider: isSummaryProvider(rawProvider) ? rawProvider : DEFAULT_SUMMARY_PROVIDER,
       summaryModel: rawSummaryModel !== null && isSummaryModel(rawSummaryModel) ? rawSummaryModel.trim() : defaultSummaryModel,
@@ -241,6 +256,9 @@ export class Settings {
     }
     if (change.summaryProvider !== undefined && !isSummaryProvider(change.summaryProvider)) {
       throw new SettingsError('Unknown summary provider.');
+    }
+    if (change.memoryApprovalMode !== undefined && !isMemoryApprovalMode(change.memoryApprovalMode)) {
+      throw new SettingsError('Unknown memory approval mode.');
     }
     if (change.summaryModel !== undefined && !isSummaryModel(change.summaryModel)) {
       throw new SettingsError('Invalid summary model.');
@@ -275,6 +293,12 @@ export class Settings {
     if (typeof change.handoffEffort === 'string') write.run(KEY.handoffEffort, change.handoffEffort);
     for (const flag of FLAGS) {
       if (typeof change[flag] === 'boolean') write.run(KEY[flag], change[flag] ? '1' : '0');
+    }
+    if (typeof change.memoryApprovalMode === 'string') {
+      write.run(KEY.memoryApprovalMode, change.memoryApprovalMode);
+      write.run(KEY.memoryRequireApproval, change.memoryApprovalMode === 'auto' ? '0' : '1');
+    } else if (typeof change.memoryRequireApproval === 'boolean') {
+      write.run(KEY.memoryApprovalMode, change.memoryRequireApproval ? 'always' : 'auto');
     }
     if (typeof change.summaryProvider === 'string') write.run(KEY.summaryProvider, change.summaryProvider);
     if (typeof change.summaryModel === 'string') write.run(KEY.summaryModel, change.summaryModel.trim());

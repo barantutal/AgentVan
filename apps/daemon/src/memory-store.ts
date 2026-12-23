@@ -959,12 +959,16 @@ export class MemoryStore {
   /** Prepare the exact bytes before writing, so even interrupted batches can be recovered. */
   private reviewTarget(item: ReviewResult): string {
     const proposal = this.require(item.id, ['inbox']);
-    if (proposal.scope === 'global' || proposal.proposal?.action === 'archive') throw new MemoryError('Manual review required.');
+    const globalBehavioral =
+      proposal.scope === 'global' && (proposal.type === 'feedback' || proposal.type === 'project');
+    if (globalBehavioral || proposal.proposal?.action === 'archive') throw new MemoryError('Manual review required.');
     const previous = this.read(proposal.scope, 'active', proposal.name);
     const fields = { name: proposal.name, type: proposal.type as MemoryType,
       description: item.edits?.description ?? proposal.description, body: item.edits?.body ?? proposal.body };
     validateFields(fields, true);
-    if (proposal.proposal?.action === 'update' ? !previous || previous.type !== fields.type || previous.body !== fields.body : previous) {
+    if (proposal.proposal?.action === 'update'
+      ? !previous || previous.type !== fields.type || (fields.type === 'feedback' && previous.body !== fields.body)
+      : previous) {
       throw new MemoryError('Manual review required.');
     }
     return renderMemory(fields.name, fields.description, {
@@ -984,7 +988,7 @@ export class MemoryStore {
         const { item, before, active } = entry;
         if (item.state !== (undo ? 'applied' : 'ready')) continue;
         const key = this.parseId(item.id);
-        if (!key || key.status !== 'inbox' || key.scope === 'global') throw new MemoryError('Invalid review target.');
+        if (!key || key.status !== 'inbox') throw new MemoryError('Invalid review target.');
         const target = item.id.replace('/inbox/', '/active/');
         if (this.reviewSource(item.id) !== (undo ? null : before) ||
             this.reviewSource(target) !== (undo ? entry.after : active)) {

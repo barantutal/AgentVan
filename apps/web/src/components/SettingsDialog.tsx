@@ -6,6 +6,7 @@ import {
   MIN_SUMMARY_IDLE_MINUTES,
   MODEL_CHOICES,
   type AgentStatusDTO,
+  type MemoryApprovalMode,
   type SettingsDTO,
   type SettingsUpdateRequest,
   type SummaryProvider,
@@ -52,6 +53,26 @@ const SUMMARY_PROVIDER_LABELS: ReadonlyArray<{ value: SummaryProvider; label: st
   { value: 'codex', label: 'OpenAI Codex' },
   { value: 'gemini', label: 'Google Gemini CLI' },
   { value: 'antigravity', label: 'Antigravity' },
+];
+
+const MEMORY_APPROVAL_OPTIONS: ReadonlyArray<{ value: MemoryApprovalMode; label: string; description: string }> = [
+  {
+    value: 'always',
+    label: 'Always review in queue',
+    description: 'All additions, edits and deletions from agents and session extraction wait in the review queue.',
+  },
+  {
+    value: 'confident',
+    label: 'Auto-apply when confident (recommended)',
+    description:
+      'Clearly confirmed, low-risk facts and project context apply immediately. Updates to existing memories, global behavioral rules, deletions and uncertain items still wait in the review queue.',
+  },
+  {
+    value: 'auto',
+    label: 'Auto-apply all changes',
+    description:
+      'All additions, edits and deletions apply immediately without waiting in the review queue; deleted entries are archived and can still be restored.',
+  },
 ];
 
 function geminiKeyStatus(settings: SettingsDTO | null): string {
@@ -651,22 +672,30 @@ export function SettingsDialog({ tab }: { tab: SettingsTab }) {
           </fieldset>
 
           <fieldset className="min-w-0">
-            <legend className="mb-3 text-[13px] font-semibold">Memory</legend>
-            <label className="flex items-center gap-2 text-[13px]">
-              <input
-                type="checkbox"
-                checked={settings?.memoryRequireApproval ?? true}
-                disabled={!settings || saving}
-                onChange={(e) => void update({ memoryRequireApproval: e.target.checked })}
-                className="size-3.5 shrink-0 accent-accent disabled:opacity-60"
-              />
-              Require approval before applying memory changes
-            </label>
-            <p className="mt-1.5 text-[11.5px] leading-snug text-faint">
-              When enabled, additions, edits and deletions from agents and session extraction wait in the review queue.
-              When disabled, they apply to active memory immediately; deleted entries are archived and can still be
-              restored.
-            </p>
+            <legend className="mb-3 text-[13px] font-semibold">Memory approval</legend>
+            <div className="space-y-2.5">
+              {MEMORY_APPROVAL_OPTIONS.map((option) => {
+                const activeMode: MemoryApprovalMode =
+                  settings?.memoryApprovalMode ?? (settings?.memoryRequireApproval === false ? 'auto' : 'always');
+                return (
+                  <label key={option.value} className="flex items-start gap-2.5 text-[13px]">
+                    <input
+                      type="radio"
+                      name="memory-approval-mode"
+                      value={option.value}
+                      checked={activeMode === option.value}
+                      disabled={!settings || saving}
+                      onChange={() => void update({ memoryApprovalMode: option.value })}
+                      className="mt-0.5 size-3.5 shrink-0 accent-accent disabled:opacity-60"
+                    />
+                    <span className="min-w-0">
+                      <span className="block font-medium text-text">{option.label}</span>
+                      <span className="mt-0.5 block text-[11.5px] leading-snug text-faint">{option.description}</span>
+                    </span>
+                  </label>
+                );
+              })}
+            </div>
           </fieldset>
         </div>
 
