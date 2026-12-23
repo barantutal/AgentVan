@@ -13,6 +13,7 @@ import { Icon } from './Icon.tsx';
 import { AgentLogo } from './AgentLogo.tsx';
 import { ProjectPermissions, useProjectPermissions } from './ProjectPermissions.tsx';
 import { ProjectDirectory } from './ProjectDirectory.tsx';
+import { PromptTemplates } from './PromptTemplates.tsx';
 import { ModelPicker, type ModelChoice } from './ModelPicker.tsx';
 import { ChatQuestions, type QuestionDraft } from './ChatQuestions.tsx';
 import { Item } from './TranscriptView.tsx';
@@ -323,7 +324,8 @@ export function ChatView({ id, origin, initialCwd }: { id: string; origin?: Sess
   const disabled = busy || (id ? !online : !connected);
   const canDirect = !!running && chat.status !== 'stopping' && !disabled && !locked && !!text.trim() && !draft.files.length;
   const steerable = agent === 'codex' && (!pending || (pending.tool === 'AskUserQuestion' && pending.blocking === false));
-  const canSend = !!(id || override || project.data) && !legacyAntigravity && available(agent) && !missingSession && !disabled && !running && !locked && (!!message.trim() || !!draft.files.length) && message.length <= 64000 && !!(id || cwd.trim());
+  const ready = !!(id || override || project.data) && !legacyAntigravity && available(agent) && !missingSession && !disabled && !running && !locked && !!(id || cwd.trim());
+  const canSend = (input: string) => ready && (!!input.trim() || !!draft.files.length) && input.length <= 64000;
   useLayoutEffect(() => {
     const el = scroller.current;
     if (el && pinned.current) el.scrollTop = el.scrollHeight;
@@ -377,15 +379,15 @@ export function ChatView({ id, origin, initialCwd }: { id: string; origin?: Sess
   function direct(action: 'queue' | 'steer') {
     if (chat && canDirect) void command({ action, id, turnId: chat.turnId, messageId: crypto.randomUUID(), text });
   }
-  function submit() {
+  function submit(content = message) {
     if (canDirect) return direct('queue');
-    if (!canSend) return;
+    if (!canSend(content)) return;
     if (permission === 'full' && !window.confirm('Allow Codex full access for this turn? It can run commands, change files outside the project and use the network without prompts.')) return;
     if (claudeProfile === 'full' && chat?.claudeProfile !== 'full' &&
         !window.confirm('Enable Full tools for this chat? Configured MCP servers can start processes and connect to services when Claude starts. Use only in trusted projects.')) return;
     if (codexProfile === 'full' && chat?.codexProfile !== 'full' &&
         !window.confirm('Enable Full tools for this Codex chat? Plugins, apps and MCP servers can start processes or access signed-in services. Some tools may run without prompts under their configured policies. Use only in trusted projects.')) return;
-    const prompt = { confirmFull: permission === 'full', turnId: crypto.randomUUID(), text: message, attachments: draft.payload, permission, claudeProfile, codexProfile };
+    const prompt = { confirmFull: permission === 'full', turnId: crypto.randomUUID(), text: content, attachments: draft.payload, permission, claudeProfile, codexProfile };
     const source = origin && { id: origin.session.id, revision: origin.preview.revision,
       mode: fork ? 'fork' as const : 'summary' as const };
     void command(chat ? { action: 'send', id, previous: chat.turnId, ...prompt } :
@@ -502,6 +504,8 @@ export function ChatView({ id, origin, initialCwd }: { id: string; origin?: Sess
           {error && <div role="alert" className="mb-2 text-xs text-error">{error}
             {retry && <button disabled={disabled} className={button} onClick={() => void command(retry)}>Retry</button>}
           </div>}
+          {!id && !origin && <PromptTemplates draft={text} attached={!!draft.files.length} locked={locked}
+            ready={ready} insert={value => { shortcuts.reset(); setText(value); input.current?.focus(); }} start={submit} />}
           <div className={'relative rounded-2xl border bg-bg p-3 shadow-sm transition-colors focus-within:border-accent/70 focus-within:ring-3 focus-within:ring-accent/10 @min-[900px]/chat:p-4 ' + (dragging ? 'border-accent' : 'border-border')}
             onDragOver={e => {
               if (e.dataTransfer.types.includes('Files')) { e.preventDefault(); setDragging(!locked); }
@@ -555,7 +559,7 @@ export function ChatView({ id, origin, initialCwd }: { id: string; origin?: Sess
                   <button className={primary} title="Send when the current turn finishes" disabled={!canDirect} onClick={() => direct('queue')}>Queue</button>
                 </>}
                 {running ? <button className={button} disabled={disabled || chat.status === 'stopping'} onClick={() => void command({ action: 'stop', id, turnId: chat.turnId })}>Stop</button> :
-                  <button disabled={!canSend} onClick={submit} className={primary}>{chat?.status === 'error' ? 'Resume & send' : 'Send'} <span aria-hidden>↑</span></button>}
+                  <button disabled={!canSend(message)} onClick={() => submit()} className={primary}>{chat?.status === 'error' ? 'Resume & send' : 'Send'} <span aria-hidden>↑</span></button>}
               </div>
             </div>
           </div>
