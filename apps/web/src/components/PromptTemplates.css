@@ -1,0 +1,78 @@
+.prompt-templates {
+  --template-accent: var(--accent, var(--lime));
+  margin-bottom: 12px;
+  font-size: 12px;
+  color: var(--muted);
+}
+.template-heading, .template-list, .template-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.template-heading {
+  justify-content: space-between;
+  font-weight: 600;
+}
+.template-list {
+  overflow-x: auto;
+  padding: 3px;
+  margin-inline: -3px;
+}
+.template-actions {
+  flex-wrap: wrap;
+}
+.prompt-templates button {
+  width: auto;
+  flex: none;
+  color: var(--text, #f1f3f7);
+  font: inherit;
+  border: 1px solid var(--border, var(--edge));
+  background: var(--raised, #191d24);
+  padding: 5px 9px;
+  border-radius: 8px;
+}
+.prompt-templates button:disabled {
+  opacity: .5;
+}
+.prompt-templates button:enabled:hover {
+  border-color: var(--template-accent);
+}
+.template-heading button {
+  color: var(--template-accent);
+  background: transparent;
+  border-color: transparent;
+}
+.template-list span {
+  color: var(--template-accent);
+  font-size: .8em;
+  margin-right: 2px;
+}
+.template-editor {
+  display: grid;
+  min-width: 0;
+  gap: 8px;
+  border: 0;
+  margin: 0;
+  padding: 4px 0;
+}
+.prompt-templates .template-editor :is(input, textarea, select) {
+  display: block;
+  width: 100%;
+  min-width: 0;
+  margin: 0;
+  padding: 8px;
+  border: 1px solid var(--border, #343b46);
+  background: var(--bg, #16191f);
+  color: var(--text, #f1f3f7);
+  font: inherit;
+  border-radius: 8px;
+}
+.template-editor [role=alert], .template-editor .template-delete {
+  color: var(--error, #ff9999);
+}
+.task .prompt-templates {
+  font-size: 14px;
+}
+.task .template-editor :is(input, textarea, select) {
+  font-size: 16px;
+}

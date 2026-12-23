@@ -146,6 +146,14 @@ Install with `curl -fsSL https://antigravity.google/cli/install.sh | bash` (shar
 
 ---
 
+## Prompt templates
+
+Open **New chat** or **New session** on desktop, or **New chat** or **New task** on a phone. Choose a project, agent and settings. With an empty prompt and no attachments, tap **▶ Review diff**, **▶ Run tests** or **▶ Git recap** to start immediately. The usual permissions and confirmation prompts still apply.
+
+To preview a template, open **Manage**, select its name and choose **Use in draft**. You can edit the text and add files before sending. To save your own, type a prompt, choose **Save prompt…**, give it a name and select **Save template**. Open **Manage** to edit or delete saved templates.
+
+Templates store only a name and up to 4,000 characters of plain text in this browser or app. They are available across projects on the same origin and do not sync between devices. Keep secrets out of templates. Clearing local site data removes them.
+
 ## Orchestrator Mode
 
 Open **Orchestrator** from the left rail or **the terminal launcher → Open Orchestrator** to coordinate complex Git changes across one or more CLIs:
@@ -394,7 +402,7 @@ On timeout, disconnect or release, the hook returns no decision. A CLI that woul
 **Start a new task.** In desktop **Settings → Mobile approvals**, expand **New tasks** under a trusted phone. Choose a project from recent sessions and click **Allow**. Repeat for each project you want to use. Each phone starts with an empty list. Continue and New tasks are independent.
 
 1. On the phone, tap **Sessions → + New task**. If you just changed access, tap **Refresh choices** or reopen the form.
-2. Choose a project and an installed agent, enter a prompt of up to 4,000 characters and tap **Start task**. AgentVan opens a desktop tab and shows the session on the phone when it connects. Check the desktop for sign-in, project trust or hook review if it takes a while.
+2. Choose a project and an installed agent. Tap a [prompt template](#prompt-templates) to start immediately, or enter a prompt of up to 4,000 characters and tap **Start task**. AgentVan opens a desktop tab and shows the session on the phone when it connects. Check the desktop for sign-in, project trust or hook review if it takes a while.
 3. Codex starts with workspace write and approval on request. It can edit files and run commands inside the sandbox. Claude Code, Gemini CLI and Antigravity start in manual mode. Continue supports all four CLIs. Enable Google tool reviews separately to review supported calls. Some permissions still require the desktop.
 
 Use **Remove** beside a project to prevent future launches. Existing sessions keep running. The folder sets the starting directory. Agent permissions and CLI configuration determine which files and tools it can use.
