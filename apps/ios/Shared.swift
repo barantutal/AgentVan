@@ -43,6 +43,32 @@ func mobileOrigin(_ raw: String) -> URL? {
     return url
 }
 
+struct MachineOverview: Decodable {
+    struct Row: Decodable, Identifiable {
+        let id: UUID
+        let title: String
+        let status: String
+    }
+    let machineId: String
+    let rows: [Row]
+    let working: Int
+    let waiting: Int
+    let requests: [String]
+
+    func change(from old: Self) -> String? {
+        guard machineId == old.machineId else { return nil }
+        if !Set(requests).isSubset(of: old.requests) { return "approval" }
+        let previous = Dictionary(old.rows.map { ($0.id, $0.status) }, uniquingKeysWith: { _, last in last })
+        var result: String?
+        for row in rows where previous[row.id] != row.status {
+            if row.status == "Needs you" { return "approval" }
+            if let before = previous[row.id], ["working", "stopping", "Needs you", "On desktop"].contains(before),
+               ["ready", "stopped", "error"].contains(row.status) { result = row.status }
+        }
+        return result
+    }
+}
+
 // Only accept the desktop's Pair phone QR. Keep the one-time code out of saved settings.
 struct PairingLink {
     let origin: URL

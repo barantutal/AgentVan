@@ -114,7 +114,7 @@ test('registration, rotation, duplicate suppression and revocation', async t => 
   assert.notEqual(db.prepare('SELECT id FROM phones').get().id, channel);
   assert.equal(await post('send', message), 204);
   assert.equal(await post('send', message), 204);
-  assert.deepEqual(calls, [[token, 'approval', ref]]);
+  assert.deepEqual(calls, [[token, 'approval', ref, undefined, db.prepare('SELECT id FROM phones').get().id.slice(0, 32)]]);
   const newToken = 'd'.repeat(64);
   assert.equal(await post('register', { token: newToken }), 204);
   assert.equal(await post('send', { ...message, ref: '0'.repeat(32) }), 204);

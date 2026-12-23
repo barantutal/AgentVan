@@ -3,6 +3,7 @@ import path from 'node:path';
 import cookie from '@fastify/cookie';
 import fastifyStatic from '@fastify/static';
 import Fastify, { type FastifyInstance, type FastifyRequest } from 'fastify';
+import { mobileSnapshot } from '@agentvan/shared';
 import type { MobileSettings, PhoneSession, PhoneState, ProviderUsage } from '@agentvan/shared';
 import type { ServerDeps } from '../server.ts';
 import {
@@ -176,6 +177,15 @@ export async function phoneServer(
         };
       };
 
+      // Inactive machines only need switcher metadata. Never send transcripts, draft keys
+      // or actionable approval payloads to the native overview.
+      api.get('/machine', async req => {
+        const device = identify(req)!;
+        const { rows, working, waiting } = mobileSnapshot(phoneChats(device), Date.now());
+        return { machineId: devices.machineId, rows, working, waiting,
+          requests: approvals.list().filter(a => !a.questions || device.canContinue).map(a => a.id) };
+      });
+
       api.get('/state', async (req): Promise<PhoneState> => {
         const device = identify(req)!;
         const reviews = device.reviews ?? [];
@@ -190,6 +200,7 @@ export async function phoneServer(
           s.watchId = device.watches?.find((w) => w.session === s.id && w.terminal === s.terminalId)?.key;
         const badge = deps.activity ? deps.activity.badge(activityScope(device, sessions), now) : undefined;
         return {
+          machineId: devices.machineId,
           chats: phoneChats(device),
           sharedChatFolders: device.chatProjects?.filter(available).length ?? 0,
           draftKeys: devices.draftKeys(device),

@@ -1381,7 +1381,22 @@ export interface ActivityReadResponse {
   now: number;
 }
 
+export function mobileSnapshot(chats: PhoneChat[], updated: number) {
+  const active = chats.filter(c => !c.archived);
+  return {
+    updated,
+    working: active.filter(c => c.status === 'working').length,
+    // An approval may require the desktop. Counting it grants no decision rights.
+    waiting: active.filter(c => c.status === 'approval').length,
+    rows: active.map(c => ({
+      id: c.id, title: c.title || c.project,
+      status: c.action === 'decide' ? 'Needs you' : c.status === 'approval' ? 'On desktop' : c.status,
+    })),
+  };
+}
+
 export interface PhoneState {
+  machineId?: string;
   chats: PhoneChat[];
   sharedChatFolders?: number;
   iosAlerts?: boolean;

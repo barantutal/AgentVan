@@ -11,6 +11,7 @@ import UserNotifications
 private final class PushDelegate: NSObject, UIApplicationDelegate {
     static weak var connection: Connection?
     static var pendingRef: String?
+    static var pendingPush: (String, String?)?
 
     func application(_ application: UIApplication,
                      didFinishLaunchingWithOptions options: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
@@ -44,8 +45,9 @@ private final class AlertPresenter: NSObject, UNUserNotificationCenterDelegate {
             return
         }
         Task { @MainActor in
-            PushDelegate.pendingRef = ref
-            PushDelegate.connection?.retryIfNeeded(resumed: true)
+            let route = response.notification.request.content.userInfo["route"] as? String
+            if let connection = PushDelegate.connection { connection.receivePush(ref, route: route) }
+            else { PushDelegate.pendingPush = (ref, route) }
             completionHandler()
         }
     }
@@ -59,15 +61,45 @@ private struct Snapshot: Decodable {
     let alert: Alert?
     let iosAlerts: Bool?
     let iosActivity: Bool?
-    struct Row: Decodable, Identifiable {
-        let id: UUID
-        let title: String
-        let status: String
-    }
+    typealias Row = MachineOverview.Row
+    let offline: Bool?
     let rows: [Row]
     let working: Int
     let waiting: Int
     let updated: Double
+}
+
+private final class MachineRequest: NSObject, URLSessionTaskDelegate {
+    func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
+                    newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
+        completionHandler(nil)
+    }
+
+    @MainActor static func read(_ url: URL, store: WKWebsiteDataStore) async throws -> MachineOverview {
+        let cookies = await store.httpCookieStore.allCookies()
+        guard let cookie = cookies.first(where: {
+            $0.name == "__Host-agentvan_phone" && $0.domain == url.host && $0.path == "/" && $0.isSecure
+        }) else { throw URLError(.userAuthenticationRequired) }
+        var request = URLRequest(url: url.appending(path: "api/machine"), timeoutInterval: 7)
+        request.httpShouldHandleCookies = false
+        request.allHTTPHeaderFields = HTTPCookie.requestHeaderFields(with: [cookie])
+        let config = URLSessionConfiguration.ephemeral
+        config.httpCookieStorage = nil
+        config.urlCache = nil
+        let session = URLSession(configuration: config)
+        defer { session.invalidateAndCancel() }
+        let (bytes, response) = try await session.bytes(for: request, delegate: MachineRequest())
+        let status = (response as? HTTPURLResponse)?.statusCode
+        if status == 401 { throw URLError(.userAuthenticationRequired) }
+        if status == 404 { throw URLError(.unsupportedURL) }
+        guard status == 200 else { throw URLError(.badServerResponse) }
+        var data = Data()
+        for try await byte in bytes {
+            guard data.count < 2_000_000 else { throw URLError(.dataLengthExceedsMaximum) }
+            data.append(byte)
+        }
+        return try JSONDecoder().decode(MachineOverview.self, from: data)
+    }
 }
 
 // WebKit retains its handlers. Keep the connection weak so exiting Demo releases its store.
@@ -147,6 +179,12 @@ private final class Connection: NSObject, ObservableObject, WKNavigationDelegate
         if demo {
             loadDemo()
         } else if let saved = UserDefaults.standard.string(forKey: "server"), let url = mobileOrigin(saved) {
+            machines = (defaults.stringArray(forKey: "machines") ?? []).compactMap(mobileOrigin)
+            if machines.isEmpty {
+                defaults.set(saved, forKey: "legacyStore")
+                defaults.set(alertsEnabled, forKey: "alerts." + saved)
+                defaults.removeObject(forKey: "foregroundAlerts")
+            }
             connect(url)
         }
         if !demo {
@@ -155,11 +193,11 @@ private final class Connection: NSObject, ObservableObject, WKNavigationDelegate
             backgroundActivity = ActivityRelay.shared.channel != nil
             liveActivity = ChatActivity.activities.first { $0.attributes.run == nil }
             if origin == nil || !liveActivitiesEnabled { setLiveActivities(false) }
-            if PushRelay.available, UserDefaults.standard.string(forKey: "pushServer") == origin?.absoluteString,
-               origin != nil, let saved = PushRelay.saved {
-                channel = saved
-                pushEnabled = true
+            if let (ref, route) = PushDelegate.pendingPush {
+                PushDelegate.pendingPush = nil
+                receivePush(ref, route: route)
             }
+            if machines.contains(where: { savedChannel($0) != nil }) { UIApplication.shared.registerForRemoteNotifications() }
         }
     }
 
@@ -169,12 +207,163 @@ private final class Connection: NSObject, ObservableObject, WKNavigationDelegate
         web.loadFileURL(demoPage, allowingReadAccessTo: demoPage)
     }
 
+    @Published private(set) var machines: [URL] = []
+    @Published private(set) var others: [URL: MachineOverview] = [:]
+    @Published private(set) var problems: [URL: String] = [:]
+    private var reads: [URL: Task<Void, Never>] = [:]
+    private var nextRead: [URL: Date] = [:]
+    @Published private(set) var offline = false
+    @Published var confirmSwitch = false
+    private var pendingSwitch: (() -> Void)?
+    private var counts: ActivitySummary?
+
+    func leavingPage(_ action: @escaping () -> Void) {
+        let current = web
+        current.evaluateJavaScript("window.agentvanUnsaved?.() ?? !!document.querySelector('textarea')?.value") { [weak self] value, _ in
+            guard let self, current === self.web else { return }
+            if value as? Bool == true {
+                self.pendingSwitch = action
+                self.confirmSwitch = true
+            } else { action() }
+        }
+    }
+
+    func finishSwitch(_ confirmed: Bool) {
+        let action = pendingSwitch
+        pendingSwitch = nil
+        if confirmed { action?() }
+    }
+    private let defaults = UserDefaults.standard
+
+    private func store(for url: URL) -> WKWebsiteDataStore {
+        if defaults.string(forKey: "legacyStore") == url.absoluteString { return .default() }
+        let key = "store." + url.absoluteString
+        let id = defaults.string(forKey: key).flatMap(UUID.init(uuidString:)) ?? UUID()
+        defaults.set(id.uuidString, forKey: key)
+        return WKWebsiteDataStore(forIdentifier: id)
+    }
+
+    private func saveMachines() {
+        defaults.set(machines.map(\.absoluteString), forKey: "machines")
+    }
+
+    private func pushAccount(_ url: URL) -> String? {
+        defaults.string(forKey: "pushServer") == url.absoluteString ? nil : url.absoluteString
+    }
+
+    private func savedChannel(_ url: URL) -> String? {
+        guard PushRelay.available, defaults.bool(forKey: "push." + url.absoluteString) || pushAccount(url) == nil else { return nil }
+        return PushRelay.read(false, server: pushAccount(url))
+    }
+
+    func receivePush(_ ref: String, route: String?) {
+        let candidates = machines.filter { url in
+            guard let key = savedChannel(url) else { return false }
+            return route == nil || PushRelay.route(key) == route
+        }
+        guard candidates.count == 1, let target = candidates.first else {
+            showingChats = true
+            return
+        }
+        if target != origin {
+            showingChats = false
+            leavingPage { [weak self] in
+                self?.connect(target)
+                PushDelegate.pendingRef = ref
+            }
+        } else {
+            PushDelegate.pendingRef = ref
+            retryIfNeeded(resumed: true)
+        }
+    }
+
+    func pollMachines(force: Bool = false) {
+        guard !isDemo else { return }
+        for url in machines where url != origin && reads[url] == nil {
+            if !force && (nextRead[url] ?? .distantPast) > Date() { continue }
+            let storage: WKWebsiteDataStore = store(for: url)
+            reads[url] = Task { [weak self] in
+                let result: Result<MachineOverview, Error>
+                do { result = .success(try await MachineRequest.read(url, store: storage)) }
+                catch { result = .failure(error) }
+                guard !Task.isCancelled, let self, machines.contains(url), url != origin else { return }
+                reads[url] = nil
+                nextRead[url] = Date().addingTimeInterval(8)
+                switch result {
+                case .success(let overview):
+                    if let old = others[url], let kind = overview.change(from: old),
+                       defaults.bool(forKey: "alerts." + url.absoluteString), savedChannel(url) == nil {
+                        notify(kind, from: url)
+                    }
+                    problems[url] = nil
+                    others[url] = overview
+                case .failure(let error):
+                    others[url] = nil
+                    switch (error as? URLError)?.code {
+                    case .userAuthenticationRequired: problems[url] = "Pair again"
+                    case .unsupportedURL: problems[url] = "Update desktop"
+                    default: problems[url] = "Offline"
+                    }
+                    nextRead[url] = Date().addingTimeInterval(20)
+                }
+                publishCounts()
+            }
+        }
+    }
+
+    private func publishCounts(force: Bool = false) {
+        let previous = ActivitySummary.latest
+        guard counts != nil || !others.isEmpty else {
+            if previous != nil { ActivitySummary.latest = nil; WidgetCenter.shared.reloadAllTimelines() }
+            return
+        }
+        let updated = others.isEmpty ? counts?.updated : nil
+        let total = ActivitySummary(updated: updated ?? Date().timeIntervalSince1970 * 1000,
+            working: others.values.reduce(counts?.working ?? 0) { $0 + $1.working },
+            waiting: others.values.reduce(counts?.waiting ?? 0) { $0 + $1.waiting })
+        if force || total.shouldRefresh(previous) {
+            ActivitySummary.latest = total
+            WidgetCenter.shared.reloadAllTimelines()
+        }
+    }
+
     func connect(_ url: URL, pairingPage: URL? = nil) {
         guard !isDemo else { return }
-        origin = url
+        if url != origin {
+            if pushBusy && !pushEnabled { clearPush() }
+            if !machines.contains(url) { machines.append(url); saveMachines() }
+            reads.removeValue(forKey: url)?.cancel()
+            others[url] = nil
+            problems[url] = nil
+            registration?.cancel()
+            PushDelegate.pendingRef = nil
+            web.navigationDelegate = nil
+            web.stopLoading()
+            let config = web.configuration
+            config.websiteDataStore = store(for: url)
+            web = WKWebView(frame: .zero, configuration: config)
+            web.navigationDelegate = self
+            web.isOpaque = false
+            navigation = nil
+            voiceToken = nil
+            rows = []
+            paired = false
+            widgetRequest = nil
+            counts = nil
+            offline = false
+            pushSupported = false
+            pushBusy = false
+            activitySupported = false
+            channel = savedChannel(url)
+            pushEnabled = channel != nil
+            alertsEnabled = defaults.bool(forKey: "alerts." + url.absoluteString)
+            origin = url
+            pollMachines(force: true)
+        }
+        showingChats = false
         pendingPage = pairingPage
         delay = 2
-        UserDefaults.standard.set(url.absoluteString, forKey: "server")
+        defaults.set(url.absoluteString, forKey: "server")
         retry()
     }
 
@@ -192,6 +381,9 @@ private final class Connection: NSObject, ObservableObject, WKNavigationDelegate
     private func unavailable() {
         guard !failed else { return }
         failed = true
+        counts = nil
+        rows = []
+        publishCounts()
         nextRetry = Date().addingTimeInterval(delay)
         delay = min(delay * 2, 30)
     }
@@ -241,9 +433,9 @@ private final class Connection: NSObject, ObservableObject, WKNavigationDelegate
         let granted = try? await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound])
         guard paired, self.origin == origin else { pushBusy = false; return }
         guard granted == true else { notificationDenied = true; pushBusy = false; return }
-        PushRelay.forget()
+        PushRelay.forget(server: pushAccount(origin))
         do {
-            channel = try PushRelay.create()
+            channel = try PushRelay.create(server: pushAccount(origin))
             requestToken()
         } catch { registrationFailed() }
     }
@@ -280,6 +472,9 @@ private final class Connection: NSObject, ObservableObject, WKNavigationDelegate
     }
 
     func receivedToken(_ token: Data) {
+        for url in machines where url != origin || !paired {
+            if let saved = savedChannel(url) { Task { try? await PushRelay.post(saved, token: token) } }
+        }
         guard paired, let origin, let channel, pushSupported else { return }
         registration?.cancel()
         pushBusy = true
@@ -289,7 +484,7 @@ private final class Connection: NSObject, ObservableObject, WKNavigationDelegate
                 guard self.channel == channel, !Task.isCancelled else { return }
                 try await updateDesktop(channel)
                 guard self.channel == channel, !Task.isCancelled else { return }
-                UserDefaults.standard.set(origin.absoluteString, forKey: "pushServer")
+                defaults.set(true, forKey: "push." + origin.absoluteString)
                 pushEnabled = true
                 pushBusy = false
             } catch {
@@ -305,17 +500,17 @@ private final class Connection: NSObject, ObservableObject, WKNavigationDelegate
         pushSupported = false
         pushEnabled = false
         pushBusy = false
-        guard let channel else { return }
+        guard let channel, let origin else { return }
         self.channel = nil
-        UserDefaults.standard.removeObject(forKey: "pushServer")
-        PushRelay.forget()
-        UIApplication.shared.unregisterForRemoteNotifications()
+        PushRelay.forget(server: pushAccount(origin))
+        if pushAccount(origin) == nil { defaults.removeObject(forKey: "pushServer") }
+        defaults.removeObject(forKey: "push." + origin.absoluteString)
+        if !machines.contains(where: { savedChannel($0) != nil }) { UIApplication.shared.unregisterForRemoteNotifications() }
         Task { try? await PushRelay.post(channel) }
     }
 
     func disablePush() async {
         clearPush()
-        UNUserNotificationCenter.current().removeAllDeliveredNotifications()
         pushBusy = true
         defer { pushBusy = false }
         do { try await updateDesktop(nil) } catch { pushError = true }
@@ -362,8 +557,12 @@ private final class Connection: NSObject, ObservableObject, WKNavigationDelegate
         }
     }
 
+    var ownsActivity: Bool {
+        !backgroundActivity || defaults.string(forKey: "activityServer") == origin?.absoluteString
+    }
+
     func disableBackgroundActivity() {
-        guard backgroundActivity else { return }
+        guard backgroundActivity, ownsActivity else { return }
         backgroundActivity = false
         ActivityRelay.shared.stop()
         activityBusy = true
@@ -376,6 +575,7 @@ private final class Connection: NSObject, ObservableObject, WKNavigationDelegate
 
     func setLiveActivities(_ enabled: Bool) {
         guard !isDemo else { return }
+        guard ownsActivity else { return }
         if enabled {
             guard paired else { return }
             guard ActivityAuthorizationInfo().areActivitiesEnabled else {
@@ -431,21 +631,28 @@ private final class Connection: NSObject, ObservableObject, WKNavigationDelegate
             guard self.origin == origin, paired else { return }
             guard granted == true else { notificationDenied = true; return }
         } else {
-            center.removeAllPendingNotificationRequests()
-            center.removeAllDeliveredNotifications()
+            if let origin {
+                center.removePendingNotificationRequests(withIdentifiers: [origin.absoluteString])
+                center.removeDeliveredNotifications(withIdentifiers: [origin.absoluteString])
+            }
         }
         alertsEnabled = enabled
-        UserDefaults.standard.set(enabled, forKey: "foregroundAlerts")
+        if let origin { defaults.set(enabled, forKey: "alerts." + origin.absoluteString) }
     }
 
     private func present(_ alert: Snapshot.Alert?) {
         guard let alert, alert.sequence > lastAlert else { return }
         lastAlert = alert.sequence
         guard alertsEnabled, !pushEnabled, UIApplication.shared.applicationState == .active else { return }
+        if let origin { notify(alert.kind, from: origin) }
+    }
+
+    private func notify(_ kind: String, from url: URL) {
+        guard UIApplication.shared.applicationState == .active else { return }
         let content = UNMutableNotificationContent()
         content.title = "AgentVan"
         content.sound = .default
-        switch alert.kind {
+        switch kind {
         case "approval": content.body = "An agent is waiting for permission."
         case "question": content.body = "An agent has a question."
         case "ready": content.body = "An agent finished a turn."
@@ -453,7 +660,7 @@ private final class Connection: NSObject, ObservableObject, WKNavigationDelegate
         case "error": content.body = "An agent encountered an error."
         default: return
         }
-        UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: "activity", content: content, trigger: nil),
+        UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: url.absoluteString, content: content, trigger: nil),
                                                  withCompletionHandler: nil)
     }
 
@@ -464,31 +671,33 @@ private final class Connection: NSObject, ObservableObject, WKNavigationDelegate
         paired = false
         lastAlert = 0
         alertsEnabled = false
-        UserDefaults.standard.removeObject(forKey: "foregroundAlerts")
-        UNUserNotificationCenter.current().removeAllPendingNotificationRequests()
-        UNUserNotificationCenter.current().removeAllDeliveredNotifications()
+        if let origin {
+            defaults.removeObject(forKey: "alerts." + origin.absoluteString)
+            UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: [origin.absoluteString])
+        }
     }
 
     func disconnect() {
-        guard !isDemo else { return }
-        web.stopLoading()
-        navigation = nil
-        pendingPage = nil
+        guard !isDemo, let url = origin else { return }
         clearPairing()
+        offline = false
+        web.stopLoading()
         web.navigationDelegate = nil
-        web.loadHTMLString("", baseURL: nil)
+        navigation = nil
         voiceToken = nil
-        origin = nil
         rows = []
+        counts = nil
         showingChats = false
-        UserDefaults.standard.removeObject(forKey: "server")
-        ActivitySummary.latest = nil
-        WidgetCenter.shared.reloadAllTimelines()
-        let store = web.configuration.websiteDataStore
-        web = WKWebView(frame: .zero, configuration: web.configuration)
-        web.navigationDelegate = self
-        web.isOpaque = false
-        store.removeData(ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(), modifiedSince: .distantPast) {}
+        machines.removeAll { $0 == url }
+        saveMachines()
+        origin = nil
+        defaults.removeObject(forKey: "server")
+        let storage = web.configuration.websiteDataStore
+        defaults.removeObject(forKey: "store." + url.absoluteString)
+        if defaults.string(forKey: "legacyStore") == url.absoluteString { defaults.removeObject(forKey: "legacyStore") }
+        storage.removeData(ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(), modifiedSince: .distantPast) {}
+        if let next = machines.first { connect(next) }
+        publishCounts(force: true)
     }
 
     func dictate() async {
@@ -510,6 +719,10 @@ private final class Connection: NSObject, ObservableObject, WKNavigationDelegate
     func openWidget() {
         guard !isDemo, origin != nil else { return }
         rows = []
+        others = [:]
+        for task in reads.values { task.cancel() }
+        reads.removeAll()
+        pollMachines(force: true)
         widgetRequest = Date().timeIntervalSince1970 * 1000
         showingChats = true
         retryIfNeeded(resumed: true)
@@ -517,34 +730,40 @@ private final class Connection: NSObject, ObservableObject, WKNavigationDelegate
     }
 
     func refresh() async {
+        pollMachines()
         let origin = self.origin
+        let page = web
         guard !failed, isDemo || (origin != nil && web.url?.host == origin?.host) else { return }
         let result = try? await web.evaluateJavaScript("JSON.stringify(window.agentvanSnapshot)")
-        guard self.origin == origin, let text = result as? String else { return }
+        guard self.origin == origin, page === web, let text = result as? String else { return }
         // Demo snapshots drive only the chat switcher, never the shared widget.
         if isDemo {
             rows = (try? JSONDecoder().decode(Snapshot.self, from: Data(text.utf8)))?.rows ?? []
             return
         }
-        let previous = ActivitySummary.latest
         if text == "null" {
             widgetRequest = nil
             if paired || alertsEnabled || pushEnabled || liveActivitiesEnabled { clearPairing() }
             rows = []
-            if previous != nil {
-                ActivitySummary.latest = nil
-                WidgetCenter.shared.reloadAllTimelines()
-            }
+            counts = nil
+            publishCounts()
             return
         }
         guard let state = try? JSONDecoder().decode(Snapshot.self, from: Data(text.utf8)) else { return }
+        offline = state.offline == true
+        if offline {
+            counts = nil
+            rows = []
+            publishCounts()
+            return
+        }
         let requested = widgetRequest != nil
         if let since = widgetRequest, state.updated < since { return }
         widgetRequest = nil
         pushSupported = PushRelay.available && state.iosAlerts != nil
         if #available(iOS 17.2, *) {
             activitySupported = PushRelay.available && state.iosActivity != nil
-            if backgroundActivity && !activityBusy && state.iosActivity == false &&
+            if backgroundActivity && ownsActivity && !activityBusy && state.iosActivity == false &&
                 state.updated > enrolledAt.addingTimeInterval(8).timeIntervalSince1970 * 1000 {
                 backgroundActivity = false
                 ActivityRelay.shared.stop()
@@ -562,14 +781,21 @@ private final class Connection: NSObject, ObservableObject, WKNavigationDelegate
         present(state.alert)
         rows = state.rows
         let summary = ActivitySummary(updated: state.updated, working: state.working, waiting: state.waiting)
-        if requested || summary.shouldRefresh(previous) {
-            ActivitySummary.latest = summary
-            WidgetCenter.shared.reloadAllTimelines()
-        }
-        await syncLiveActivity(summary)
+        counts = summary
+        publishCounts(force: requested)
+        if others.isEmpty { await syncLiveActivity(summary) }
+        else if let total = ActivitySummary.latest { await syncLiveActivity(total) }
     }
 
-    func open(_ id: UUID) {
+    func open(_ id: UUID, on machine: URL? = nil) {
+        if let machine, machine != origin {
+            guard others[machine]?.rows.contains(where: { $0.id == id }) == true else { return }
+            showingChats = false
+            leavingPage { [weak self] in
+                self?.connect(machine, pairingPage: URL(string: machine.absoluteString + "/#chat=" + id.uuidString.lowercased()))
+            }
+            return
+        }
         showingChats = false
         web.evaluateJavaScript("location.hash = 'chat=\(id.uuidString.lowercased())'", completionHandler: nil)
     }
@@ -633,6 +859,10 @@ private struct HelpLinks: View {
     }
 }
 
+private extension URL {
+    var machineName: String { (host ?? "") + (port.map { ":" + String($0) } ?? "") }
+}
+
 private struct Home: View {
     @StateObject private var connection: Connection
     let toggleDemo: () -> Void
@@ -652,6 +882,85 @@ private struct Home: View {
     @State private var manual = false
     @State private var scanning = false
     @State private var scanError = ""
+    @State private var adding = false
+    @State private var filter: URL?
+
+    private func addMachine() {
+        manual = false
+        scanError = ""
+        server = ""
+        connection.leavingPage { adding = true }
+    }
+
+    private func choose(_ url: URL, page: URL? = nil) {
+        if adding || connection.origin == nil {
+            adding = false
+            connection.connect(url, pairingPage: page)
+        } else {
+            connection.showingChats = false
+            if connection.origin != url { connection.leavingPage { connection.connect(url) } }
+        }
+    }
+
+    private func chatRows(_ rows: [Snapshot.Row], machine: URL?) -> some View {
+        ForEach(rows.filter { query.isEmpty || $0.title.localizedCaseInsensitiveContains(query) }) { row in
+            Button { connection.open(row.id, on: machine) } label: {
+                VStack(alignment: .leading) {
+                    Text(row.title).foregroundStyle(.primary).lineLimit(2)
+                    Text(row.status.capitalized).font(.caption).foregroundStyle(.secondary)
+                }
+            }
+        }
+    }
+
+    private var switcher: some View {
+        NavigationStack {
+            List {
+                if connection.isDemo { chatRows(connection.rows, machine: nil) }
+                else {
+                    if connection.machines.count > 1 {
+                        Picker("Show", selection: $filter) {
+                            Text("All machines").tag(URL?.none)
+                            ForEach(connection.machines, id: \.self) { url in
+                                Text(url.machineName).tag(Optional(url))
+                            }
+                        }
+                    }
+                    ForEach(connection.machines.filter { filter == nil || filter == $0 }, id: \.self) { url in
+                        let current = url == connection.origin
+                        let remote = connection.others[url]
+                        let rows = current ? connection.rows : remote?.rows ?? []
+                        let status = current ? (connection.failed || connection.offline ? "Offline" : connection.paired ? "Selected" : "Connecting or unpaired") :
+                            connection.problems[url] ?? (remote == nil ? "Syncing…" : "Online")
+                        Section {
+                            Button { choose(url) } label: {
+                                HStack {
+                                    Label(url.machineName, systemImage: current ? "checkmark.circle.fill" : "desktopcomputer")
+                                    Spacer()
+                                    Text(status).font(.caption).foregroundStyle(.secondary)
+                                }
+                            }
+                            if rows.isEmpty && (current ? connection.paired : remote != nil) {
+                                Text("No shared chats").foregroundStyle(.secondary)
+                            }
+                            chatRows(rows, machine: url)
+                        }
+                    }
+                }
+            }
+            .searchable(text: $query)
+            .navigationTitle("Shared chats")
+            .toolbar {
+                if !connection.isDemo {
+                    ToolbarItem(placement: .topBarLeading) {
+                        Button("Add machine", systemImage: "plus") { connection.showingChats = false; addMachine() }
+                    }
+                }
+                ToolbarItem(placement: .topBarTrailing) { Button("Done") { connection.showingChats = false } }
+            }
+        }
+        .onDisappear { query = ""; filter = nil }
+    }
 
     private func scan() async {
         scanError = ""
@@ -675,12 +984,12 @@ private struct Home: View {
             scanError = "Use the Pair phone QR code from AgentVan on your computer."
             return
         }
-        connection.connect(link.origin, pairingPage: link.page)
+        choose(link.origin, page: link.page)
     }
 
     var body: some View {
         NavigationStack {
-            if connection.isDemo || connection.origin != nil {
+            if !adding && (connection.isDemo || connection.origin != nil) {
                 Group {
                     if connection.isDemo && connection.failed {
                         ContentUnavailableView {
@@ -698,7 +1007,7 @@ private struct Home: View {
                             Button("Disconnect", role: .destructive) { confirm = true }
                         }
                     } else {
-                        PhoneView(web: connection.web)
+                        PhoneView(web: connection.web).id(ObjectIdentifier(connection.web))
                     }
                 }
                 .navigationBarTitleDisplayMode(.inline)
@@ -709,6 +1018,12 @@ private struct Home: View {
                                 await connection.refresh()
                                 connection.showingChats = true
                             }
+                        }
+                    }
+                    if connection.machines.count > 1 {
+                        ToolbarItem(placement: .principal) {
+                            Button(connection.origin?.machineName ?? "Machines") { connection.showingChats = true }
+                                .font(.caption.bold()).lineLimit(1)
                         }
                     }
                     if connection.isDemo {
@@ -724,17 +1039,19 @@ private struct Home: View {
                             Button("Exit Demo", action: toggleDemo)
                         } else {
                             Menu {
-                                Text(connection.origin?.host ?? "")
+                                Text(connection.origin?.machineName ?? "")
+                                Button("All machines", systemImage: "desktopcomputer") { connection.showingChats = true }
+                                Button("Add machine", systemImage: "plus") { addMachine() }
                                 Toggle("Haptic feedback", isOn: $hapticFeedback)
                                 if connection.paired {
                                     Toggle("Live Activities", isOn: Binding(get: { connection.liveActivitiesEnabled },
-                                        set: connection.setLiveActivities))
+                                        set: connection.setLiveActivities)).disabled(!connection.ownsActivity)
                                     if connection.liveActivitiesEnabled && (connection.activitySupported || connection.backgroundActivity) {
                                         Toggle("Background Live Activities", isOn: Binding(get: { connection.backgroundActivity },
                                             set: { value in
                                                 if value { activityConsent = true }
                                                 else { connection.disableBackgroundActivity() }
-                                            })).disabled(connection.activityBusy)
+                                            })).disabled(connection.activityBusy || !connection.ownsActivity)
                                     }
                                     if connection.pushSupported || connection.pushEnabled {
                                         Toggle("Push notifications", isOn: Binding(get: { connection.pushEnabled },
@@ -799,38 +1116,18 @@ private struct Home: View {
                     set: { if !$0 { connection.voiceToken = nil } })) {
                     VoiceInput(insert: connection.insert)
                 }
-                .alert("Disconnect this phone?", isPresented: $confirm) {
+                .alert("Disconnect " + (connection.origin?.machineName ?? "machine") + "?", isPresented: $confirm) {
                     Button("Disconnect", role: .destructive) { connection.disconnect() }
                     Button("Cancel", role: .cancel) {}
-                } message: { Text("Local pairing, drafts and outbox will be cleared. Revoke this device on desktop too.") }
-                .sheet(isPresented: $connection.showingChats) {
-                    NavigationStack {
-                        List(connection.rows.filter { query.isEmpty || $0.title.localizedCaseInsensitiveContains(query) }) { row in
-                            Button { connection.open(row.id) } label: {
-                                VStack(alignment: .leading) {
-                                    Text(row.title).foregroundStyle(.primary).lineLimit(2)
-                                    Text(row.status.capitalized).font(.caption).foregroundStyle(.secondary)
-                                }
-                            }
-                        }
-                        .overlay {
-                            if connection.widgetRequest != nil {
-                                ProgressView("Syncing… Check Tailscale if this takes a while.")
-                            } else if connection.rows.isEmpty {
-                                Text(connection.isDemo ? "Loading demo chats…" : "Pair and share a chat folder on desktop.")
-                            }
-                        }
-                        .searchable(text: $query)
-                        .navigationTitle("Shared chats")
-                        .toolbar { Button("Done") { connection.showingChats = false } }
-                    }
-                }
+                } message: { Text("Only this machine’s local pairing, drafts and outbox will be cleared. Revoke this device on desktop too.") }
+                .sheet(isPresented: $connection.showingChats) { switcher }
             } else {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 20) {
                         VStack(alignment: .leading, spacing: 12) {
                             Image("AgentVan").resizable().frame(width: 72, height: 72).accessibilityHidden(true)
-                            Text("Connect to AgentVan").font(.largeTitle.bold())
+                            if adding { Button("Cancel") { adding = false } }
+                            Text(adding ? "Add machine" : "Connect to AgentVan").font(.largeTitle.bold())
                         }
                         VStack(alignment: .leading, spacing: 16) {
                             Label("Join the same Tailscale network on both devices.", systemImage: "1.circle.fill")
@@ -853,12 +1150,12 @@ private struct Home: View {
                                     .keyboardType(.URL).textInputAutocapitalization(.never).autocorrectionDisabled()
                                     .textFieldStyle(.roundedBorder)
                                 Button("Continue to pairing") {
-                                    if let url = mobileOrigin(server) { connection.connect(url) }
+                                    if let url = mobileOrigin(server) { choose(url) }
                                 }.disabled(mobileOrigin(server) == nil)
                             }.padding(.top, 12)
                         }
                         Divider()
-                        VStack(spacing: 10) {
+                        if !adding {
                             Button(action: toggleDemo) {
                                 Label("Try Demo", systemImage: "play.circle")
                                     .font(.headline).frame(maxWidth: .infinity)
@@ -880,8 +1177,15 @@ private struct Home: View {
                 }
             }
         }
+        .alert("Switch machines?", isPresented: $connection.confirmSwitch) {
+            Button("Switch", role: .destructive) { connection.finishSwitch(true) }
+            Button("Cancel", role: .cancel) { connection.finishSwitch(false) }
+        } message: {
+            Text("Unsaved drafts, attachments and offline messages on this machine will be lost.")
+        }
         .task(id: phase) {
             if phase == .active {
+                connection.pollMachines(force: true)
                 await connection.checkPermission()
                 connection.retryIfNeeded(resumed: true)
             }

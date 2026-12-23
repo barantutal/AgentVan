@@ -33,6 +33,22 @@ After pairing, the desktop highlights the new phone and opens **Chats**. Choose 
 
 Tap **Switch chat** to open a shared conversation. Widget counts reflect the last successful foreground sync. **Needs you** counts shared chats awaiting a decision, including those marked **On desktop**. After 15 minutes, the widget replaces the counts with **Tap to refresh**. System scheduling can delay that change. Tap to open AgentVan and request a fresh status before displaying shared chats. The app handles network access and keeps pairing credentials out of the widget. Use a separately paired phone browser or installed web app for Web Push.
 
+## Use multiple machines
+
+In the native apps, open the network menu on iOS or **More** on Android and choose **Add machine**. Pair each computer separately. Existing installations keep their saved connection. Use distinct Tailscale hostnames. Android shares cookies across ports on a host and refuses a second port for the same name.
+
+- **Switch chat** opens shared chats grouped by machine. Use the filter to narrow the list. Select a machine to open its home and start a new chat there, or tap a chat to open it on its own computer. A sleeping computer does not block other machines.
+- The phone reads the other computers’ shared chat titles and status while the app is in the foreground. Update each desktop for the combined list. Older desktops can still be opened directly. Widgets show the last combined counts from reachable machines. The widget never receives machine names, cookies or chat titles.
+- Enable alerts separately on each machine. Foreground alerts compare snapshots, so short transitions between polls can be missed. iOS push uses a separate channel per computer. The updated relay adds an opaque routing hint to notifications. With an older relay and multiple push channels, tapping opens the picker. Background Live Activities remain tied to the computer that enabled them.
+- Switching loads a new phone page. Enable **Save text drafts** separately where needed. Attachments, form answers and the offline outbox stay in memory and are discarded on switch. The updated phone page warns before leaving with pending edits. Finish sending before switching.
+- **Disconnect** removes the selected machine locally. Revoke that phone on the corresponding desktop too. Folder grants, approvals and permission modes remain local to each computer.
+
+Chats continue running on their original computer. This feature does not copy projects, move provider sessions or require a central account. Mobile browsers still use a separate page per address.
+
+### Multi-machine verification
+
+Pair two computers with different shared folders. Check that identical chat titles open on the correct host, the filter selects only that host, and the widget totals include both. Queue an offline message and cancel a switch. Reconnect and verify one delivery. Put one host to sleep, answer a question on the other, then revoke a grant and confirm its rows disappear. Disconnect one host and relaunch to verify the other still opens without pairing. On a physical iPhone, test push taps from each host with the updated relay.
+
 ## Live Activities on iOS
 
 After pairing, turn on **Live Activities** in the network menu. When a shared chat is working or needs your decision, AgentVan shows one summary on the Lock Screen and in the Dynamic Island on supported iPhones. The hand icon highlights decisions. Touch and hold the island to see both counts. Tap the activity to refresh and open **Shared chats**.
