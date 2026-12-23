@@ -1,6 +1,6 @@
 {
   "name": "@agentvan/web",
-  "version": "1.2.2",
+  "version": "1.3.0",
   "private": true,
   "description": "Web panel for managing coding agent terminals, transcripts, memory, and orchestration",
   "license": "MIT",
@@ -13,7 +13,7 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
-    "@agentvan/shared": "^1.2.2",
+    "@agentvan/shared": "^1.3.0",
     "@xterm/addon-clipboard": "^0.2.0",
     "@xterm/addon-fit": "^0.11.0",
     "@xterm/addon-web-links": "^0.12.0",
