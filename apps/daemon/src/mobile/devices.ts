@@ -99,6 +99,9 @@ export class Devices {
   private lastTest = new Map<string, number>();
   private data: Settings | null = null;
   private code: (PairingCode & { attempts: number }) | null = null;
+  onPaired?: (deviceId: string) => void;
+  onRevoked?: (deviceId: string) => void;
+  onAccessChanged?: () => void;
 
   constructor(
     home: string,
@@ -191,6 +194,7 @@ export class Devices {
       name: typeof name === 'string' && name.trim() ? name.trim().slice(0, 40) : 'Phone',
     };
     this.save({ ...this.data!, devices: [...this.active, device] });
+    this.onPaired?.(device.id);
     return token;
   }
 
@@ -202,6 +206,7 @@ export class Devices {
 
   revoke(id: string) {
     this.save({ ...this.data!, devices: this.active.filter((d) => d.id !== id) });
+    this.onRevoked?.(id);
   }
 
   setContinue(id: string, canContinue: boolean) {
@@ -235,6 +240,7 @@ export class Devices {
     const projects = (device[scope] ?? []).filter((p) => p.path !== real);
     projects.push({ id: randomUUID(), path: real, directory: key });
     this.save({ ...this.data!, devices: this.active.map((d) => (d.id === id ? { ...d, [scope]: projects } : d)) });
+    this.onAccessChanged?.();
     return true;
   }
 
@@ -245,6 +251,7 @@ export class Devices {
     const chatProjects = device.chatProjects.map(p => p.id === project ? { ...p, id: randomUUID(), create } : p);
     this.save({ ...this.data!, devices: this.active.map(d => d.id === id ?
       { ...d, chatProjects, chatWatches: d.chatWatches?.filter(w => w.grant !== project) } : d) });
+    this.onAccessChanged?.();
     return true;
   }
 
@@ -256,6 +263,7 @@ export class Devices {
         chatWatches: scope === 'chatProjects' ? d.chatWatches?.filter(w => w.grant !== project) : d.chatWatches,
       } : d)),
     });
+    this.onAccessChanged?.();
   }
 
   private lastCounts = new Map<string, { working: number; waiting: number; at: number }>();
@@ -303,6 +311,7 @@ export class Devices {
       device.chatProjects?.some(p => p.id === w.grant));
     if (enabled) chatWatches.push({ chat, grant });
     this.save({ ...this.data!, devices: this.active.map(d => d.id === id ? { ...d, chatWatches } : d) });
+    this.onAccessChanged?.();
     return true;
   }
 
@@ -325,6 +334,7 @@ export class Devices {
     if (enabled && !watches.some((w) => w.session === target.id))
       watches.push({ session: target.id, terminal: target.terminalId, key: randomUUID() });
     this.save({ ...this.data!, devices: this.active.map((d) => (d.id === id ? { ...d, watches } : d)) });
+    this.onAccessChanged?.();
     return true;
   }
 

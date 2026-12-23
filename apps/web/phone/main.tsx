@@ -3,9 +3,10 @@ import { outbox } from './outbox.ts';
 import { statusPoller } from './poll.ts';
 import { mobileSnapshot, foregroundAlerts, feedback, isIOS, native } from './native.ts';
 import { createRoot } from 'react-dom/client';
-import type { PhoneApproval, PhoneSession, PhoneState } from '@agentvan/shared';
+import type { ActivityAwaySummary, ActivityEventDTO, PhoneApproval, PhoneSession, PhoneState } from '@agentvan/shared';
 import { AnswerQuestions, Continue } from './Continue.tsx';
 import { api, agents, isDemo, PhoneError, Unpaired } from './api.ts';
+import { ActivityTimeline } from './Activity.tsx';
 import { ProjectReview } from './ProjectReview.tsx';
 import { HostStatus } from './HostStatus.tsx';
 import { ChatDetail, ChatList } from './Chats.tsx';
@@ -174,6 +175,7 @@ function Review({
 
 const icons = {
   Chats: 'M21 11.5a9 9 0 0 1-13 8L3 21l1.5-5A9 9 0 1 1 21 11.5ZM8 10h8m-8 4h5',
+  Activity: 'M3 12h4l3-7 4 14 3-7h4',
   Sessions: 'M3 5h18v14H3zM7 9l3 3-3 3m6 0h4',
   Review: 'M14 3H5v18h14V8l-5-5Zm0 0v5h5M8 14l3 3 5-6',
   More: 'M5 11a1 1 0 1 0 0 2 1 1 0 0 0 0-2Zm7 0a1 1 0 1 0 0 2 1 1 0 0 0 0-2Zm7 0a1 1 0 1 0 0 2 1 1 0 0 0 0-2Z',
@@ -377,10 +379,77 @@ function App() {
   const pinned = results.filter(c => !c.archived && pins.has(c.id));
   const archived = results.filter(c => c.archived);
   const decisions = chats.filter((c) => c.action === 'decide');
+  const activityScopeKey = data
+    ? [
+        data.sharedChatFolders ?? 0,
+        [...new Set(chats.map((c) => c.grant))].sort().join(','),
+        data.sessions.map((s) => s.id).sort().join(','),
+      ].join('|')
+    : '';
   function openChat(id: string) {
     select({ chat: id });
     setNotice('');
     window.scrollTo(0, 0);
+  }
+  function syncActivityBadge(away: ActivityAwaySummary, rev: number) {
+    setData((prev) =>
+      prev
+        ? {
+            ...prev,
+            activityUnread: away.unreadCount,
+            activityAttention: away.needsAttention,
+            activityRev: Math.max(prev.activityRev ?? 0, rev),
+          }
+        : prev,
+    );
+  }
+  function openActivityEvent(event: ActivityEventDTO) {
+    if (!data) return;
+    if (event.source === 'chat') {
+      const targetChat = data.chats.find((c) => c.id === event.targetId);
+      if (targetChat) {
+        select({ chat: targetChat.id });
+        setNotice(
+          (event.type === 'approval_requested' || event.type === 'question_received') &&
+            event.resolved &&
+            targetChat.action !== 'decide'
+            ? 'This request has already been resolved.'
+            : '',
+        );
+        window.scrollTo(0, 0);
+        return;
+      }
+      feedback?.('error');
+      setNotice({ text: 'This chat is no longer available or shared with this device.', tone: 'error' });
+      void refresh();
+      return;
+    }
+    const isRequestEvent = event.type === 'approval_requested' || event.type === 'question_received';
+    if (isRequestEvent && !event.resolved) {
+      const matchingApproval = data.approvals.find(
+        (a) => (event.requestId && a.id === event.requestId) || a.sessionId === event.targetId,
+      );
+      if (matchingApproval) {
+        select({ request: matchingApproval.id });
+        setNotice('');
+        window.scrollTo(0, 0);
+        return;
+      }
+    }
+    const targetSession = data.sessions.find((s) => s.id === event.targetId);
+    if (targetSession) {
+      select({ session: targetSession.id });
+      setNotice(isRequestEvent && event.resolved ? 'This request has already been resolved.' : '');
+      window.scrollTo(0, 0);
+      return;
+    }
+    feedback?.('error');
+    setNotice({
+      text: isRequestEvent
+        ? 'This request is no longer pending and its terminal session has ended.'
+        : 'This terminal session has ended on desktop.',
+      tone: 'error',
+    });
   }
 
   function row(s: PhoneSession, a?: PhoneApproval) {
@@ -619,7 +688,16 @@ function App() {
         </>
       ) : (
         <>
-          {tab === 'Review' ? (
+          {tab === 'Activity' ? (
+            <ActivityTimeline
+              offline={offline}
+              activityRev={data.activityRev}
+              scopeKey={activityScopeKey}
+              now={data.now}
+              onOpen={openActivityEvent}
+              onSyncBadge={syncActivityBadge}
+            />
+          ) : tab === 'Review' ? (
             <ProjectReview projects={data.reviews} />
           ) : tab === 'More' ? (
             <>
@@ -761,7 +839,14 @@ function App() {
           )}
           <nav aria-label="Main">
             {(Object.keys(icons) as Tab[]).map((name) => {
-              const count = name === 'Chats' ? decisions.length : name === 'Sessions' ? pending.length : 0;
+              const count =
+                name === 'Chats'
+                  ? decisions.length
+                  : name === 'Activity'
+                    ? data.activityUnread ?? 0
+                    : name === 'Sessions'
+                      ? pending.length
+                      : 0;
               return (
                 <button
                   key={name}
@@ -775,7 +860,7 @@ function App() {
                 >
                   <TabIcon name={name} />
                   {name}
-                  {count > 0 && <b>{count}</b>}
+                  {count > 0 && <b>{count > 99 ? '99+' : count}</b>}
                 </button>
               );
             })}

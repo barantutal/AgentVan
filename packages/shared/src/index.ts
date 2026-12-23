@@ -1314,6 +1314,68 @@ export interface PhoneChatPage {
   pending?: PhoneChatRequest;
 }
 
+export type ActivityEventType =
+  | 'task_started'
+  | 'task_completed'
+  | 'task_failed'
+  | 'task_stopped'
+  | 'approval_requested'
+  | 'approval_approved'
+  | 'approval_denied'
+  | 'question_received'
+  | 'question_answered';
+
+export type ActivitySource = 'chat' | 'session';
+export type ActivityFilter = 'all' | 'attention' | 'completed' | 'failed' | 'following';
+
+export interface ActivityEventDTO {
+  id: string;
+  seq: number;
+  source: ActivitySource;
+  type: ActivityEventType;
+  agent: AgentKind;
+  project: string;
+  targetId: string;
+  terminalId?: string;
+  title: string;
+  requestId?: string;
+  tool?: string;
+  durationMs?: number;
+  resolved?: boolean;
+  pending?: boolean;
+  following?: boolean;
+  unread: boolean;
+  createdAt: string;
+}
+
+export interface ActivityAwaySummary {
+  since: string;
+  unreadCount: number;
+  completed: number;
+  failed: number;
+  stopped: number;
+  needsAttention: number;
+}
+
+export interface ActivityFeedResponse {
+  events: ActivityEventDTO[];
+  resolvedIds?: string[];
+  away: ActivityAwaySummary;
+  latestSeq: number;
+  rev: number;
+  nextCursor?: number;
+  hasMore: boolean;
+  now: number;
+}
+
+export interface ActivityReadResponse {
+  ok: true;
+  away: ActivityAwaySummary;
+  latestSeq: number;
+  rev: number;
+  now: number;
+}
+
 export interface PhoneState {
   chats: PhoneChat[];
   sharedChatFolders?: number;
@@ -1329,6 +1391,9 @@ export interface PhoneState {
   canContinue: boolean;
   publicKey: string;
   subscribed: boolean;
+  activityUnread?: number;
+  activityAttention?: number;
+  activityRev?: number;
   now: number;
 }
 

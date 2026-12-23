@@ -40,8 +40,23 @@ type Pending = Extract<ChatEvent, { type: 'request' }> & { timer: NodeJS.Timeout
 type PhoneInput = { grant: string; authorized: () => boolean };
 const background = (r: ChatRequest) => r.tool === 'AskUserQuestion' && r.blocking === false;
 
+export type ChatActivityEvent =
+  | { type: 'task_started'; chat: ChatSummary; turnId: string }
+  | { type: 'task_completed' | 'task_failed' | 'task_stopped'; chat: ChatSummary; turnId: string; durationMs?: number }
+  | { type: 'approval_requested' | 'question_received'; chat: ChatSummary; turnId: string; requestId: string; tool: string }
+  | { type: 'approval_approved' | 'approval_denied' | 'question_answered'; chat: ChatSummary; turnId: string; requestId: string; tool: string }
+  | { type: 'request_resolved'; chat: ChatSummary; turnId: string; requestId?: string };
+
+function chatRequestTool(request: ChatRequest): string {
+  if (request.tool === 'ClaudeTool' || request.tool === 'CodexTool' || request.tool === 'AntigravityTool') {
+    return request.name;
+  }
+  return request.tool;
+}
+
 interface Live {
   chat: ChatSummary;
+  startedAt: number;
   restartingCodex?: boolean;
   turn: ChatTurn;
   runtime?: ChatRuntime;
@@ -159,7 +174,10 @@ export class ChatService {
     for (const chat of this.list()) {
       if (['working', 'approval', 'stopping'].includes(chat.status)) {
         const turn = this.readTurn(chat.turnId);
-        this.save({ ...chat, permission: chat.permission === 'full' ? 'supervised' : chat.permission, status: 'error' }, { ...turn, error: lost });
+        const recovered: ChatSummary = { ...chat, permission: chat.permission === 'full' ? 'supervised' : chat.permission, status: 'error' };
+        this.save(recovered, { ...turn, error: lost });
+        this.events.emit('activity', { type: 'request_resolved', chat: recovered, turnId: chat.turnId } satisfies ChatActivityEvent);
+        this.events.emit('activity', { type: 'task_failed', chat: recovered, turnId: chat.turnId } satisfies ChatActivityEvent);
       }
     }
   }
@@ -253,6 +271,11 @@ export class ChatService {
   onIdle(listener: (chat: ChatSummary) => void) {
     this.events.on('idle', listener);
     return () => { this.events.off('idle', listener); };
+  }
+
+  onActivity(listener: (event: ChatActivityEvent) => void) {
+    this.events.on('activity', listener);
+    return () => { this.events.off('activity', listener); };
   }
 
   // Unlike the desktop subscription, only expose the in-progress turn to the caller.
@@ -352,6 +375,14 @@ export class ChatService {
     const next = !error && !stopped && live.chat.sessionId && queued?.[0];
     if (next) delete live.turn.queued;
     this.publish(live, error ? 'error' : stopped ? 'stopped' : 'ready');
+    const durationMs = Math.max(0, Date.now() - live.startedAt);
+    this.events.emit('activity', { type: 'request_resolved', chat: live.chat, turnId: live.turn.id } satisfies ChatActivityEvent);
+    this.events.emit('activity', {
+      type: error ? 'task_failed' : stopped ? 'task_stopped' : 'task_completed',
+      chat: live.chat,
+      turnId: live.turn.id,
+      durationMs,
+    } satisfies ChatActivityEvent);
     if (next) {
       try {
         const phone = this.phoneQueue.get(next);
@@ -446,17 +477,28 @@ export class ChatService {
           return this.finish(live, 'The request expired. Review the chat before continuing.');
         }
         this.resolve(live, entry, 'Expired');
+        this.events.emit('activity', { type: 'request_resolved', chat: live.chat, turnId: live.turn.id, requestId: entry.request.id } satisfies ChatActivityEvent);
         entry.answer(false, undefined, true);
       }, 10 * 60_000) };
       // Keep FIFO order within each class. Only non-blocking questions can be displaced.
       const firstAsync = live.queue.findIndex(p => background(p.request));
       if (firstAsync < 0 || background(event.request)) live.queue.push(entry);
       else live.queue.splice(firstAsync, 0, entry);
+      this.events.emit('activity', {
+        type: event.request.tool === 'AskUserQuestion' ? 'question_received' : 'approval_requested',
+        chat: live.chat,
+        turnId: live.turn.id,
+        requestId: event.request.id,
+        tool: chatRequestTool(event.request),
+      } satisfies ChatActivityEvent);
       return this.publish(live, 'approval');
     }
     if (event.type === 'cancel') {
       const entry = live.queue.find(p => p.request.id === event.id);
-      if (entry) this.resolve(live, entry, 'Cancelled');
+      if (entry) {
+        this.resolve(live, entry, 'Cancelled');
+        this.events.emit('activity', { type: 'request_resolved', chat: live.chat, turnId: live.turn.id, requestId: entry.request.id } satisfies ChatActivityEvent);
+      }
       return;
     }
     if (event.type === 'commands') {
@@ -665,6 +707,19 @@ export class ChatService {
         const label = questions ? (cmd.allow ? 'Answered' : 'Skipped') :
           saveRule ? 'Saved project rule · ' + pending.request.projectRule : !cmd.allow ? 'Denied by user' : scope === 'turn' ? 'Allowed for this turn' : 'Allowed once';
         this.resolve(live, pending, label, answers, prepared?.metadata, phoneGrant);
+        if (questions) {
+          this.events.emit('activity', cmd.allow
+            ? { type: 'question_answered', chat: live.chat, turnId: live.turn.id, requestId: pending.request.id, tool: 'AskUserQuestion' } satisfies ChatActivityEvent
+            : { type: 'request_resolved', chat: live.chat, turnId: live.turn.id, requestId: pending.request.id } satisfies ChatActivityEvent);
+        } else {
+          this.events.emit('activity', {
+            type: cmd.allow ? 'approval_approved' : 'approval_denied',
+            chat: live.chat,
+            turnId: live.turn.id,
+            requestId: pending.request.id,
+            tool: chatRequestTool(pending.request),
+          } satisfies ChatActivityEvent);
+        }
         pending.answer(cmd.allow, prepared?.provider ?? answers, undefined, live.uploads.owns);
       }
       return live.chat;
@@ -802,11 +857,12 @@ export class ChatService {
     const context = restartingCodex ? this.excerpts(chat.id, '') : '';
     if (!restartingCodex) chat.codexProfile = codexProfile;
     const user: TranscriptItem = { kind: 'user', id: cmd.turnId, text: cmd.text, at: now() };
-    const live: Live = { chat, restartingCodex, project: phoneGrant ? undefined : projectIdentity(chat.cwd, agent), uploads: new AnswerFiles(this.uploadRoot),
+    const live: Live = { chat, startedAt: Date.now(), restartingCodex, project: phoneGrant ? undefined : projectIdentity(chat.cwd, agent), uploads: new AnswerFiles(this.uploadRoot),
       queue: [], tools: new Map(), blocked: new Map(), turn: { queued, id: cmd.turnId, items: [user], history, permission: chat.permission, claudeProfile, codexProfile, antigravityProfile,
       model: chat.model, effort: chat.effort, fast: chat.fast,
       attachments: files.info.length ? files.info : undefined } };
     this.publish(live, 'working');
+    this.events.emit('activity', { type: 'task_started', chat: live.chat, turnId: live.turn.id } satisfies ChatActivityEvent);
     if (baseline) this.recordFiles(chat, baseline.files.map(f => path.join(baseline.root, f.path)), true);
     this.live.set(chat.id, live);
     this.deadline(live, 60_000);

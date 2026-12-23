@@ -1,4 +1,5 @@
 import { chatCheckouts, chatFiles, ReviewError } from './chat/changes.ts';
+import type { ActivityService } from './activity.ts';
 import { ChatError, type ChatService } from './chat/service.ts';
 import { sessionSource } from './chat/source.ts';
 import type { ChatArchiveRequest, ChatCommand, ChatPreferenceRequest, SessionChatPreview } from '@agentvan/shared';
@@ -68,6 +69,7 @@ const COOKIE = 'agentvan_token';
 const TERMINAL_ID = /^t[0-9a-f]{8}$/;
 
 export interface ServerDeps {
+  activity?: ActivityService;
   chats?: ChatService;
   accounts: IntegrationAccounts;
   orchestration: Orchestrator;

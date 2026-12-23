@@ -9,6 +9,19 @@ const EXTERNAL_IDLE_MS = 10 * 60 * 1000;
 
 export type TurnResult = 'done' | 'failed' | 'stopped';
 
+export type SessionActivityEvent =
+  | {
+      type: 'task_started' | 'task_completed' | 'task_failed' | 'task_stopped' | 'approval_requested' | 'question_received';
+      dedupeKey: string;
+      row: SessionRow;
+      projectCwd: string;
+      tool?: string;
+      durationMs?: number;
+      at: string;
+    }
+  | { type: 'resolve_pending'; sessionId: string; at: string }
+  | { type: 'resolve_all_pending'; at: string };
+
 const statusOf = (row: SessionRow): StatusState => ({ status: row.status, unread: row.unread, attention: row.attention });
 
 function newRow(id: string, agentKind: AgentKind, at: string, over: Partial<SessionRow> = {}): SessionRow {
@@ -42,6 +55,46 @@ function newRow(id: string, agentKind: AgentKind, at: string, over: Partial<Sess
 export class SessionService {
   /** Live turn boundaries, including corrections that bypass the hook notifier. */
   onTurnResult?: (session: string, terminal: string, result: TurnResult) => void;
+  /** Verified lifecycle transitions for the Activity Timeline. */
+  onActivity?: (event: SessionActivityEvent) => void;
+
+  private readonly turnStarts = new Map<string, { key: string; startedAtMs: number }>();
+
+  private sessionProjectCwd(row: SessionRow): string | null {
+    const terminalCwd = row.terminalId ? this.store.getTerminal(row.terminalId)?.cwd : null;
+    return terminalCwd || row.projectCwd || row.summary?.cwd || row.cwd || null;
+  }
+
+  private emitSessionActivity(
+    type: Extract<SessionActivityEvent, { dedupeKey: string }>['type'],
+    dedupeKey: string,
+    row: SessionRow,
+    at: string,
+    extra: { tool?: string; durationMs?: number } = {},
+  ) {
+    if (!this.onActivity || row.origin !== 'panel' || isShellTerminal({ agentKind: row.agentKind })) return;
+    const projectCwd = this.sessionProjectCwd(row);
+    if (!projectCwd) return;
+    this.onActivity({ type, dedupeKey, row, projectCwd, at, ...extra });
+  }
+
+  private startSessionTurn(row: SessionRow, key: string, at: string) {
+    const startedAtMs = Date.parse(at);
+    this.turnStarts.set(row.id, { key, startedAtMs: Number.isFinite(startedAtMs) ? startedAtMs : Date.now() });
+    this.emitSessionActivity('task_started', `session:${row.id}:turn:${key}:started`, row, at);
+  }
+
+  private finishSessionTurn(row: SessionRow, result: TurnResult, at: string, explicitTurnId?: string) {
+    const started = this.turnStarts.get(row.id);
+    this.turnStarts.delete(row.id);
+    const atMs = Date.parse(at);
+    const durationMs =
+      started && Number.isFinite(atMs) ? Math.max(0, atMs - started.startedAtMs) : undefined;
+    const key = explicitTurnId || started?.key || at;
+    const type = result === 'done' ? 'task_completed' : result === 'failed' ? 'task_failed' : 'task_stopped';
+    this.onActivity?.({ type: 'resolve_pending', sessionId: row.id, at });
+    this.emitSessionActivity(type, `session:${row.id}:turn:${key}:finished`, row, at, { durationMs });
+  }
 
   private reportTurn(prev: StatusState, row: SessionRow, result: TurnResult) {
     if (!this.onTurnResult || row.origin !== 'panel' || !row.terminalId ||
@@ -187,9 +240,47 @@ export class SessionService {
 
     if (env.event.kind === 'session.ended') this.onEnded?.(id);
     this.onEvent?.(prev, row, env.event);
-    if (env.event.kind === 'turn.ended') this.reportTurn(prev, row, 'done');
-    if (env.event.kind === 'turn.failed') this.reportTurn(prev, row, 'failed');
-    if (env.event.kind === 'session.ended' && env.event.reason === 'exit') this.reportTurn(prev, row, 'stopped');
+    if (env.event.kind === 'turn.started') {
+      const turnKey = env.turnId || env.at;
+      if (prev.status !== 'working' || this.turnStarts.get(id)?.key !== turnKey) {
+        this.startSessionTurn(row, turnKey, env.at);
+      }
+    } else if (
+      env.event.kind === 'attention.needed' &&
+      (env.event.reason === 'permission' || env.event.reason === 'question') &&
+      row.status === 'needs_permission' &&
+      (prev.status !== 'needs_permission' || prev.attention?.since !== row.attention?.since)
+    ) {
+      const kind = env.event.reason === 'question' ? 'question_received' : 'approval_requested';
+      this.emitSessionActivity(kind, `session:${id}:attn:${env.at}:${env.event.reason}`, row, env.at, {
+        tool: env.event.tool,
+      });
+    } else if (env.event.kind === 'tool.finished' && prev.status === 'needs_permission' && row.status === 'working') {
+      this.onActivity?.({ type: 'resolve_pending', sessionId: id, at: env.at });
+    } else if (env.event.kind === 'turn.ended') {
+      this.reportTurn(prev, row, 'done');
+      if (prev.status === 'working' || prev.status === 'needs_permission') {
+        this.finishSessionTurn(row, 'done', env.at, env.turnId);
+      }
+    } else if (env.event.kind === 'turn.failed') {
+      this.reportTurn(prev, row, 'failed');
+      if (prev.status !== 'error') {
+        this.finishSessionTurn(row, 'failed', env.at, env.turnId);
+      }
+    } else if (env.event.kind === 'session.ended') {
+      if (env.event.reason === 'exit') {
+        this.reportTurn(prev, row, 'stopped');
+        if (prev.status === 'working' || prev.status === 'needs_permission') {
+          this.finishSessionTurn(row, 'stopped', env.at, env.turnId);
+        } else {
+          this.turnStarts.delete(id);
+          this.onActivity?.({ type: 'resolve_pending', sessionId: id, at: env.at });
+        }
+      } else {
+        this.turnStarts.delete(id);
+        this.onActivity?.({ type: 'resolve_pending', sessionId: id, at: env.at });
+      }
+    }
   }
 
   /** The indexer processed new lines of a transcript. */
@@ -246,8 +337,23 @@ export class SessionService {
 
     this.store.saveSession(row, { silent: o.silent });
     if (!o.silent && prev.status !== row.status) {
-      if (row.status === 'error') this.reportTurn(prev, row, 'failed');
-      if (row.status === 'waiting') this.reportTurn(prev, row, row.unread ? 'done' : 'stopped');
+      const at = o.summary.turn?.at ?? o.summary.lastInterruptAt ?? nowIso();
+      if (row.status === 'working' && row.agentKind === 'codex' && o.summary.turn?.state === 'started') {
+        this.startSessionTurn(row, o.summary.turn.id || o.summary.turn.at, o.summary.turn.at);
+      }
+      if (row.status === 'error') {
+        this.reportTurn(prev, row, 'failed');
+        if (prev.status === 'working' || prev.status === 'needs_permission') {
+          this.finishSessionTurn(row, 'failed', at, o.summary.turn?.id);
+        }
+      }
+      if (row.status === 'waiting') {
+        const result: TurnResult = row.unread ? 'done' : 'stopped';
+        this.reportTurn(prev, row, result);
+        if (prev.status === 'working' || prev.status === 'needs_permission') {
+          this.finishSessionTurn(row, result, at, o.summary.turn?.id);
+        }
+      }
     }
   }
 
@@ -294,6 +400,7 @@ export class SessionService {
     row.unread = next.unread;
     row.attention = next.attention;
     this.store.saveSession(row);
+    this.onActivity?.({ type: 'resolve_pending', sessionId: row.id, at: nowIso() });
   }
 
   /** The watchdog saw the turn end without a hook (Esc interrupt). */
@@ -309,6 +416,7 @@ export class SessionService {
     row.attention = next.attention;
     this.store.saveSession(row);
     this.reportTurn(prev, row, 'stopped');
+    this.finishSessionTurn(row, 'stopped', nowIso());
   }
 
   /** A non-zero CLI exit leaves the wrapper shell open for inspection. */
@@ -329,12 +437,20 @@ export class SessionService {
     const terminal = this.store.getTerminal(terminalId);
     if (unexpected && terminal?.currentSessionId) {
       const row = this.store.getSession(terminal.currentSessionId);
-      if (row?.terminalId === terminalId) this.reportTurn(statusOf(row), row, 'stopped');
+      if (row?.terminalId === terminalId) {
+        const prev = statusOf(row);
+        this.reportTurn(prev, row, 'stopped');
+        if (prev.status === 'working' || prev.status === 'needs_permission') {
+          this.finishSessionTurn(row, 'stopped', at);
+        }
+      }
     }
     if (terminal && !terminal.closedAt) this.store.saveTerminal({ ...terminal, closedAt: at });
     for (const row of this.store.sessionsOfTerminal(terminalId)) {
       this.codexTurns.delete(row.id);
       this.delegated.delete(row.id);
+      this.turnStarts.delete(row.id);
+      this.onActivity?.({ type: 'resolve_pending', sessionId: row.id, at });
       if (row.status === 'ended') continue;
       row.status = 'ended';
       row.attention = null;
@@ -349,6 +465,7 @@ export class SessionService {
    * statuses can't be verified; `unknown` until the next event.
    */
   markStaleAfterRestart(liveTerminalIds: Set<string>): void {
+    this.onActivity?.({ type: 'resolve_all_pending', at: nowIso() });
     for (const row of this.store.listSessions()) {
       if (row.status === 'ended') continue;
       if (row.terminalId && liveTerminalIds.has(row.terminalId)) {

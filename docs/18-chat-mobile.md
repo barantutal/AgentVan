@@ -56,6 +56,15 @@ The phone polls the dedicated listener for status and streams the open working t
 
 Use **Load earlier messages** at the top of a chat to read older turns. New replies follow the bottom while you are there. Scroll up to pause following, then tap **↓ Latest** to return to the latest reply and follow live output again.
 
+### Activity Timeline
+
+Open the **Activity** tab on the phone to review a reverse-chronological timeline of verified Chat and terminal Session lifecycle events across Claude Code, Codex, Gemini CLI and Antigravity: task starts, completions, failures, stops, approval requests/decisions and questions/answers. Streaming deltas and individual tool calls are excluded.
+
+- **While you were away** deterministically summarizes unread completions, failures, stops and currently unresolved items needing your attention since this device's last read position. First-time access initializes the baseline so older history is not marked unread.
+- **Per-device read state** tracks individual viewed events and **Mark all as read** using an explicit sequence watermark so concurrently arriving events are never swallowed.
+- **Filters & pagination** support **All**, **Needs attention**, **Completed**, **Failed** and **Following** with cursor-based pagination (`before`) and lightweight incremental sync (`since` / `rev`).
+- **Local-first privacy** stores events in local SQLite (`activity_events`) with automatic 30-day retention cleanup, omits raw terminal output, prompts, tool inputs and credentials, masks recognized secrets in titles, checks device and folder grants on every request and never sends timeline data to the push relay. Removing a folder grant immediately hides its timeline history on that device.
+
 ## Verification
 
 Run `npm run check` for the protocol, chat controller and phone route tests. For live checks, use a disposable checkout with a single text file and the installed CLI accounts.
