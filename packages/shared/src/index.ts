@@ -1293,6 +1293,13 @@ export interface ProviderUsage {
   windows: UsageWindow[];
 }
 
+/** Whole percentages only. Missing readings are unavailable, not zero. */
+export interface HostResources {
+  cpu?: number;
+  ram?: number;
+  disk?: number;
+}
+
 export interface HostBattery {
   percent: number;
   state: 'charging' | 'discharging' | 'full' | 'idle' | 'unknown';
@@ -1410,6 +1417,7 @@ export interface PhoneState {
   draftKeys?: Record<string, string>;
   canCreateChat?: boolean;
   battery?: HostBattery;
+  resources?: HostResources;
   usage: ProviderUsage[];
   reviews: { id: string; name: string }[];
   sessions: PhoneSession[];

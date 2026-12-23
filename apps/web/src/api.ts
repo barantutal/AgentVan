@@ -4,6 +4,7 @@ import type {
   ChatArchiveRequest,
   MachineDraft,
   HandoffGit,
+  HostResources,
   ChatAgent,
   DirectiveMode,
   OrchestrationResource,
@@ -80,6 +81,7 @@ async function request<T>(path: string, init: { method?: string; body?: unknown;
 
 const reviews = '/api/agentvan-memory/reviews';
 export const api = {
+  hostResources: () => request<HostResources>('/api/resources'),
   chatPreferences: (body: ChatPreferenceRequest) => request<ChatPreferences>('/api/chat-preferences', { method: 'POST', body }),
   chatCheckouts: (cwd: string) => request<ChatCheckout[]>('/api/chat-checkouts', { method: 'POST', body: { cwd } }),
   chatFiles: (cwd: string) => request<string[]>('/api/chat-files', { method: 'POST', body: { cwd } }),

@@ -1,7 +1,7 @@
-import type { PhoneChat } from '@agentvan/shared';
+import type { HostResources, PhoneChat } from '@agentvan/shared';
 
 export type Machine = { id: string; origin: string; saved: boolean };
-export type Overview = { chats: PhoneChat[]; canCreate: boolean; canContinue: boolean };
+export type Overview = { chats: PhoneChat[]; canCreate: boolean; canContinue: boolean; resources?: HostResources };
 export type Snapshot = { overview?: Overview; error?: string };
 
 const messages: Record<string, string> = {
@@ -42,6 +42,10 @@ export function machineLabel(origin: string) {
 // restore a removed pairing when an earlier response finally arrives.
 export function watchMachine(id: string, publish: (state: Snapshot) => void,
     read = () => machineCall<Overview>({ op: 'summary', id })) {
+  return watchRead(read, publish);
+}
+
+export function watchRead<T>(read: () => Promise<T>, publish: (state: { overview?: T; error?: string }) => void) {
   let disposed = false, busy = false, again = false;
   let timer: ReturnType<typeof setTimeout>;
   async function refresh() {

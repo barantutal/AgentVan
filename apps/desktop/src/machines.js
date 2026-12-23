@@ -53,7 +53,13 @@ function result(op, data) {
       text(data.prompt) && data.prompt.length <= 4000)
     return { turnId: data.turnId, grant: data.grant, prompt: data.prompt, readOnly: data.readOnly };
   if (op === 'summary' && Array.isArray(data.chats) && data.chats.every(validChat)) {
-    return { chats: data.chats, canCreate: data.canCreateChat === true, canContinue: data.canContinue === true };
+    const resources = {};
+    for (const key of ['cpu', 'ram', 'disk']) {
+      const value = data.resources?.[key];
+      if (Number.isInteger(value) && value >= 0 && value <= 100) resources[key] = value;
+    }
+    return { chats: data.chats, canCreate: data.canCreateChat === true, canContinue: data.canContinue === true,
+      ...(Object.keys(resources).length ? { resources } : {}) };
   }
   if (op === 'history' && text(data.turnId) && Array.isArray(data.messages) &&
       data.messages.every(m => ['user', 'assistant'].includes(m.kind) && text(m.text) &&

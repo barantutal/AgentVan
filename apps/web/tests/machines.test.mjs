@@ -1,7 +1,21 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { setImmediate } from 'node:timers/promises';
-import { watchMachine } from '../src/machines.ts';
+import { watchMachine, watchRead } from '../src/machines.ts';
+
+test('resource polling clears stale readings on failure and preserves a zero reading', async t => {
+  const events = [];
+  let available = true;
+  const watcher = watchRead(async () => {
+    if (!available) throw new Error('offline');
+    return { cpu: 0, disk: 100 };
+  }, state => events.push(state));
+  t.after(() => watcher.stop());
+  await setImmediate();
+  available = false;
+  await watcher.refresh();
+  assert.deepEqual(events, [{ overview: { cpu: 0, disk: 100 } }, { error: 'offline' }]);
+});
 
 test('independent machine refreshes coalesce, recover and ignore late results after removal', async t => {
   const events = [];

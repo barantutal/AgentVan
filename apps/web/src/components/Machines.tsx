@@ -4,7 +4,9 @@ import { chatStatusLabel } from '../chatActivity.ts';
 import { chatAgentLabel } from '../chatModels.ts';
 import { matchesChat } from '../chatTools.ts';
 import { relativeTime } from '../format.ts';
-import { machineCall, machineLabel, problem, watchMachine, type Machine, type Snapshot } from '../machines.ts';
+import type { HostResources } from '@agentvan/shared';
+import { api } from '../api.ts';
+import { machineCall, machineLabel, problem, watchMachine, watchRead, type Machine, type Snapshot } from '../machines.ts';
 import { newChatPane, useStore } from '../store.ts';
 import { Icon } from './Icon.tsx';
 import { MachineHandoff, handoffEvent, handoffReady, type Origin } from './MachineHandoff.tsx';
@@ -62,6 +64,30 @@ function Pair({ replace, done, cancel }: { replace?: Machine; done: (data: Pairi
   </form>;
 }
 
+const metrics = [
+  ['cpu', 'CPU', 'Average CPU usage across all cores'],
+  ['ram', 'RAM', 'Physical memory in use, including cache'],
+  ['disk', 'Disk', 'Space used on the volume storing AgentVan data'],
+] as const;
+
+function ResourceMeters({ resources }: { resources?: HostResources }) {
+  return <dl className="grid grid-cols-3 gap-4 text-xs">
+    {metrics.map(([key, label, hint]) => {
+      const value = resources?.[key];
+      return <div key={key} title={hint} className="grid grid-cols-[1fr_auto] items-center gap-y-1.5">
+        <dt className="text-muted">{label}</dt>
+        <dd className="contents">
+          <span className="font-medium tabular-nums">{value == null ? '—' : value + '%'}</span>
+          <span aria-hidden="true" className="col-span-2 h-1 overflow-hidden rounded-full bg-raised">
+            {value != null && <span className={'block h-full rounded-full ' + (value >= 90 ? 'bg-attention' : 'bg-accent')}
+              style={{ width: value + '%' }} />}
+          </span>
+        </dd>
+      </div>;
+    })}
+  </dl>;
+}
+
 function MachineDialog({ close, drafts, initial }: { close: () => void; drafts: Map<string, string>; initial?: Origin }) {
   const [transfer, setTransfer] = useState<Origin>();
   const [links, setLinks] = useState(readLinks);
@@ -72,6 +98,12 @@ function MachineDialog({ close, drafts, initial }: { close: () => void; drafts: 
   const dialog = useRef<HTMLDialogElement>(null);
   const chats = useStore(s => s.chats);
   const connected = useStore(s => s.connected);
+  const [resources, setResources] = useState<HostResources>();
+  useEffect(() => {
+    if (!connected) return;
+    const watcher = watchRead(api.hostResources, state => setResources(state.overview));
+    return () => { watcher.stop(); setResources(undefined); };
+  }, [connected]);
   const [machines, setMachines] = useState<Machine[]>([]);
   const [states, setStates] = useState<Record<string, Snapshot>>({});
   const [error, setError] = useState('');
@@ -182,6 +214,7 @@ function MachineDialog({ close, drafts, initial }: { close: () => void; drafts: 
           {online ? 'Online' : !state && m !== local ? 'Connecting' : 'Unavailable'}
         </span>
       </div>
+      <ResourceMeters resources={online ? (m === local ? resources : state?.overview?.resources) : undefined} />
       {online && <p className="flex gap-4 text-xs text-muted">
         <span>{list.length} {list.length === 1 ? 'chat' : 'chats'}</span><span className={working ? 'text-working' : ''}>{working} working</span>
         <span className={waiting ? 'text-attention' : ''}>{waiting} waiting</span>

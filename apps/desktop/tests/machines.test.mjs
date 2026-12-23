@@ -40,6 +40,19 @@ test('pairing accepts only a private Tailscale HTTPS origin and an eight-digit c
   assert.equal(calls.length, 0);
 });
 
+test('machine summaries pass only whole usage percentages, independently of chat access', async t => {
+  let resources = { cpu: 0, ram: 100, disk: 47, home: '/private' };
+  const { client } = fixture(t, async url => url.endsWith('/pair') ? paired(token)
+    : Response.json({ chats: [], resources }));
+  const { id } = (await client(pair(alpha))).data;
+  const summary = async () => (await client({ op: 'summary', id })).data;
+  assert.deepEqual((await summary()).resources, { cpu: 0, ram: 100, disk: 47 });
+  resources = { cpu: -1, ram: '85', disk: 37 };
+  assert.deepEqual((await summary()).resources, { disk: 37 });
+  resources = { cpu: 104, ram: 0.3, disk: null };
+  assert.equal((await summary()).resources, undefined);
+});
+
 test('sessions survive restart with exact origin binding, scoped IPC and independent removal', async t => {
   const calls = [];
   const { start, client, file } = fixture(t, async (url, init) => {

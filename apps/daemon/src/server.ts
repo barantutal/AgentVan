@@ -7,6 +7,7 @@ import { sessionSource } from './chat/source.ts';
 import type { ChatArchiveRequest, ChatCommand, ChatPreferenceRequest, SessionChatPreview } from '@agentvan/shared';
 import type { Devices } from './mobile/devices.ts';
 import { setupMobile } from './mobile/server.ts';
+import { resourceMonitor } from './resources.ts';
 import type { MemoryReviews } from './memory-review.ts';
 import type { ReviewRequest, ReviewAction } from '@agentvan/shared';
 import { git as orchestrationGit } from './orchestration/workspace.ts';
@@ -244,6 +245,11 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
   });
 
   app.get('/api/state', async () => snapshot());
+  const resources = resourceMonitor(config.home);
+  app.get('/api/resources', async (_req, reply) => {
+    reply.header('cache-control', 'no-store');
+    return resources();
+  });
 
   app.delete('/api/history', async (req: FastifyRequest<{ Querystring: { cwd?: string } }>, reply) => {
     const { cwd } = req.query;

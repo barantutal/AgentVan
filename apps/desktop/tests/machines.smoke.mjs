@@ -21,6 +21,7 @@ const local = { id: randomUUID(), turnId: randomUUID(), agent: 'codex', cwd: hom
   updatedAt: new Date().toISOString(), model: '', title: 'Local task' };
 const localPosts = [];
 const server = createServer(async (req, res) => {
+  if (req.url === '/api/resources') return res.end(JSON.stringify({ cpu: 0, ram: 64, disk: 91 }));
   if (req.url === '/api/chats/' + local.id + '/machine-handoff')
     return res.end(JSON.stringify({ turnId: local.turnId, prompt: 'Review local task', readOnly: true }));
   if (req.url === '/api/chat-preferences') return res.end(JSON.stringify({ projectId: 'pinned', rules: [] }));
@@ -53,6 +54,7 @@ const client = machineClient(home, { isEncryptionAvailable: () => false }, async
   if (pathname === '/pair') return Response.json({}, { headers: { 'set-cookie': '__Host-agentvan_phone=' + 'a'.repeat(64) } });
   if (host === 'sleep') throw Error('offline');
   if (pathname === '/api/state') return Response.json({
+    resources: host === 'alpha' ? { cpu: 33, ram: 78, disk: 50 } : undefined,
     canCreateChat: true, canContinue: true,
     chats: [{ id, turnId: 'turn', grant: host, agent: 'codex', status: 'ready', title: 'Shared task',
       project: 'Atlas', updatedAt: new Date().toISOString(), model: 'Default', action: 'send' }],
@@ -106,6 +108,11 @@ app.whenReady().then(async () => {
   await until('document.querySelector(\'button[aria-label="Machines"]\') !== null');
   await evaluate('document.querySelector(\'button[aria-label="Machines"]\').click()');
   await until('document.querySelectorAll("dialog aside button").length === 2 && document.body.innerText.includes("Unavailable")');
+  await until('document.querySelector("dialog article dl")?.textContent.includes("91%")');
+  const meters = await evaluate('[...document.querySelectorAll("dialog article")].map(el => [...el.querySelectorAll("dl dd")].map(d => d.textContent))');
+  assert.deepEqual(meters[0], ['0%', '64%', '91%']);
+  assert.deepEqual(meters[1], ['33%', '78%', '50%']);
+  assert.deepEqual(meters.slice(2), [['—', '—', '—'], ['—', '—', '—']]);
   if (process.env.AGENTVAN_TEST_CAPTURE) {
     await wait(1000);
     fs.writeFileSync(process.env.AGENTVAN_TEST_CAPTURE, (await win.webContents.capturePage()).toPNG());
