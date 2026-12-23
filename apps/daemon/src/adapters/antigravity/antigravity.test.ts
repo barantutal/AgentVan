@@ -292,3 +292,19 @@ test('Antigravity transcript parsing folds turns, tool calls, context tokens, ch
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('Antigravity listModels returns disk-cached models immediately on startup', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agentvan-agy-cache-'));
+  try {
+    const cacheFile = path.join(dir, 'models.json');
+    const seeded = [{ value: 'gemini-4-neon', label: 'Gemini Neon', efforts: ['low', 'medium', 'high', 'xhigh'] }];
+    fs.writeFileSync(cacheFile, JSON.stringify(seeded));
+    const adapter = createAntigravityAdapter({ port: 4777, modelsCachePath: cacheFile });
+    const start = Date.now();
+    const models = await adapter.listModels!();
+    assert.deepEqual(models, seeded);
+    assert.ok(Date.now() - start < 1000, 'Expected disk-cached models to return immediately');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

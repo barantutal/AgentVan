@@ -1,3 +1,4 @@
+import { antigravityChat } from './adapters/antigravity/chat.ts';
 import { codexChat } from './adapters/codex/chat.ts';
 import { claudeChat } from './adapters/claude-code/chat.ts';
 import { sessionSource } from './chat/source.ts';
@@ -90,6 +91,7 @@ async function main() {
     port: config.port,
     // Side-by-side preview and test profiles must not replace the installed CLI plugin.
     pluginDir: process.env.AGENTVAN_ANTIGRAVITY_PLUGIN_DIR || undefined,
+    modelsCachePath: path.join(config.home, 'antigravity-models.json'),
   });
   const adapters = new Map<string, AgentAdapter>([
     [claude.kind, claude],
@@ -109,6 +111,9 @@ async function main() {
   await claude.install({ port: config.port, pluginDir: config.pluginDir, mcpConfigPath });
   await gemini.install({ port: config.port, pluginDir: config.pluginDir, mcpConfigPath });
   await antigravity.install({ port: config.port, pluginDir: config.pluginDir, mcpConfigPath });
+  // Pre-warm dynamic model lists in the background so New Chat and New Session open immediately.
+  if (detectedAntigravity.installed) void antigravity.listModels?.().catch(() => {});
+  if (detectedCodex.installed) void codex.listModels?.().catch(() => {});
 
   const tmux = new Tmux(tmuxBin, config.tmuxSocket, config.tmuxConfPath);
   const terminals = new TerminalManager(tmux, store, sessions, adapters);
@@ -188,6 +193,7 @@ async function main() {
   const chats = new ChatService(db, {
     'claude-code': detected.bin ? claudeChat(detected.bin) : undefined,
     codex: detectedCodex.bin ? codexChat(detectedCodex.bin) : undefined,
+    antigravity: detectedAntigravity.bin ? antigravityChat(detectedAntigravity.bin) : undefined,
   }, (chat, request) => {
     store.emit('change', { type: 'chat', chat });
     if (request) notifier.chatRequest(chat, request);

@@ -33,8 +33,8 @@ export function ProjectPermissions({ project, disabled }: {
 }) {
   const { data, error, cwd, agent, busy, update } = project;
   const dialog = useRef<HTMLDialogElement>(null);
-  const label = agent === 'codex' ? 'Codex' : 'Claude Code';
-  const options: ProjectMode[] = agent === 'codex'
+  const label = agent === 'codex' ? 'Codex' : agent === 'antigravity' ? 'Antigravity' : 'Claude Code';
+  const options: ProjectMode[] = agent === 'codex' || agent === 'antigravity'
     ? ['supervised', 'ask', 'deny-edits', 'accept-edits', 'auto'] : ['ask', 'deny-edits', 'accept-edits'];
   const [choice, setChoice] = useState<ProjectMode | ''>('');
   useEffect(() => { setChoice(data?.mode ?? ''); }, [data]);
@@ -73,7 +73,7 @@ export function ProjectPermissions({ project, disabled }: {
           </div>
           <p className="text-xs text-muted">Existing chats keep their current mode. Full access always requires confirmation.</p>
           {(choice === 'auto' || choice === 'accept-edits') && <p className="text-xs text-attention">
-            {choice === 'auto' ? 'Codex may approve commands and access without asking.' : 'Project edits will be approved automatically.'}
+            {choice === 'auto' ? `${label} may approve commands and access without asking.` : 'Project edits will be approved automatically.'}
           </p>}
         </section>
         <section className="space-y-2 border-t border-border pt-4">

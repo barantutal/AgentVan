@@ -10,16 +10,14 @@ These results include historical tests from the 1.0.0-rc.1 candidate. The curren
 | --- | --- | --- | --- | --- |
 | Claude Code 2.1.353 | Live stream and native session | Stop and resume | Full Edit and Write previews, one-time decisions | Single choice |
 | Codex 0.178.0 | Live stream and native thread | Stop and resume | Complete patches, one-time decisions | Single choice, asynchronous path tested live |
-| Antigravity 1.6.1 | Historical rc.1 Chat tests; existing chats are now read-only | Continue in a terminal session | Use terminal mode | Use terminal mode |
+| Antigravity 1.6.3 | Live stream, `session/resume`, models + reasoning levels, mid-turn steering | Stop (`session/cancel`) and resume | Edit, Write, unified Patch, Command and MCP approvals | ACP `elicitation/create` (`ask_question`) and `interaction_*` questions |
 | Gemini CLI 0.70.0 | ACP initialized and created a session. First model request returned HTTP 401. | Unverified | Unverified | Unverified |
 
 Choose **Gemini · Open terminal…** to open the existing terminal launcher with the folder and draft prefilled. Gemini and Antigravity remain available in terminal mode. Gemini Chat remains disabled until a working login passes live tests. Never approve project trust on behalf of the user.
 
 ### Antigravity
 
-The Antigravity terminal adapter remains available for `agy` sessions. The earlier Chat adapter was removed: new Antigravity chats and follow-ups are rejected, while existing chat records remain readable and can be handed off to Claude Code or Codex. No database migration is needed. Use a terminal session to continue working with Antigravity.
-
-Use trusted projects in terminal mode. The agent runs under its CLI settings and sandbox. Earlier rc.1 Chat tests covered a reviewed single-file edit; that chat functionality is no longer available. Use terminal mode for Antigravity permissions, custom tools or interactive dialogs.
+Antigravity Chat runs Google's official `agy acp` (ACP v2) server over stdio. It supports account models and per-model reasoning levels, `session/resume`, file/command/MCP approvals, both `elicitation/create` (`ask_question`) and `interaction_*` questions, and mid-turn steering (`agy >= 1.5.0`). Paired phones can follow, start, and continue Antigravity chats in **Files** + **Ask before edits** mode (including **Continue with safe permissions**).
 
 ## Share an existing chat with a phone
 

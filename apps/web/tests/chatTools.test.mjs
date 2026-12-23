@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { quoteText, matchesChat, mergeChatPage, fileMention, messageKeys } from '../src/chatTools.ts';
+import { quoteText, matchesChat, mergeChatPage, fileMention, slashMention, messageKeys } from '../src/chatTools.ts';
 
 test('reply and activity identity survives prepending older turns and streaming edits', () => {
   const items = [{ turnKey: 'a' }, { text: 'first' }, { text: 'second' }, { turnKey: 'b' }, { text: 'live' }];
@@ -25,6 +25,13 @@ test('file mentions honor the caret and ignore email addresses', () => {
   assert.deepEqual(fileMention('edit @src later', 9), { start: 5, end: 9, query: 'src' });
   assert.equal(fileMention('user@host', 9), undefined);
   assert.equal(fileMention('\n@', 2).query, '');
+});
+
+test('slash mentions match only leading slash commands at the caret', () => {
+  assert.deepEqual(slashMention('/pl', 3), { start: 0, end: 3, query: 'pl' });
+  assert.deepEqual(slashMention('/', 1), { start: 0, end: 1, query: '' });
+  assert.equal(slashMention('/plan something', 15), undefined);
+  assert.equal(slashMention('hello /plan', 11), undefined);
 });
 
 test('phone refresh replaces the overlapping tail without losing loaded history', () => {

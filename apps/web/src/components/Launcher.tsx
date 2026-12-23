@@ -23,6 +23,7 @@ import {
 } from '@agentvan/shared';
 import { type FormEvent, type KeyboardEvent, type ReactNode, useEffect, useRef, useState } from 'react';
 import { api } from '../api.ts';
+import { cachedAgentModels, fetchAgentModels } from '../chatModels.ts';
 import { IS_MAC } from '../format.ts';
 import { type LauncherPreset, useStore } from '../store.ts';
 import { AgentLogo } from './AgentLogo.tsx';
@@ -155,9 +156,9 @@ export function Launcher({ preset }: { preset: LauncherPreset }) {
   const codex = agent === 'codex';
   const gemini = agent === 'gemini';
   const antigravity = agent === 'antigravity';
-  const [codexModels, setCodexModels] = useState<AgentModelChoice[]>([]);
+  const [codexModels, setCodexModels] = useState<AgentModelChoice[]>(() => cachedAgentModels('codex'));
   const [geminiModels, setGeminiModels] = useState<AgentModelChoice[]>([...GEMINI_MODEL_CHOICES]);
-  const [antigravityModels, setAntigravityModels] = useState<AgentModelChoice[]>([]);
+  const [antigravityModels, setAntigravityModels] = useState<AgentModelChoice[]>(() => cachedAgentModels('antigravity'));
   const [settings, setSettings] = useState<SettingsDTO | null>(storeSettings);
   const [cwd, setCwd] = useState(() => preset.cwd ?? localStorage.getItem(LAST_CWD) ?? '');
   const [model, setModel] = useState(claude ? initialDefaults.launchModel : '');
@@ -197,22 +198,19 @@ export function Launcher({ preset }: { preset: LauncherPreset }) {
   }, [handoff, initialCwd]);
 
   useEffect(() => {
-    if (codex) void api.agentModels('codex').then(setCodexModels).catch(() => {});
+    if (codex) void fetchAgentModels('codex').then(setCodexModels);
   }, [codex]);
 
   useEffect(() => {
     if (!gemini) return;
-    void api
-      .agentModels('gemini')
-      .then((list) => {
-        if (list.length) setGeminiModels(list);
-      })
-      .catch(() => {});
+    void fetchAgentModels('gemini').then((list) => {
+      if (list.length) setGeminiModels(list);
+    });
   }, [gemini]);
 
   useEffect(() => {
     if (!antigravity) return;
-    void api.agentModels('antigravity').then(setAntigravityModels).catch(() => {});
+    void fetchAgentModels('antigravity').then(setAntigravityModels);
   }, [antigravity]);
 
   useEffect(() => {

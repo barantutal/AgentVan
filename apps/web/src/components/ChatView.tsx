@@ -1,4 +1,4 @@
-import { codexAgentsEnabled, phoneChatRestriction, type ChatToolProfile, type SessionChatPreview, type ChatAgent, type ChatAnswer, type ChatCommand, type ChatPermission, type ChatFrame, type ChatRequest, type ChatSummary, type ChatTurn } from '@agentvan/shared';
+import { codexAgentsEnabled, phoneChatRestriction, type ChatSlashCommand, type ChatSubagentTranscript, type ChatToolProfile, type SessionChatPreview, type ChatAgent, type ChatAnswer, type ChatCommand, type ChatPermission, type ChatFrame, type ChatRequest, type ChatSummary, type ChatTurn } from '@agentvan/shared';
 import { memo, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { api, ApiError, wsUrl } from '../api.ts';
 import { activityLabel, chatStatusLabel, groupActivity, toolTitle } from '../chatActivity.ts';
@@ -27,7 +27,7 @@ const button = 'rounded-lg border border-border bg-panel px-3 py-2 text-xs font-
 const primary = 'rounded-lg bg-accent px-3 py-2 text-xs font-semibold text-accent-text hover:opacity-90 disabled:opacity-50';
 const open = (id: string) => useStore.getState().activate(id ? { kind: 'chat', id } : newChatPane());
 
-interface Conversation { chat: ChatSummary; turns: ChatTurn[]; pending?: ChatRequest; pendingCount?: number }
+interface Conversation { chat: ChatSummary; turns: ChatTurn[]; pending?: ChatRequest; pendingCount?: number; commands?: ChatSlashCommand[] }
 function useConversation(id: string) {
   const [data, setData] = useState<Conversation>();
   const [online, setOnline] = useState(false);
@@ -48,7 +48,7 @@ function useConversation(id: string) {
           const turns = previous.turns.slice();
           const index = turns.findIndex(t => t.id === frame.turn.id);
           turns[index < 0 ? turns.length : index] = frame.turn;
-          return { chat: frame.chat, turns, pending: frame.pending, pendingCount: frame.pendingCount };
+          return { chat: frame.chat, turns, pending: frame.pending, pendingCount: frame.pendingCount, commands: frame.commands ?? previous.commands };
         });
         setOnline(true);
       };
@@ -65,7 +65,63 @@ function useConversation(id: string) {
   return { data, online, missing };
 }
 
-const Turn = memo(function Turn({ turn, quote }: { turn: ChatTurn; quote: React.RefObject<(source: string) => void> }) {
+function SubagentDetails({ chatId, childId }: { chatId: string; childId: string }) {
+  const [transcript, setTranscript] = useState<ChatSubagentTranscript>();
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState('');
+  async function load() {
+    setLoading(true);
+    setError('');
+    try { setTranscript(await api.chatSubagent(chatId, childId)); }
+    catch (e) { setError(e instanceof Error ? e.message : 'Subagent activity unavailable.'); }
+    finally { setLoading(false); }
+  }
+  useEffect(() => { void load(); }, [chatId, childId]);
+  return <div className="border-t border-border p-3 space-y-2 text-xs">
+    <div className="flex items-center justify-between gap-2 text-muted">
+      <span>Subagent work{transcript?.model ? ' · ' + transcript.model : ''}</span>
+      <button type="button" disabled={loading} className="text-accent hover:underline disabled:opacity-50" onClick={() => void load()}>
+        {loading ? 'Loading…' : 'Refresh'}
+      </button>
+    </div>
+    {error && <p className="text-faint">{error}</p>}
+    {transcript && !transcript.items.length && <p className="text-faint">No recorded steps yet.</p>}
+    {transcript && transcript.items.length > 0 && (
+      <ol className="max-h-60 space-y-1.5 overflow-y-auto border-l border-border pl-3">
+        {transcript.items.map(entry => (
+          <li key={entry.id} className="leading-5">
+            {entry.kind === 'tool' ? (
+              <span className="font-mono text-faint"><span className="font-sans font-medium text-muted">{entry.name}</span> {entry.summary}</span>
+            ) : entry.kind === 'assistant' ? (
+              <span className="whitespace-pre-wrap text-text">{entry.text.slice(0, 600)}{entry.text.length > 600 ? '…' : ''}</span>
+            ) : entry.kind === 'user' ? (
+              <span className="text-muted">Prompt: {entry.text.slice(0, 240)}{entry.text.length > 240 ? '…' : ''}</span>
+            ) : (
+              <span className="text-faint">{entry.label}</span>
+            )}
+          </li>
+        ))}
+      </ol>
+    )}
+  </div>;
+}
+
+function ToolDetails({ item, chatId }: { item: Extract<ChatTurn['items'][number], { kind: 'tool' }>; chatId?: string }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <details open={open} onToggle={e => setOpen(e.currentTarget.open)} className="mx-3 rounded-lg border border-border bg-bg text-xs text-muted">
+      <summary className="cursor-pointer truncate px-3 py-2 font-medium">
+        {item.status && <span className={'mr-2 ' + (['Completed', 'Applied'].includes(item.status) ? 'text-done' : 'text-attention')}>{item.status}</span>}
+        {item.name} <span className="ml-2 font-mono font-normal text-faint">{toolTitle(item)}</span>
+        {item.subagentId && <span className="ml-2 rounded bg-raised px-1.5 py-0.5 text-[10.5px] font-normal text-accent">Subagent work</span>}
+      </summary>
+      <pre className="overflow-x-auto whitespace-pre-wrap break-all border-t border-border p-3">{item.files?.join('\n') || item.summary || item.name}</pre>
+      {open && item.subagentId && chatId && <SubagentDetails chatId={chatId} childId={item.subagentId} />}
+    </details>
+  );
+}
+
+const Turn = memo(function Turn({ turn, quote, chatId }: { turn: ChatTurn; quote: React.RefObject<(source: string) => void>; chatId?: string }) {
   return (
     <article className="space-y-3">
       {turn.history && <EarlierMessages messages={turn.history} />}
@@ -91,13 +147,7 @@ const Turn = memo(function Turn({ turn, quote }: { turn: ChatTurn; quote: React.
           </ol>
         </details>
       ) : item.kind === 'tool' ? (
-        <details key={item.id} className="mx-3 rounded-lg border border-border bg-bg text-xs text-muted">
-          <summary className="cursor-pointer truncate px-3 py-2 font-medium">
-            {item.status && <span className={'mr-2 ' + (['Completed', 'Applied'].includes(item.status) ? 'text-done' : 'text-attention')}>{item.status}</span>}
-            {item.name} <span className="ml-2 font-mono font-normal text-faint">{toolTitle(item)}</span>
-          </summary>
-          <pre className="overflow-x-auto whitespace-pre-wrap break-all border-t border-border p-3">{item.files?.join('\n') || item.summary || item.name}</pre>
-        </details>
+        <ToolDetails key={item.id} item={item} chatId={chatId} />
       ) : item.kind === 'marker' && item.responses ? (
         <section key={item.id} aria-label="Question history" className="mx-3 divide-y divide-border rounded-xl border border-border bg-bg px-4 text-[13px]">
           {item.responses.map((r, index) => <div className="space-y-1 py-3 wrap-anywhere" key={index}>
@@ -121,9 +171,9 @@ const Turn = memo(function Turn({ turn, quote }: { turn: ChatTurn; quote: React.
   );
 });
 
-function ToolReview({ request }: { request: Extract<ChatRequest, { tool: 'ClaudeTool' | 'CodexTool' }> }) {
+function ToolReview({ request }: { request: Extract<ChatRequest, { tool: 'ClaudeTool' | 'CodexTool' | 'AntigravityTool' }> }) {
   const { command, ...options } = request.input;
-  const provider = request.tool === 'ClaudeTool' ? 'Claude' : 'Codex';
+  const provider = request.tool === 'ClaudeTool' ? 'Claude' : request.tool === 'AntigravityTool' ? 'Antigravity' : 'Codex';
   const bash = request.tool === 'ClaudeTool' && request.name === 'Bash' && typeof command === 'string';
   const args = bash ? options : request.input;
   const code = 'rounded-md border border-border bg-bg px-3 py-2 font-mono text-xs whitespace-pre-wrap';
@@ -133,6 +183,7 @@ function ToolReview({ request }: { request: Extract<ChatRequest, { tool: 'Claude
     </h3>
     <div className="space-y-2 px-4 py-3 wrap-anywhere">
       {request.reason && <p dir="auto">{request.reason}</p>}
+      {request.warning && <p role="alert" className="rounded-md bg-attention-soft px-3 py-2 text-xs text-attention">{request.warning}</p>}
       {request.environment && <p className="text-xs text-muted">Environment · <code>{request.environment}</code></p>}
       {bash && <pre dir="ltr" className={code}>{command}</pre>}
       {Object.keys(args).length > 0 && <pre dir="ltr" className={code}>{JSON.stringify(args, null, 2)}</pre>}
@@ -152,16 +203,17 @@ function Permission({ request, disabled, decide, label, drafts }: {
   const scope = request.tool === 'Permissions' ? 'Allow for this turn' : 'Allow once';
   return (
     <section className="mb-3 max-h-[44vh] overflow-auto rounded-xl border border-attention/40 bg-panel text-[13px]"
-      aria-label={request.tool === 'CodexTool' ? 'Codex tool approval' : request.tool === 'ClaudeTool' ? 'Claude tool approval' : request.tool === 'Command' ? 'Command approval' : request.tool === 'Permissions' ? 'Access approval' : 'File approval'}>
-      {request.tool === 'ClaudeTool' || request.tool === 'CodexTool' ? (
+      aria-label={request.tool === 'CodexTool' ? 'Codex tool approval' : request.tool === 'ClaudeTool' ? 'Claude tool approval' : request.tool === 'AntigravityTool' ? 'Antigravity tool approval' : request.tool === 'Command' ? 'Command approval' : request.tool === 'Permissions' ? 'Access approval' : 'File approval'}>
+      {request.tool === 'ClaudeTool' || request.tool === 'CodexTool' || request.tool === 'AntigravityTool' ? (
         <ToolReview request={request} />
       ) : request.tool === 'Command' || request.tool === 'Permissions' ? (
         <>
           <h3 className="bg-attention-soft px-4 py-3 font-semibold">
-            {request.tool === 'Command' ? 'Allow Codex to run this command?' : 'Allow Codex extra access for this turn?'}
+            {request.tool === 'Command' ? `Allow ${label} to run this command?` : `Allow ${label} extra access for this turn?`}
           </h3>
           <div className="space-y-2 px-4 py-3 wrap-anywhere">
             {request.reason && <p dir="auto">{request.reason}</p>}
+            {request.warning && <p role="alert" className="rounded-md bg-attention-soft px-3 py-2 text-xs text-attention">{request.warning}</p>}
             {request.tool === 'Command' ? (
               <>
                 <pre dir="ltr" className="rounded-md border border-border bg-bg px-3 py-2 font-mono text-xs whitespace-pre-wrap">{request.command}</pre>
@@ -178,7 +230,7 @@ function Permission({ request, disabled, decide, label, drafts }: {
                   </li>)}
                   {request.globScanMaxDepth != null && <li className="py-2">Maximum glob scan depth · {request.globScanMaxDepth}</li>}
                 </ul>
-                <p className="text-xs text-attention">Codex can use this access without asking again until this turn ends.</p>
+                <p className="text-xs text-attention">{label} can use this access without asking again until this turn ends.</p>
               </>
             )}
             <p className="text-xs text-muted">Working folder · <code dir="ltr" className="whitespace-pre-wrap">{request.cwd}</code></p>
@@ -187,7 +239,7 @@ function Permission({ request, disabled, decide, label, drafts }: {
         </>
       ) : request.tool === 'Patch' ? (
         <>
-          <h3 className="bg-attention-soft px-4 py-3 font-semibold">Allow Codex to apply this patch? · {request.changes.length} {request.changes.length === 1 ? 'file' : 'files'}</h3>
+          <h3 className="bg-attention-soft px-4 py-3 font-semibold">Allow {label} to apply this patch? · {request.changes.length} {request.changes.length === 1 ? 'file' : 'files'}</h3>
           {request.changes.map((change, index) => (
             <details key={index} open={request.changes.length === 1} className="border-t border-border font-mono text-xs">
               <summary className="cursor-pointer break-all bg-raised px-4 py-2 hover:bg-hover">{change.kind} · {change.path}{change.moveTo && ' → ' + change.moveTo}</summary>
@@ -202,7 +254,7 @@ function Permission({ request, disabled, decide, label, drafts }: {
       ) : (
         <>
           <div className="border-b border-border bg-attention-soft px-4 py-3">
-            <h3 className="font-semibold">{request.tool === 'Edit' ? `Allow ${label} to edit this file?` : 'Allow Claude to write this file?'}</h3>
+            <h3 className="font-semibold">{request.tool === 'Edit' ? `Allow ${label} to edit this file?` : `Allow ${label} to write this file?`}</h3>
             <p className="mt-1 break-all font-mono text-xs">{request.path}</p>
           </div>
           <div className="font-mono text-xs">
@@ -287,7 +339,19 @@ export function ChatView({ id, origin, initialCwd }: { id: string; origin?: Sess
   const sidebarOpen = useStore(s => s.sidebarOpen);
   const closeSidebar = () => useStore.getState().setSidebarOpen(false);
   const locked = busy || picking || !!retry || draft.reading || summarizing;
-  const shortcuts = useChatShortcuts(chat?.cwd ?? cwd.trim(), data?.turns, input, text, setText, locked);
+  const agent: ChatAgent = chat?.agent ?? selected;
+  const [defaultCommands, setDefaultCommands] = useState<ChatSlashCommand[]>([]);
+  useEffect(() => {
+    if (data?.commands?.length || agent !== 'antigravity') {
+      if (agent !== 'antigravity') setDefaultCommands([]);
+      return;
+    }
+    let live = true;
+    void api.chatCommands(agent).then(list => { if (live) setDefaultCommands(list); }, () => {});
+    return () => { live = false; };
+  }, [agent, data?.commands?.length]);
+  const slashCommands = data?.commands?.length ? data.commands : defaultCommands;
+  const shortcuts = useChatShortcuts(chat?.cwd ?? cwd.trim(), data?.turns, input, text, setText, locked, slashCommands);
   const quote = useRef<(source: string) => void>(() => {});
   quote.current = source => {
     if (locked) return;
@@ -297,19 +361,21 @@ export function ChatView({ id, origin, initialCwd }: { id: string; origin?: Sess
     setText(next);
     input.current?.focus();
   };
-  const legacyAntigravity = chat?.agent === 'antigravity';
-  const agent: ChatAgent = chat?.agent === 'antigravity' ? 'claude-code' : chat?.agent ?? selected;
+  const supervisedCapable = agent === 'codex' || agent === 'antigravity';
   const project = useProjectPermissions(chat?.cwd ?? cwd.trim(), agent);
   const override = mode && mode.turnId === chat?.turnId && mode.key === project.key ? mode.value : undefined;
-  const permission = override ?? chat?.permission ?? (!id ? project.data?.mode : undefined) ?? (!id && agent === 'codex' ? 'supervised' : 'ask');
+  const permission = override ?? chat?.permission ?? (!id ? project.data?.mode : undefined) ?? (!id && supervisedCapable ? 'supervised' : 'ask');
   const savedTools = agent === 'codex'
     ? (chat?.status === 'working' ? data?.turns.at(-1)?.codexProfile : chat?.codexProfile)
-    : chat?.claudeProfile;
+    : agent === 'antigravity'
+      ? chat?.antigravityProfile
+      : chat?.claudeProfile;
   const selectedTools = tools && tools.turnId === chat?.turnId && tools.key === project.key ? tools.value : savedTools;
   const toolProfile = chatToolProfile(!id, permission, selectedTools);
   const restriction = phoneChatRestriction(toolProfile, permission);
   const claudeProfile = agent === 'claude-code' ? toolProfile : undefined;
   const codexProfile = agent === 'codex' && toolProfile !== 'files' ? toolProfile : undefined;
+  const antigravityProfile = agent === 'antigravity' ? toolProfile : undefined;
   const label = chat ? chatAgentLabel(chat.agent) : agents[agent];
   const canFork = origin?.preview.canFork && agent === origin.session.agentKind;
   const fork = !!canFork && !preferSummary;
@@ -323,8 +389,8 @@ export function ChatView({ id, origin, initialCwd }: { id: string; origin?: Sess
   const running = chat && ['working', 'approval', 'stopping'].includes(chat.status);
   const disabled = busy || (id ? !online : !connected);
   const canDirect = !!running && chat.status !== 'stopping' && !disabled && !locked && !!text.trim() && !draft.files.length;
-  const steerable = agent === 'codex' && (!pending || (pending.tool === 'AskUserQuestion' && pending.blocking === false));
-  const ready = !!(id || override || project.data) && !legacyAntigravity && available(agent) && !missingSession && !disabled && !running && !locked && !!(id || cwd.trim());
+  const steerable = supervisedCapable && (!pending || (pending.tool === 'AskUserQuestion' && pending.blocking === false));
+  const ready = !!(id || override || project.data) && available(agent) && !missingSession && !disabled && !running && !locked && !!(id || cwd.trim());
   const canSend = (input: string) => ready && (!!input.trim() || !!draft.files.length) && input.length <= 64000;
   useLayoutEffect(() => {
     const el = scroller.current;
@@ -382,12 +448,14 @@ export function ChatView({ id, origin, initialCwd }: { id: string; origin?: Sess
   function submit(content = message) {
     if (canDirect) return direct('queue');
     if (!canSend(content)) return;
-    if (permission === 'full' && !window.confirm('Allow Codex full access for this turn? It can run commands, change files outside the project and use the network without prompts.')) return;
+    if (permission === 'full' && !window.confirm(`Allow ${label} full access for this turn? It can run commands, change files outside the project and use the network without prompts.`)) return;
     if (claudeProfile === 'full' && chat?.claudeProfile !== 'full' &&
         !window.confirm('Enable Full tools for this chat? Configured MCP servers can start processes and connect to services when Claude starts. Use only in trusted projects.')) return;
     if (codexProfile === 'full' && chat?.codexProfile !== 'full' &&
         !window.confirm('Enable Full tools for this Codex chat? Plugins, apps and MCP servers can start processes or access signed-in services. Some tools may run without prompts under their configured policies. Use only in trusted projects.')) return;
-    const prompt = { confirmFull: permission === 'full', turnId: crypto.randomUUID(), text: content, attachments: draft.payload, permission, claudeProfile, codexProfile };
+    if (antigravityProfile === 'full' && chat?.antigravityProfile !== 'full' &&
+        !window.confirm('Enable Full tools for this Antigravity chat? Skills, rules and configured MCP servers can start processes or connect to external services when Antigravity starts. Use only in trusted projects.')) return;
+    const prompt = { confirmFull: permission === 'full', turnId: crypto.randomUUID(), text: content, attachments: draft.payload, permission, claudeProfile, codexProfile, antigravityProfile };
     const source = origin && { id: origin.session.id, revision: origin.preview.revision,
       mode: fork ? 'fork' as const : 'summary' as const };
     void command(chat ? { action: 'send', id, previous: chat.turnId, ...prompt } :
@@ -436,7 +504,7 @@ export function ChatView({ id, origin, initialCwd }: { id: string; origin?: Sess
           }} className="min-h-0 flex-1 overflow-y-auto">
             <div className={column + ' space-y-6 py-6 @min-[900px]/chat:space-y-8'}>
               {origin && <EarlierMessages messages={origin.preview.messages} />}
-              {data?.turns.map(turn => <Turn key={turn.id} turn={turn} quote={quote} />)}
+              {data?.turns.map(turn => <Turn key={turn.id} turn={turn} quote={quote} chatId={chat?.id} />)}
               {id && <div role="status" className="flex items-center gap-2 px-3 text-xs text-muted">
                 {running && <span className="size-2 animate-pulse rounded-full bg-accent" />}
                 {missing ? 'Chat unavailable. Start a new chat.' : !online ? 'Connecting…' : chat?.archived ? 'Sending a message will restore this chat.' : chat && chatStatusLabel[chat.status]}
@@ -448,7 +516,7 @@ export function ChatView({ id, origin, initialCwd }: { id: string; origin?: Sess
             <div className="mb-3 flex items-center gap-2 text-sm font-semibold text-accent"><AgentLogo agent={agent} size={22} /> {label}</div>
             <h2 className="text-2xl font-semibold tracking-tight">What are we working on?</h2>
             <p className="mt-2 text-[13px] text-muted">{['auto', 'full', 'accept-edits'].includes(permission) ? 'Choose a trusted project and review the permission mode below.' :
-              permission === 'supervised' ? 'Codex can inspect this project. Review patches, commands that need extra permissions and access requests here.' :
+              permission === 'supervised' ? `${label} can inspect this project. Review edits, commands that need extra permissions and tool requests here.` :
               permission === 'deny-edits' ? `Choose a project. ${label} can read files but cannot edit them.` :
               `Choose a project. ${label} can read its files and will ask before editing.`}</p>
             <div className="mt-5">
@@ -467,7 +535,6 @@ export function ChatView({ id, origin, initialCwd }: { id: string; origin?: Sess
           </button>}
           {connected && !installed && <p className="mb-2 text-xs text-attention">Restart AgentVan to enable the new agent selector.</p>}
           {!available(agent) && <p role="alert" className="mb-2 text-xs text-error">Install {label} and restart AgentVan to use this agent.</p>}
-          {legacyAntigravity && <p role="status" className="mb-2 text-xs text-attention">Antigravity chats are no longer available here. Continue in an Antigravity terminal session.</p>}
           {missingSession && <button className={button + ' mb-2'} onClick={() => open('')}>Start a new chat</button>}
           {pending && chat && <>
             <p role="status" className="mb-2 px-1 text-xs text-muted">
@@ -481,7 +548,7 @@ export function ChatView({ id, origin, initialCwd }: { id: string; origin?: Sess
               <Permission drafts={questionDrafts.current} label={label} key={pending.id} request={pending} disabled={disabled}
                 decide={(allow, answers, remember) => void command({ action: 'decide', id, turnId: chat.turnId, requestId: pending.id, allow, answers,
                   grant: !allow ? undefined : remember ? 'project' : pending.tool === 'Permissions' ? 'turn' :
-                    pending.tool === 'Command' || pending.tool === 'ClaudeTool' || pending.tool === 'CodexTool' ? 'once' : undefined })} />
+                    pending.tool === 'Command' || pending.tool === 'ClaudeTool' || pending.tool === 'CodexTool' || pending.tool === 'AntigravityTool' ? 'once' : undefined })} />
             </div>
           </>}
           {chat && !!queued?.length && <section aria-label="Message queue" className="mb-2 max-h-28 overflow-auto rounded-lg border border-border bg-bg text-xs">
@@ -520,7 +587,7 @@ export function ChatView({ id, origin, initialCwd }: { id: string; origin?: Sess
             <DraftFiles draft={draft} disabled={locked} />
             {shortcuts.menu}
             <textarea ref={input} rows={3} maxLength={64000} aria-label={'Message ' + (agent === 'claude-code' ? 'Claude' : label)} placeholder={running ? 'Queue a follow-up with Enter…' : 'Ask ' + label + ' to explain or change something…'}
-              title="@ to reference a project file · ↑ in an empty draft to recall previous prompts"
+              title={(slashCommands.length ? '/ for slash commands · ' : '') + '@ to reference a project file · ↑ in an empty draft to recall previous prompts'}
               className="focus-visible:outline-none! max-h-52 min-h-16 w-full resize-y bg-transparent px-1 text-sm leading-6 outline-none placeholder:text-faint"
               onPaste={e => {
                 if (!e.clipboardData.files.length) return;
@@ -539,11 +606,11 @@ export function ChatView({ id, origin, initialCwd }: { id: string; origin?: Sess
             <div className="flex items-center gap-1.5">
               <AttachButton draft={draft} disabled={locked} />
               {!id ? <ModelPicker agent={agent} models={models} value={{ ...choice, effort, fast }} change={setChoice} disabled={locked}
-                available={available} missing={kind => kind === 'codex' && !installed ? '(restart required)' : '(not installed)'}
+                available={available} missing={kind => kind !== 'claude-code' && !installed ? '(restart required)' : '(not installed)'}
                 selectAgent={kind => {
                   setSelected(kind);
                   setTools(undefined);
-                  if (mode && ['supervised', 'auto', 'full'].includes(mode.value) && kind !== 'codex') setMode(undefined);
+                  if (mode && ['supervised', 'auto', 'full'].includes(mode.value) && kind === 'claude-code') setMode(undefined);
                   setChoice({ model: '', effort: '', fast: false });
                   setError('');
                 }}
@@ -555,7 +622,7 @@ export function ChatView({ id, origin, initialCwd }: { id: string; origin?: Sess
               </span>}
               <div className="ml-auto flex shrink-0 items-center gap-2">
                 {running && !!text.trim() && <>
-                  {steerable && <button className={button} title="Send to the current Codex turn" disabled={!canDirect} onClick={() => direct('steer')}>Steer</button>}
+                  {steerable && <button className={button} title={'Send to the current ' + label + ' turn'} disabled={!canDirect} onClick={() => direct('steer')}>Steer</button>}
                   <button className={primary} title="Send when the current turn finishes" disabled={!canDirect} onClick={() => direct('queue')}>Queue</button>
                 </>}
                 {running ? <button className={button} disabled={disabled || chat.status === 'stopping'} onClick={() => void command({ action: 'stop', id, turnId: chat.turnId })}>Stop</button> :
@@ -566,19 +633,19 @@ export function ChatView({ id, origin, initialCwd }: { id: string; origin?: Sess
           <div className="mt-1.5 flex flex-wrap items-center justify-between gap-1">
             <CheckoutPicker cwd={chat?.cwd ?? cwd.trim()} change={id || origin ? undefined : setCwd} browse={() => void pick()} disabled={locked} />
             <div className="ml-auto flex shrink-0 items-center">
-              {!legacyAntigravity && <ChatTools codex={agent === 'codex'} value={toolProfile} readOnly={permission === 'deny-edits'}
+              <ChatTools agent={agent} value={toolProfile} readOnly={permission === 'deny-edits'}
                 change={value => setTools({ turnId: chat?.turnId, key: project.key, value })}
-                disabled={locked || !!running || (!!id && !online)} />}
-              <PermissionPicker codex={agent === 'codex'} value={permission} change={value => setMode({ turnId: chat?.turnId, value, key: project.key })}
+                disabled={locked || !!running || (!!id && !online)} />
+              <PermissionPicker supervisedCapable={supervisedCapable} value={permission} change={value => setMode({ turnId: chat?.turnId, value, key: project.key })}
                 disabled={locked || !!running || (!!id && !online)} />
               <ProjectPermissions key={project.key} project={project} disabled={locked || (!!id && !online)} />
             </div>
           </div>
-          {!legacyAntigravity && <p className="mt-1 px-2 text-[11px] text-muted">
+          <p className="mt-1 px-2 text-[11px] text-muted">
             {restriction ? 'Phone · With Allow Continue, use “Continue with safe permissions” after this turn to switch to ' +
               (agent === 'codex' ? 'Local' : 'Files') + ' tools and Ask before edits.'
               : 'Phone · Replies supported with folder sharing and Allow Continue.'}
-          </p>}
+          </p>
           {!id && project.error && !override && <p role="alert" className="px-2 text-xs text-error">{project.error}
             <button className="ml-2 underline" onClick={() => void project.update()}>Retry</button></p>}
           {!id && project.data?.mode && !override && <p className="px-2 text-xs text-muted">Using the project default for {label}</p>}
@@ -593,8 +660,11 @@ export function ChatView({ id, origin, initialCwd }: { id: string; origin?: Sess
           {claudeProfile && claudeProfile !== 'files' && <p className="mt-1 px-2 text-xs text-muted">
             Shell and web{claudeProfile !== 'core' && ', subagents and Chrome'}{claudeProfile === 'full' && ', configured MCP servers'} · Review tool requests here.
           </p>}
+          {antigravityProfile && antigravityProfile !== 'files' && <p className="mt-1 px-2 text-xs text-muted">
+            Shell and web{antigravityProfile !== 'core' && ', subagents'}{antigravityProfile === 'full' && ', skills, rules and configured MCP servers'} · Review tool requests here.
+          </p>}
           {permission === 'full' && <p className="mt-1 px-2 text-xs text-attention">Full access · Commands, files and network without sandbox restrictions for this turn only.</p>}
-          {permission === 'auto' && <p className="mt-1 px-2 text-xs text-muted">Codex reviews requests automatically. It may approve commands and access without asking you.</p>}
+          {permission === 'auto' && <p className="mt-1 px-2 text-xs text-muted">{label} reviews requests automatically. It may approve commands and access without asking you.</p>}
           {permission === 'accept-edits' && <p className="mt-1 px-2 text-xs text-muted">Project file edits are applied automatically. Other requests still need review.</p>}
           {running && !!draft.files.length && <p className="mt-1 px-2 text-xs text-muted">Send attachments after this turn finishes.</p>}
           {!!draft.files.length && <p className="mt-1 px-2 text-[11px] text-muted">File contents will be sent to {label} with your message.</p>}

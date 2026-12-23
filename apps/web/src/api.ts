@@ -1,4 +1,4 @@
-import type { SessionChatPreview, ChatPreferences, ChatPreferenceRequest, ChatCheckout, ChatChanges, ChatCommand, ChatSummary } from '@agentvan/shared';
+import type { SessionChatPreview, ChatPreferences, ChatPreferenceRequest, ChatCheckout, ChatChanges, ChatCommand, ChatSlashCommand, ChatSubagentTranscript, ChatSummary } from '@agentvan/shared';
 import type { ReviewAction, MemoryReview, ReviewSummary, ReviewRequest } from '@agentvan/shared';
 import type {
   ChatArchiveRequest,
@@ -75,6 +75,9 @@ export const api = {
   chatPreferences: (body: ChatPreferenceRequest) => request<ChatPreferences>('/api/chat-preferences', { method: 'POST', body }),
   chatCheckouts: (cwd: string) => request<ChatCheckout[]>('/api/chat-checkouts', { method: 'POST', body: { cwd } }),
   chatFiles: (cwd: string) => request<string[]>('/api/chat-files', { method: 'POST', body: { cwd } }),
+  chatCommands: (agent: string) => request<ChatSlashCommand[]>('/api/chat-commands?agent=' + encodeURIComponent(agent)),
+  chatSubagent: (id: string, childId: string) => request<ChatSubagentTranscript>(
+    '/api/chats/' + encodeURIComponent(id) + '/subagent/' + encodeURIComponent(childId)),
   chat: (body: ChatCommand) => request<ChatSummary>('/api/chats', { method: 'POST', body }),
   archiveChats: (body: ChatArchiveRequest) => request<{ ok: true }>('/api/chats/archive', { method: 'POST', body }),
   chatChanges: (id: string, file?: string) => request<ChatChanges>(

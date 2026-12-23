@@ -18,7 +18,7 @@ function fixture(t: TestContext) {
     return { interrupt() { call.stopped = true; }, close() { call.closed = true; } };
   };
   const create = { action: 'create', model: '', cwd: process.cwd(), text: 'first', turnId: randomUUID() } as const;
-  const service = new ChatService(db, { 'claude-code': provider, codex: provider }, () => {});
+  const service = new ChatService(db, { 'claude-code': provider, codex: provider, antigravity: provider }, () => {});
   const subscribe = (id: string, owner = service) => {
     const frames: ChatFrame[] = [];
     const off = owner.subscribe(id, f => frames.push(structuredClone(f)));
@@ -336,20 +336,43 @@ test('old preview chats resume with Claude and a missing Codex thread never star
   assert.equal(calls.length, 2);
 });
 
-test('Antigravity chats stay readable but cannot be created or continued', t => {
-  const { calls, service, create, db } = fixture(t);
-  const chat = service.command(create);
-  calls[0]!.emit({ type: 'text', text: 'Saved reply' });
-  calls[0]!.emit({ type: 'end' });
-  db.prepare("UPDATE chats SET summary = json_set(summary, '$.agent', 'antigravity') WHERE id = ?").run(chat.id);
+test('Antigravity chats default to Supervised, enforce profiles and AntigravityTool desktop review', t => {
+  const { calls, service, create, subscribe } = fixture(t);
+  assert.deepEqual(service.available(), ['claude-code', 'codex', 'antigravity']);
+  const start = { ...create, agent: 'antigravity', model: 'gemini-4-neon', effort: 'high', antigravityProfile: 'full' } as const;
+  assert.throws(() => service.command({ ...start, agent: 'codex' }), ChatError);
+  assert.throws(() => service.command({ ...start, permission: 'deny-edits' }), ChatError);
+  assert.throws(() => service.command({ ...start, antigravityProfile: 'bogus' } as unknown as ChatCommand), ChatError);
 
-  assert.deepEqual(service.available(), ['claude-code', 'codex']);
-  assert.equal(service.get(chat.id).agent, 'antigravity');
-  assert.equal(service.page(chat.id).turns[0]?.items.at(-1)?.kind, 'assistant');
-  assert.throws(() => service.command({ action: 'send', id: chat.id, previous: chat.turnId,
-    turnId: randomUUID(), text: 'Continue' }), /no longer available in Chat/);
-  assert.throws(() => service.command({ ...create, agent: 'antigravity', turnId: randomUUID() } as unknown as ChatCommand), /Unsupported chat agent/);
-  assert.equal(calls.length, 1);
+  const { id, turnId, permission } = service.command(start);
+  assert.equal(permission, 'supervised');
+  const sessionId = randomUUID();
+  calls[0]!.emit({ type: 'session', id: sessionId });
+
+  const request = { id: 'mcp-1', tool: 'AntigravityTool', name: 'github / list_prs', cwd: create.cwd, input: {}, warning: 'External network access' } as const;
+  const answers: boolean[] = [];
+  calls[0]!.emit({ type: 'request', request, answer: allow => answers.push(allow) });
+  assert.deepEqual(subscribe(id).frames[0]?.pending, request);
+
+  const decide = { action: 'decide', id, turnId, requestId: 'mcp-1', allow: true, grant: 'once' } as const;
+  assert.throws(() => service.phoneCommand(decide, 'phone'), ChatError);
+  assert.throws(() => service.command({ ...decide, grant: 'project' }), ChatError);
+  assert.throws(() => service.command({ ...decide, grant: undefined }), ChatError);
+  service.command(decide);
+  assert.deepEqual(answers, [true]);
+
+  const queuedId = randomUUID();
+  service.command({ action: 'queue', id, turnId, messageId: queuedId, text: 'queued follow-up' });
+  calls[0]!.emit({ type: 'end' });
+  assert.equal(service.get(id).antigravityProfile, 'full');
+  calls[1]!.emit({ type: 'end' });
+
+  // Switching to Files (undefined) blocks AntigravityTool requests and allows phone continuation
+  const next = { action: 'send' as const, id, previous: queuedId, turnId: randomUUID(), text: 'safe follow-up', permission: 'ask' as const };
+  service.phoneCommand(next, 'phone');
+  assert.equal(service.get(id).antigravityProfile, undefined);
+  calls[2]!.emit({ type: 'request', request, answer: allow => answers.push(allow) });
+  assert.deepEqual(answers, [true, false]);
 });
 
 test('expired approvals stop the runtime and cannot be replayed after the deadline', t => {
@@ -508,12 +531,14 @@ test('chat stores a supported effort and speed and rejects the rest before launc
   const { calls, service, create } = fixture(t);
   const next = () => ({ ...create, turnId: randomUUID() });
   for (const change of [{ effort: 'turbo' }, { effort: 5 }, { fast: true }, { fast: 'yes' },
-    { agent: 'codex', effort: '--x' }, { agent: 'antigravity', effort: 'high' }]) {
+    { agent: 'codex', effort: '--x' }, { agent: 'antigravity', effort: '--x' }, { agent: 'antigravity', fast: true }]) {
     assert.throws(() => service.command({ ...next(), ...change } as ChatCommand), ChatError);
   }
   assert.equal(calls.length, 0);
   const claude = service.command({ ...next(), model: 'opus', effort: 'xhigh' });
   assert.deepEqual([claude.effort, claude.fast], ['xhigh', undefined]);
+  const agy = service.command({ ...next(), agent: 'antigravity', model: 'gemini-4-neon', effort: 'high' });
+  assert.deepEqual([agy.effort, agy.fast], ['high', undefined]);
   const cmd = { ...next(), agent: 'codex', model: 'gpt-example', effort: 'minimal', fast: true } as const;
   const codex = service.command(cmd);
   assert.deepEqual([codex.effort, codex.fast], ['minimal', true]);
@@ -521,7 +546,7 @@ test('chat stores a supported effort and speed and rejects the rest before launc
   assert.equal(service.command(cmd).id, codex.id);
   assert.throws(() => service.command({ ...cmd, effort: 'high' }), ChatError);
   assert.throws(() => service.command({ ...cmd, fast: false }), ChatError);
-  assert.equal(calls.length, 2);
+  assert.equal(calls.length, 3);
 });
 
 const elevated = { id: 'cmd', tool: 'Command' as const, cwd: '/example', command: 'git switch -c feature' };
@@ -862,4 +887,51 @@ test('question attachments stay with their answer, share limits, and expire afte
   assert.match(history, /screen.png/);
   assert.match(history, /ideas.txt/);
   for (const sensitive of [file.data, image.data, location, 'private reference']) assert.ok(!history.includes(sensitive));
+});
+
+test('Antigravity slash commands propagate on frames and subagent transcripts stay scoped to their chat', async t => {
+  const brainDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agentvan-sub-'));
+  const db = openDb(':memory:');
+  const calls: { emit: (event: ChatEvent) => void }[] = [];
+  const provider: ChatProvider = (_chat, _resume, _text, emit) => {
+    calls.push({ emit });
+    return { interrupt() {}, close() {} };
+  };
+  const service = new ChatService(db, { antigravity: provider }, () => {}, undefined, undefined, brainDir);
+  t.after(() => {
+    service.close();
+    db.close();
+    fs.rmSync(brainDir, { recursive: true, force: true });
+  });
+
+  // Default commands are available before any live update arrives
+  assert.ok(service.commandsFor(undefined, 'antigravity').some(c => c.name === 'plan'));
+
+  const chat = service.command({ action: 'create', agent: 'antigravity', model: '', cwd: process.cwd(), text: 'delegate', turnId: randomUUID() });
+  const frames: ChatFrame[] = [];
+  service.subscribe(chat.id, f => frames.push(structuredClone(f)));
+  assert.ok(frames[0]?.commands?.some(c => c.name === 'goal'));
+
+  calls[0]!.emit({ type: 'commands', commands: [{ name: 'custom-skill', description: 'Run custom skill' }] });
+  assert.deepEqual(frames.at(-1)?.commands, [{ name: 'custom-skill', description: 'Run custom skill' }]);
+
+  const childId = randomUUID();
+  const otherId = randomUUID();
+  const logsDir = path.join(brainDir, childId, '.system_generated', 'logs');
+  fs.mkdirSync(logsDir, { recursive: true });
+  fs.writeFileSync(
+    path.join(logsDir, 'transcript_full.jsonl'),
+    JSON.stringify({ step_index: 1, type: 'PLANNER_RESPONSE', model: 'gemini-4-neon', content: 'Subagent done' }) + '\n',
+  );
+
+  // Unreferenced child session is rejected
+  await assert.rejects(() => service.subagentTranscript(chat.id, childId), ChatError);
+
+  calls[0]!.emit({ type: 'tool', key: 'sub-1', name: 'Subagent', detail: 'Audit', subagentId: childId });
+  const transcript = await service.subagentTranscript(chat.id, childId);
+  assert.equal(transcript.childId, childId);
+  assert.equal(transcript.items[0]?.kind, 'assistant');
+
+  // Unrelated UUID remains rejected
+  await assert.rejects(() => service.subagentTranscript(chat.id, otherId), ChatError);
 });

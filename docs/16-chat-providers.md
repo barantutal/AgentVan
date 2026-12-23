@@ -4,18 +4,31 @@
 
 Select an installed agent and a model when starting a chat. The daemon binds that chat to one provider. A missing agent, expired login or unavailable thread never switches the chat to another provider. The original terminal workspace remains available.
 
-| Capability | Claude Code 2.1.353 | Codex CLI 0.178.0 |
-| --- | --- | --- |
-| Transport | Bidirectional CLI streaming JSON | [App Server](https://developers.openai.com/codex/app-server/) over stdio |
-| Identity | Local chat UUID also identifies the Claude session | Separate local chat UUID and native thread ID |
-| Login | Local Claude Code login | ChatGPT login with OpenAI as the model provider |
-| Model choices | Claude aliases | Local Codex model cache, CLI default if unavailable |
-| Project inspection | Read, Glob, Grep | Commands in the read-only sandbox |
-| File decisions | Edit and Write previews | Review a patch with all affected files |
-| Commands and access | One-time review on desktop and web with Core, Lean or Full | Supervised mode on desktop and web. One command, eligible saved command rules or a turn-scoped access grant |
-| Questions | Single or multiple selections and custom answers | Direct forms respect the other-answer flag. Asynchronous questions use turn steering |
-| During a turn | Queue text follow-ups | Queue text follow-ups or steer the current turn |
-| Permission modes | Ask before edits, Read only, Accept edits | Also Supervised (default), Auto and one-turn Full access |
+| Capability | Claude Code 2.1.353 | Codex CLI 0.178.0 | Antigravity CLI 1.6.3 |
+| --- | --- | --- | --- |
+| Transport | Bidirectional CLI streaming JSON | [App Server](https://developers.openai.com/codex/app-server/) over stdio | Agent Client Protocol (ACP v2) over stdio (`agy acp`) |
+| Identity | Local chat UUID also identifies the Claude session | Separate local chat UUID and native thread ID | Separate local chat UUID and native Antigravity session ID |
+| Login | Local Claude Code login | ChatGPT login with OpenAI as the model provider | Local `agy login` (Google / Workspace / Enterprise) |
+| Model choices | Claude aliases | Local Codex model cache, CLI default if unavailable | Live `agy models` & ACP `configOptions` with per-model reasoning levels |
+| Project inspection | Read, Glob, Grep | Commands in the read-only sandbox | Native file reads and searches inside the workspace |
+| File decisions | Edit and Write previews | Review a patch with all affected files | Edit, Write and unified Patch previews (`edit_file`, `write_file`, `replace_file_content`, ACP diffs) |
+| Commands and access | One-time review on desktop and web with Core, Lean or Full | Supervised mode on desktop and web. One command, eligible saved command rules or a turn-scoped access grant | Supervised mode on desktop and web. Command, MCP and tool approvals with `agy.security.warning` notices |
+| Questions | Single or multiple selections and custom answers | Direct forms respect the other-answer flag. Asynchronous questions use turn steering | Both ACP `elicitation/create` (`ask_question` single/multi-select + custom text) and `interaction_*` choices |
+| During a turn | Queue text follow-ups | Queue text follow-ups or steer the current turn | Queue text follow-ups or steer the current turn (`agy >= 1.5.0`) |
+| Permission modes | Ask before edits, Read only, Accept edits | Also Supervised (default), Auto and one-turn Full access | Also Supervised (default), Auto (when advertised) and one-turn Full access |
+
+## Antigravity tool profiles
+
+New desktop and web Antigravity chats preselect **Full** tools with **Supervised** permissions and ask for confirmation before the first send. Read-only and phone-created chats use **Files**. Non-Full profiles start `agy acp` with `--include-default-customizations=false`; non-Full-access turns keep `--sandbox` enabled.
+
+| Profile | Available tools |
+| --- | --- |
+| Files | Project file reads, edits and interactive questions. Read only disables edits and locks the picker to Files. |
+| Core | Files plus shell commands and web search |
+| Lean | Core plus subagents and swarm tools |
+| Full | Lean plus skills, global rules and configured MCP servers |
+
+Antigravity Chat also supports `/` slash-command autocomplete (`available_commands_update`, plus defaults like `/plan`, `/goal`, `/boost`, `/compact`), read-only inline subagent/swarm work inspection (strictly scoped to child session IDs launched in that chat), post-settle continuation for background commands and scheduled wakes, and temporary answer-image reads scoped to images uploaded in the current turn. Model lists are pre-warmed at daemon startup and cached on disk with stale-while-revalidate refresh so New Chat and New Session open immediately.
 
 ## Claude tool profiles
 

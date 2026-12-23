@@ -133,7 +133,7 @@ Open the private link printed in your terminal. Choose **Chats → New chat** to
 
 ## Chat
 
-Use **Claude Code** or **Codex** for structured project chats. Type `@` to insert a file path, attach images or text, and review edits in **Changes**. Choose **Queue** for the next turn or **Steer** to guide a running Codex turn. See [Chat controls and permissions](docs/guide.md#chat).
+Use **Claude Code**, **Codex** or **Antigravity** for structured project chats. Type `@` to insert a file path, attach images or text, and review edits in **Changes**. Choose **Queue** for the next turn or **Steer** to guide a running Codex or Antigravity turn. See [Chat controls and permissions](docs/guide.md#chat).
 
 All four agents also run in persistent terminals—search previous sessions, resume any conversation or run multiple agents in separate Git worktrees.
 

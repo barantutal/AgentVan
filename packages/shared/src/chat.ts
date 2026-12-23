@@ -1,12 +1,12 @@
 import type { PhoneMessage, PhoneQuestion, TranscriptItem } from './index.ts';
 
-export type ChatAgent = 'claude-code' | 'codex';
+export type ChatAgent = 'claude-code' | 'codex' | 'antigravity';
 export type ChatToolProfile = 'files' | 'core' | 'lean' | 'full';
 export type CodexChatProfile = Exclude<ChatToolProfile, 'files'>;
 export function codexAgentsEnabled(profile?: CodexChatProfile) {
   return profile === 'lean' || profile === 'full';
 }
-export type ChatSummaryAgent = ChatAgent | 'antigravity';
+export type ChatSummaryAgent = ChatAgent;
 export const CHAT_FILE_LIMIT = 4;
 export const CHAT_BYTE_LIMIT = 4 * 1024 * 1024;
 export const CHAT_TEXT_LIMIT = 128 * 1024;
@@ -97,6 +97,7 @@ export interface ChatSummary {
   checkoutRoot?: string;
   claudeProfile?: ChatToolProfile;
   codexProfile?: CodexChatProfile;
+  antigravityProfile?: ChatToolProfile;
   permission?: ChatPermission;
   model: string;
   /** Reasoning effort chosen at creation; the agent's default if absent. */
@@ -114,10 +115,12 @@ export type DesktopApproval = {
   cwd: string;
   reason?: string;
   environment?: string;
+  warning?: string;
 } & (
   | { tool: 'Command'; command: string; network?: { protocol: string; host: string } }
   | { tool: 'ClaudeTool'; name: string; input: Record<string, unknown> }
   | { tool: 'CodexTool'; name: string; input: Record<string, unknown> }
+  | { tool: 'AntigravityTool'; name: string; input: Record<string, unknown> }
   | { tool: 'Permissions'; network: boolean; globScanMaxDepth?: number; files: { access: 'read' | 'write' | 'deny'; path: string }[] }
 );
 
@@ -139,6 +142,7 @@ export interface ChatTurn {
   id: string;
   claudeProfile?: ChatToolProfile;
   codexProfile?: CodexChatProfile;
+  antigravityProfile?: ChatToolProfile;
   items: TranscriptItem[];
   /** Last messages at the fork point, for display only. */
   history?: PhoneMessage[];
@@ -148,15 +152,28 @@ export interface ChatTurn {
   error?: string;
 }
 
+export interface ChatSlashCommand {
+  name: string;
+  description?: string;
+  hint?: string;
+}
+
+export interface ChatSubagentTranscript {
+  childId: string;
+  model?: string;
+  items: TranscriptItem[];
+}
+
 /** The initial frame replaces local state. Subsequent frames replace just the identified turn. */
 export type ChatFrame =
-  | { type: 'snapshot'; chat: ChatSummary; turns: ChatTurn[]; pending?: ChatRequest; pendingCount?: number }
-  | { type: 'turn'; chat: ChatSummary; turn: ChatTurn; pending?: ChatRequest; pendingCount?: number };
+  | { type: 'snapshot'; chat: ChatSummary; turns: ChatTurn[]; pending?: ChatRequest; pendingCount?: number; commands?: ChatSlashCommand[] }
+  | { type: 'turn'; chat: ChatSummary; turn: ChatTurn; pending?: ChatRequest; pendingCount?: number; commands?: ChatSlashCommand[] };
 
 interface ChatPrompt {
   text: string;
   claudeProfile?: ChatToolProfile;
   codexProfile?: CodexChatProfile;
+  antigravityProfile?: ChatToolProfile;
   turnId: string;
   attachments?: ChatAttachment[];
   permission?: ChatPermission;
