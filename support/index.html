@@ -3,6 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="apple-itunes-app" content="app-id=6850581411">
   <meta name="theme-color" content="#0c0e12">
   <meta name="referrer" content="no-referrer">
   <title>AgentVan · Support</title>
@@ -35,10 +36,11 @@
     <div class="layout">
       <article>
         <h2 id="pairing">Pair a phone</h2>
+        <p>On iPhone or iPad, <a href="https://apps.apple.com/app/agentvan/id6850581411">install AgentVan from the App Store</a>. Tap <strong>Try Demo</strong> to explore offline or follow these steps to connect your computer.</p>
         <ol>
           <li>Install <a href="https://github.com/barantutal/AgentVan#quick-start">AgentVan on your computer</a>. Keep it running and join the same private Tailscale network on both devices.</li>
           <li>Open <strong>Settings → Mobile approvals</strong> on your computer. Follow the <a href="https://github.com/barantutal/AgentVan#mobile-approvals">Tailscale Serve instructions</a> to enable private access. Choose <strong>Pair phone</strong>.</li>
-          <li>In the iOS or Android app, tap <strong>Scan QR code</strong>. Alternatively, select <strong>Enter URL manually</strong> and enter the full HTTPS address including its port. You can also open that address in a phone browser.</li>
+          <li>In the app, tap <strong>Scan QR code</strong>. Alternatively, select <strong>Enter URL manually</strong> and enter the full HTTPS address including its port. You can also open that address in a phone browser, including on Android.</li>
           <li>Check the address and device name, enter the eight-digit code if needed and tap <strong>Pair this device</strong>. Each browser and app needs its own code.</li>
         </ol>
         <h2>Common questions</h2>
@@ -61,7 +63,8 @@
         <details>
           <summary>Can I get background alerts in the iPhone app?</summary>
           <p>Before enabling alerts, see <a href="../privacy/#ios-push">how AgentVan handles notification data</a>.</p>
-          <p>In supported iOS and desktop versions, open the network menu after pairing and turn on <strong>Push notifications</strong>. Grant permission, then choose <strong>More → Send test notification</strong>. Follow a chat or session to receive results. Keep the computer awake and connected. If the option is missing, check for updates or use Web Push.</p>
+          <p>With AgentVan 1.1.0 on iPhone, use Web Push from the Home Screen web app. Native push notifications require AgentVan 1.2.0 or later on both your iPhone and computer.</p>
+          <p>After pairing, open the network menu and turn on <strong>Push notifications</strong>. Grant permission, then choose <strong>More → Send test notification</strong>. Follow a chat or session to receive results. Keep the computer awake and connected.</p>
         </details>
         <details>
           <summary>Why do I get test alerts but no Codex chat approvals?</summary>
