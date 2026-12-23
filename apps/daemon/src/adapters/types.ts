@@ -17,6 +17,8 @@ import type {
 
 /** Session summary derived incrementally from the transcript. Agent-independent. */
 export interface TranscriptSummary {
+  /** Native Codex child identity and cumulative usage from the rollout. */
+  codexSubagent?: { id: string; parentId: string; role?: string; tokens?: number; activity?: string };
   usage?: ProviderUsage;
   title: string | null;
   firstPrompt: string | null;

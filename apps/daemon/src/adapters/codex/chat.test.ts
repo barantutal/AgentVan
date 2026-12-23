@@ -174,6 +174,97 @@ test('Codex shows native web and agent activity without copying the delegation p
   ]);
 });
 
+test('Codex connects completed-only activity cards to child threads and keeps their output separate', () => {
+  const { begin, notify, events, receive } = fixture({ codexProfile: 'lean' });
+  begin();
+  const activity = { type: 'subAgentActivity', id: 'start', kind: 'started', model: 'example',
+    agentThreadId: 'child', agentPath: '/root/reviewer' };
+  notify('item/completed', { item: activity });
+  const child = { threadId: 'child', turnId: 'child-turn' };
+  notify('turn/started', { ...child, turn: { id: 'child-turn' } });
+  notify('item/agentMessage/delta', { ...child, itemId: 'message', delta: 'First' });
+  notify('item/agentMessage/delta', { ...child, itemId: 'message', delta: ' answer' });
+  notify('item/completed', { ...child, item: { type: 'agentMessage', id: 'message', text: 'First answer' } });
+  const command = { type: 'commandExecution', id: 'cmd', commandActions: [{ type: 'read', path: '/repo/file.ts' }] };
+  notify('item/started', { ...child, item: command });
+  notify('item/completed', { ...child, item: { ...command, status: 'completed' } });
+  notify('thread/tokenUsage/updated', { ...child, tokenUsage: { total: { totalTokens: 4321 } } });
+  notify('item/completed', { ...child, item: { type: 'agentMessage', id: 'next', text: 'Done' } });
+  notify('turn/completed', { ...child, turn: { id: 'child-turn', status: 'completed' } });
+  notify('item/completed', { item: { ...activity, id: 'finish', kind: 'completed' } });
+  notify('item/agentMessage/delta', { itemId: 'message', delta: 'Parent reply' });
+  const updates = events.filter(e => e.type === 'subagent');
+  assert.equal(updates[0]?.role, 'reviewer');
+  assert.equal(updates[0]?.model, 'example');
+  assert.equal(updates[0]?.status, 'running');
+  assert.equal(updates.at(-1)?.status, 'completed');
+  assert.ok(updates.every(e => e.id === 'child'));
+  assert.ok(updates.some(e => e.tokens === 4321));
+  assert.ok(updates.some(e => e.activity === 'Reading file.ts'));
+  assert.deepEqual(updates.flatMap(e => e.item?.kind === 'assistant' ? [e.item.text] : []), ['First', ' answer', 'Done']);
+  assert.deepEqual(updates.find(e => e.item?.kind === 'result')?.item, { kind: 'result', key: 'cmd', status: 'Completed' });
+  assert.deepEqual(events.filter(e => e.type === 'tool').map(e => e.subagentId), ['child', 'child']);
+  assert.deepEqual(events.filter(e => e.type === 'text').map(e => e.text), ['Parent reply']);
+  assert.ok(!events.some(e => e.type === 'end'));
+  // A read-only context never inherits the parent's approval authority.
+  receive({ ...approval, params: { ...approval.params, ...child } });
+  assert.equal(events.at(-1)?.type, 'end');
+  assert.ok(!events.some(e => e.type === 'request'));
+});
+
+test('Codex handles interruption, renewed activity and late child completion without losing failures', () => {
+  const { begin, notify, events } = fixture({ codexProfile: 'lean' });
+  begin();
+  const activity = (kind: string) => notify('item/completed', { item: {
+    type: 'subAgentActivity', id: kind, kind, agentThreadId: 'worker', agentPath: '/root/worker',
+  } });
+  const change = (type: string) => notify('thread/status/changed', { threadId: 'worker', status: { type } });
+  const status = () => events.filter(e => e.type === 'subagent').at(-1)?.status;
+  activity('started');
+  change('idle');
+  assert.equal(status(), 'running');
+  activity('interrupted');
+  assert.equal(status(), 'stopped');
+  change('active');
+  assert.equal(status(), 'running');
+  change('systemError');
+  activity('completed');
+  assert.equal(status(), 'failed');
+});
+
+test('Codex resolves late spawn IDs, tracks multiple wait results and ignores unrelated threads', () => {
+  const { begin, notify, events, receive } = fixture({ codexProfile: 'full' });
+  begin();
+  const spawn = { type: 'collabAgentToolCall', tool: 'spawnAgent', senderThreadId: 'native', prompt: 'private' };
+  notify('item/started', { item: { ...spawn, id: 'a', receiverThreadIds: [] } });
+  notify('item/completed', { item: { ...spawn, id: 'a', status: 'completed', receiverThreadIds: ['one'],
+    agentsStates: { one: { status: 'pendingInit' } } } });
+  assert.deepEqual(events.at(-1), { type: 'result', key: 'a', status: 'Completed', subagentId: 'one' });
+  assert.equal(events.filter(e => e.type === 'subagent').at(-1)?.status, 'running');
+  receive({ method: 'thread/started', params: { thread: { id: 'two', parentThreadId: 'native', agentNickname: 'Scout' } } });
+  notify('item/completed', { item: { ...spawn, id: 'b', receiverThreadIds: ['two'] } });
+  const wait = { ...spawn, id: 'wait', tool: 'wait', receiverThreadIds: ['one', 'two', 'other'], agentsStates: {
+    one: { status: 'completed', message: 'Answer' }, two: { status: 'errored', message: 'private' },
+    other: { status: 'completed', message: 'private' },
+  } };
+  notify('item/completed', { item: wait });
+  notify('item/completed', { item: { ...wait, id: 'wait-again' } });
+  assert.ok(!events.filter(e => e.type === 'result').at(-1)?.subagentId);
+  const updates = events.filter(e => e.type === 'subagent');
+  assert.ok(updates.some(e => e.id === 'two' && e.role === 'Scout'));
+  assert.equal(updates.filter(e => e.id === 'one' && e.status).at(-1)?.status, 'completed');
+  assert.equal(updates.filter(e => e.id === 'two').at(-1)?.status, 'failed');
+  assert.equal(updates.filter(e => e.item?.kind === 'assistant').length, 1);
+  assert.ok(!updates.some(e => e.id === 'other'));
+  const count = events.length;
+  receive({ method: 'thread/started', params: { thread: { id: 'other', parentThreadId: 'elsewhere' } } });
+  notify('item/completed', { item: { ...spawn, id: 'bad', senderThreadId: 'other', receiverThreadIds: ['other'] } });
+  notify('item/completed', { turnId: 'old', item: { ...spawn, id: 'stale', receiverThreadIds: ['other'] } });
+  notify('item/agentMessage/delta', { threadId: 'other', itemId: 'x', delta: 'private' });
+  assert.equal(events.length, count);
+  assert.doesNotMatch(JSON.stringify(events), /private/);
+});
+
 test('Codex resumes the stored thread, filters duplicated streamed text and targets the native turn for stop', () => {
   const { rpc, sent, events, begin, notify } = fixture({ sessionId: 'native' });
   begin();

@@ -15,6 +15,7 @@ Select an installed agent and a model when starting a chat. The daemon binds tha
 | Commands and access | One-time review on desktop and web with Core, Lean or Full | Supervised mode on desktop and web. One command, eligible saved command rules or a turn-scoped access grant | Supervised mode on desktop and web. Command, MCP and tool approvals with `agy.security.warning` notices |
 | Questions | Single or multiple selections and custom answers | Direct forms respect the other-answer flag. Asynchronous questions use turn steering | Both ACP `elicitation/create` (`ask_question` single/multi-select + custom text) and `interaction_*` choices |
 | During a turn | Queue text follow-ups | Queue text follow-ups or steer the current turn | Queue text follow-ups or steer the current turn (`agy >= 1.5.0`) |
+| Background tasks | Agent and Task calls | Codex child threads | Subagents and swarm workers |
 | Permission modes | Ask before edits, Read only, Accept edits | Also Supervised (default), Auto and one-turn Full access | Also Supervised (default), Auto (when advertised) and one-turn Full access |
 
 ## Antigravity tool profiles
@@ -69,6 +70,12 @@ Use the sliders beside the permission picker to change the default for new chats
 A reviewed request can create a rule for a Claude Edit or a single Codex update to one existing regular project file. Links, moves, additions, deletions, Write and multi-file patches need separate review in manual modes. A file rule covers future edits to the path, including new content on a different branch. Codex can remember selected Git inspections or package scripts such as `npm run check`. Commands must match the original command string, working folder, environment ID and reason. Network approval targets and additional permission profiles are excluded. A changed script can still execute new code under the same command.
 
 The daemon checks rules in SQLite for each eligible request and answers the individual provider callback. This works across new provider processes and daemon restarts. It adds a project rule marker to history. Revoking an approval affects subsequent requests. Read only continues to block mutations, and Ask before edits blocks Codex command escalation. Auto and Full access follow the provider's own policies.
+
+## Inspecting Codex subagents
+
+With **Lean** or **Full** tools, expand **background tasks** above the composer and select a running agent to see its read-only context. Choose **← main** or press **Esc** to return. Once the agent finishes, reopen it from **Open context** on its Agent card.
+
+The [Codex adapter](../apps/daemon/src/adapters/codex/subagents.ts) tracks child threads separately from tool calls. A successful spawn can leave the child running. Model, activity and cumulative token counts appear as Codex reports them. When only the parent reports activity, context can take a moment to appear while AgentVan indexes the child rollout. History shows up to 200 indexed items after verifying the child and its original parent thread against the chat. Older Agent cards without a recorded child ID cannot open a context.
 
 ## Ownership and recovery
 
