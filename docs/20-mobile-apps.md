@@ -31,6 +31,14 @@ After pairing, the desktop highlights the new phone and opens **Chats**. Choose 
 
 Tap **Switch chat** to open a shared conversation. Widget counts reflect the last successful foreground sync. **Needs you** counts chat decisions available to this device. After 15 minutes, the widget replaces the counts with **Tap to refresh**. System scheduling can delay that change. Tap to open AgentVan and request a fresh status before displaying shared chats. The app handles network access and keeps pairing credentials out of the widget. Use a separately paired phone browser or installed web app for Web Push.
 
+## Live Activities on iOS
+
+After pairing, turn on **Live Activities** in the network menu. When a shared chat is working or needs your decision, AgentVan shows one summary on the Lock Screen and in the Dynamic Island on supported iPhones. The hand icon highlights decisions. Touch and hold the island to see both counts. Tap the activity to refresh and open **Shared chats**.
+
+The activity contains only counts and the last sync time. It updates while AgentVan is in the foreground. When you leave the app, it keeps the last snapshot and hides the counts after 15 minutes without a refresh. Push notifications are separate and do not update these counts.
+
+The activity ends when a sync finds no work or decisions, when you turn it off, or when the app detects that pairing has ended. Disconnecting also clears the preference. Demo mode does not start an activity.
+
 ## Alerts
 
 After pairing, open the network menu on iOS or the top **More** menu on Android. Choose **Foreground alerts** and grant notification permission. The app compares consecutive status updates while open. It displays a local notification for new decisions and questions or a shared chat finishing, stopping or failing. Multiple changes can produce one alert. Fast changes between refreshes can be missed. Alerts contain no project names, prompts, paths or commands. Disconnecting or losing pairing clears the preference.
@@ -60,6 +68,8 @@ Open an editable message and choose **Dictate** or the microphone. Review the dr
 ## Verification
 
 Test startup with the computer asleep and then wake it. Verify automatic recovery and manual retry. Pair a new phone, share an empty project and then open a chat there. With foreground alerts enabled, trigger a question and finish a turn. Check that repeated refreshes do not duplicate alerts. Disable alerts and repeat. Test background Web Push separately.
+
+On an iPhone with Dynamic Island, enable Live Activities and start two chats. Check that one activity shows both chats working, then trigger a decision and check the compact and expanded views. Lock the phone for 15 minutes and verify the refresh prompt. Tap it, resolve the decision and finish both chats. Verify dismissal after sync. Repeat with Live Activities disabled and after disconnecting.
 
 On a clean iOS simulator, run the **AgentVanUITests** scheme to check demo entry, approval, exit and reset. From the repository root, use an installed simulator name and a separate bundle identifier to keep test data isolated.
 
