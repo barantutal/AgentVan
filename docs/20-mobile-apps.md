@@ -29,13 +29,13 @@ Find [Support](https://barantutal.github.io/AgentVan/support/) and the [Privacy 
 
 After pairing, the desktop highlights the new phone and opens **Chats**. Choose a folder and click **Allow**. The phone updates automatically and distinguishes an empty shared folder from a missing grant. Enable **Allow Continue** only on trusted devices. Each app has its own browser cookie store. Use **Disconnect** to clear local pairing data and revoke the device on desktop to invalidate its cookie.
 
-Tap **Switch chat** to open a shared conversation. Widget counts reflect the last successful foreground sync. **Needs you** counts chat decisions available to this device. After 15 minutes, the widget replaces the counts with **Tap to refresh**. System scheduling can delay that change. Tap to open AgentVan and request a fresh status before displaying shared chats. The app handles network access and keeps pairing credentials out of the widget. Use a separately paired phone browser or installed web app for Web Push.
+Tap **Switch chat** to open a shared conversation. Widget counts reflect the last successful foreground sync. **Needs you** counts shared chats awaiting a decision, including those marked **On desktop**. After 15 minutes, the widget replaces the counts with **Tap to refresh**. System scheduling can delay that change. Tap to open AgentVan and request a fresh status before displaying shared chats. The app handles network access and keeps pairing credentials out of the widget. Use a separately paired phone browser or installed web app for Web Push.
 
 ## Live Activities on iOS
 
 After pairing, turn on **Live Activities** in the network menu. When a shared chat is working or needs your decision, AgentVan shows one summary on the Lock Screen and in the Dynamic Island on supported iPhones. The hand icon highlights decisions. Touch and hold the island to see both counts. Tap the activity to refresh and open **Shared chats**.
 
-The activity contains only counts and the last sync time. It updates while AgentVan is in the foreground. When you leave the app, it keeps the last snapshot and hides the counts after 15 minutes without a refresh. Push notifications are separate and do not update these counts.
+The activity shows counts for unarchived shared chats and the last sync time. Terminal sessions and tasks do not count. While AgentVan is in the foreground, the phone page normally polls 3.5 seconds after each successful response. The app checks the page every 4 seconds and requests an update when counts change or after a minute with unchanged counts. Short turns can finish between checks. When you leave the app, it keeps the last snapshot and hides the counts after 15 minutes without a refresh. Push notifications are separate and do not update these counts.
 
 The activity ends when a sync finds no work or decisions, when you turn it off, or when the app detects that pairing has ended. Disconnecting also clears the preference. Demo mode does not start an activity.
 

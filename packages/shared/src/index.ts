@@ -1299,7 +1299,7 @@ export interface PhoneChat extends Pick<ChatSummary, 'id' | 'agent' | 'model' | 
   following?: boolean;
   project: string;
   grant: string;
-  action?: 'send' | 'stop' | 'decide';
+  action?: 'send' | 'send-safe' | 'stop' | 'decide';
   restriction?: 'tools' | 'permissions';
   canQueue?: boolean;
   canSteer?: boolean;

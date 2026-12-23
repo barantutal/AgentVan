@@ -194,6 +194,7 @@ export function ChatDetail({
   const anchor = useRef<{ height: number; top: number; before: number } | undefined>(undefined);
   const draft = useChatDraft(phoneDraftKey(chat));
   const [insertError, setInsertError] = useState('');
+  const [safeTurn, setSafeTurn] = useState<string>();
   const controls = useRef<HTMLDivElement>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState(false);
@@ -322,7 +323,9 @@ export function ChatDetail({
     return api(url, 'POST', { action: chat.action, grant: chat.grant, turnId: chat.turnId, ...fields });
   }
   const current = page?.turnId === chat.turnId;
-  const canInsert = (current || offline) && (chat.action === 'send' || chat.canQueue);
+  const safe = chat.action === 'send-safe';
+  const composing = chat.action === 'send' || (safe && safeTurn === chat.turnId);
+  const canInsert = (current || offline) && (composing || chat.canQueue);
   function insert(source: string, quote: boolean) {
     const next = quote ? quoteText(draft.text, source, 4000) : (draft.text ? draft.text + '\n\n' : '') + source;
     if (!next || next.length > 4000) return setInsertError('Message too long. Select a shorter passage or shorten your draft.');
@@ -347,7 +350,7 @@ export function ChatDetail({
           {chat.model && ' · ' + chat.model} · <span className={chat.status === 'working' && chat.action !== 'decide' && !offline && !error ? 'loading' : undefined}>
             {chat.action === 'decide' ? 'Needs you' : label[chat.status]}
           </span>
-          {chat.archived && (chat.action === 'send' ? ' · Archived · Sending restores this chat' : ' · Archived')}
+          {chat.archived && (chat.action === 'send' || safe ? ' · Archived · Sending restores this chat' : ' · Archived')}
         </span>
       </div>
       {error && !offline && <aside role="status">Could not refresh chat. Retrying…</aside>}
@@ -418,14 +421,25 @@ export function ChatDetail({
         </div>
       )}
       {chat.status === 'approval' && !chat.action && <aside>Handle this request on desktop.</aside>}
-      {(current || offline) && (chat.action === 'send' || chat.action === 'stop') && (
+      {(current || offline) && (composing || safe || chat.action === 'stop') && (
         <div className="chat-controls" ref={controls}>
           {insertError && <p role="alert">{insertError}</p>}
           {chat.status === 'error' && (
             <aside>Check the project on desktop before resuming this interrupted chat.</aside>
           )}
-          {(chat.action === 'send' || chat.canQueue) && <ChatInput key={chat.turnId} chat={chat} offline={offline}
-            disabled={busy || (!offline && error)}
+          {safe && <div className="safe-reply">
+            {composing ? <>
+              <span>{chat.agent === 'codex' ? 'Local' : 'Files'} · Ask before edits</span>
+              <button type="button" disabled={busy} onClick={() => setSafeTurn(undefined)}>Cancel</button>
+            </> : <>
+              <p>Sending switches this chat and its follow-ups to <strong>{chat.agent === 'codex' ? 'Local' : 'Files'}</strong> tools
+                and <strong>Ask before edits</strong>. You can change these settings on desktop.</p>
+              <button type="button" className="primary" disabled={disabled || error || !current}
+                onClick={() => setSafeTurn(chat.turnId)}>Continue with safe permissions</button>
+            </>}
+          </div>}
+          {(composing || chat.canQueue) && <ChatInput key={chat.turnId} chat={chat} offline={offline}
+            disabled={busy || (!offline && error) || (safe && offline)}
             send={(fields, notice) => act(() => post(fields), notice)} />}
           {chat.action === 'stop' && <Continue key={chat.turnId} disabled={disabled}
             session={{ action: { kind: 'stop', token: chat.turnId } }}
@@ -456,6 +470,7 @@ function ChatInput({ chat, disabled, offline, send }: {
   const [reading, setReading] = useState(false);
   const [sending, setSending] = useState<MessageAction>();
   const working = chat.action === 'stop';
+  const safe = chat.action === 'send-safe';
   const [full, setFull] = useState(false);
   const invalid = phoneChatText(draft.text) === undefined;
   const blocked = disabled || reading || invalid || (!draft.text.trim() && !draft.files.length) ||
@@ -465,6 +480,7 @@ function ChatInput({ chat, disabled, offline, send }: {
     if (blocked) return;
     const text = draft.text;
     if (offline) {
+      if (safe) return;
       const added = outbox.add(chat, text);
       setFull(!added);
       if (added) draft.clear();
@@ -474,7 +490,7 @@ function ChatInput({ chat, disabled, offline, send }: {
       submission.current = { text, action, id: crypto.randomUUID() };
     if (isIOS) setSending(action);
     try {
-      const sent = await send({ action, text, ...(action === 'send'
+      const sent = await send({ action: safe ? 'send-safe' : action, text, ...(action === 'send'
         ? { attachments: payload(draft.files) } : { messageId: submission.current.id }) },
         action === 'queue' ? 'Queued for the next turn.' : action === 'steer' ? 'Sent to the current turn.' : 'Message sent.');
       if (sent) {
@@ -491,7 +507,8 @@ function ChatInput({ chat, disabled, offline, send }: {
       <Dictation value={draft.text} edit={draft.setText} disabled={disabled || reading} />
     </FileInput>
     {invalid && <p>Use plain text without CLI commands.</p>}
-    {offline && <small>{full && outbox.snapshot().length >= 10 ? 'Outbox full. Remove an entry to continue.' :
+    {offline && <small>{safe ? 'Reconnect to send with safe permissions.' :
+      full && outbox.snapshot().length >= 10 ? 'Outbox full. Remove an entry to continue.' :
       'Text only. Keep this page open. Reloading clears the outbox.'}</small>}
     {working && !offline && <small>{draft.files.length ? 'Send files after this turn.' :
       'Queue for the next turn' + (chat.canSteer ? ' · Steer this turn' : '')}</small>}
@@ -501,7 +518,7 @@ function ChatInput({ chat, disabled, offline, send }: {
         onClick={() => void submit('steer')}>Steer</button>}
       <button className="primary" aria-busy={sending === 'send' || sending === 'queue'}
         disabled={blocked || (working && (chat.queuedCount ?? 0) >= 10)}>
-        {offline ? (working ? 'Queue when online' : 'Send when online') :
+        {safe ? 'Send safely' : offline ? (working ? 'Queue when online' : 'Send when online') :
           working ? 'Queue' + (chat.queuedCount ? ' (' + chat.queuedCount + ')' : '') : 'Send'}
       </button>
     </div>

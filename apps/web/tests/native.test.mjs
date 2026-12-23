@@ -54,6 +54,17 @@ test('foreground alerts skip initial state, coalesce polls and keep details priv
   assert.equal(read(state), undefined);
 });
 
+test('a desktop-only approval replaces the working count without exposing or granting a decision', () => {
+  const chat = { id: '1', title: 'Test', status: 'working', restriction: 'tools' };
+  assert.equal(mobileSnapshot([chat], 1).working, 1);
+  chat.status = 'approval';
+  assert.deepEqual(mobileSnapshot([chat], 2), {
+    updated: 2, working: 0, waiting: 1, rows: [{ id: '1', title: 'Test', status: 'On desktop' }],
+  });
+  assert.equal(mobileSnapshot([{ ...chat, archived: true }], 3).waiting, 0);
+  assert.equal(mobileSnapshot([{ ...chat, status: 'ready' }], 4).waiting, 0);
+});
+
 test('native switcher exposes only active chat labels and aggregate workload', () => {
   const chats = [
     { id: '1', title: 'Fix', project: 'private', grant: 'private', status: 'approval', action: 'decide' },
