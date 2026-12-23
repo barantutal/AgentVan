@@ -22,7 +22,6 @@ import com.journeyapps.barcodescanner.ScanIntentResult;
 import com.journeyapps.barcodescanner.ScanOptions;
 import org.json.*;
 import java.util.ArrayList;
-import java.util.UUID;
 
 public final class MainActivity extends Activity {
     private static final String SUPPORT = "https://barantutal.github.io/AgentVan/support/";
@@ -46,7 +45,7 @@ public final class MainActivity extends Activity {
         web.loadUrl(pendingPage);
     }
     private final Handler handler = new Handler(Looper.getMainLooper());
-    private final ArrayList<String> ids = new ArrayList<>(), titles = new ArrayList<>();
+
     private WebView web;
     private SharedPreferences settings;
     private long widgetRequest;
@@ -59,6 +58,13 @@ public final class MainActivity extends Activity {
         super.onCreate(state);
         settings = getSharedPreferences("server", MODE_PRIVATE);
         String saved = Server.origin(settings.getString("origin", ""));
+        for (String raw : settings.getStringSet("machines", java.util.Collections.emptySet())) {
+            String address = Server.origin(raw);
+            if (address != null) machines.add(address);
+        }
+        if (saved != null && settings.contains(ALERTS))
+            settings.edit().putBoolean(ALERTS + saved, settings.getBoolean(ALERTS, false)).remove(ALERTS).apply();
+        if (saved == null && !machines.isEmpty()) saved = machines.iterator().next();
         if (saved == null) setup();
         else {
             if ("app.agentvan.ACTIVITY".equals(getIntent().getAction())) widgetRequest = System.currentTimeMillis();
@@ -77,7 +83,12 @@ public final class MainActivity extends Activity {
 
     private void requestWidgetSync() {
         if (web == null || widgetRequest == 0) return;
+        reads.clear();
+        snapshots.clear();
+        nextRead.clear();
+        pollMachines();
         web.evaluateJavascript("window.dispatchEvent(new Event('agentvan-widget-sync'))", null);
+        if (machines.size() > 1) { switchChats(); widgetRequest = 0; }
     }
 
     private LinearLayout layout() {
@@ -115,7 +126,8 @@ public final class MainActivity extends Activity {
         logo.setImageResource(R.drawable.agentvan);
         form.addView(logo, dp(88), dp(88));
         TextView title = new TextView(this);
-        title.setText("Connect to AgentVan");
+        if (adding) form.addView(button("Cancel", v -> connect(active)));
+        title.setText(adding ? "Add machine" : "Connect to AgentVan");
         title.setPadding(0, dp(16), 0, 0);
         title.setTextSize(30);
         title.setTextColor(0xffffffff);
@@ -173,8 +185,10 @@ public final class MainActivity extends Activity {
 
     private void showMenu(View anchor) {
         PopupMenu menu = new PopupMenu(this, anchor);
+        menu.getMenu().add("All machines").setOnMenuItemClickListener(item -> { switchChats(); return true; });
+        menu.getMenu().add("Add machine").setOnMenuItemClickListener(item -> { addMachine(); return true; });
         if (paired) menu.getMenu().add("Foreground alerts").setCheckable(true)
-            .setChecked(settings.getBoolean(ALERTS, false)).setOnMenuItemClickListener(item -> {
+            .setChecked(settings.getBoolean(ALERTS + active, false)).setOnMenuItemClickListener(item -> {
                 if (item.isChecked()) setAlerts(false);
                 else if (android.os.Build.VERSION.SDK_INT >= 33 &&
                     checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED)
@@ -198,8 +212,8 @@ public final class MainActivity extends Activity {
             return true;
         });
         menu.getMenu().add("Disconnect").setOnMenuItemClickListener(item -> {
-            new AlertDialog.Builder(this).setTitle("Disconnect this phone?")
-                .setMessage("Local pairing, drafts and outbox will be cleared. Revoke this device on desktop too.")
+            new AlertDialog.Builder(this).setTitle("Disconnect " + active.substring(8) + "?")
+                .setMessage("Only this machine’s local pairing, drafts and outbox will be cleared. Revoke this device on desktop too.")
                 .setNegativeButton("Cancel", null).setPositiveButton("Disconnect", (d, i) -> disconnect()).show();
             return true;
         });
@@ -214,8 +228,8 @@ public final class MainActivity extends Activity {
                 Toast.makeText(this, "Allow notifications in Android settings.", Toast.LENGTH_LONG).show();
                 return;
             }
-        } else manager.cancel(1);
-        settings.edit().putBoolean(ALERTS, enabled).apply();
+        } else manager.cancel(active, 1);
+        settings.edit().putBoolean(ALERTS + active, enabled).apply();
     }
 
     @Override public void onRequestPermissionsResult(int request, String[] permissions, int[] results) {
@@ -229,8 +243,12 @@ public final class MainActivity extends Activity {
     private void present(JSONObject event) {
         if (event == null || event.optInt("sequence") <= lastAlert) return;
         lastAlert = event.optInt("sequence");
-        if (!resumed || !settings.getBoolean(ALERTS, false)) return;
-        String body = switch (event.optString("kind")) {
+        notifyAlert(event.optString("kind"), active);
+    }
+
+    private void notifyAlert(String kind, String address) {
+        if (!resumed || !settings.getBoolean(ALERTS + address, false)) return;
+        String body = switch (kind) {
             case "approval" -> "An agent is waiting for permission.";
             case "question" -> "An agent has a question.";
             case "ready" -> "An agent finished a turn.";
@@ -241,13 +259,18 @@ public final class MainActivity extends Activity {
         if (body == null) return;
         NotificationManager manager = getSystemService(NotificationManager.class);
         if (!manager.areNotificationsEnabled()) return;
-        PendingIntent open = PendingIntent.getActivity(this, 0, new Intent(this, MainActivity.class), PendingIntent.FLAG_IMMUTABLE);
-        manager.notify(1, new Notification.Builder(this, ALERTS).setSmallIcon(R.drawable.ic_alert)
+        Intent overview = new Intent(this, MainActivity.class).setAction("app.agentvan.ACTIVITY");
+        PendingIntent open = PendingIntent.getActivity(this, 0, overview, PendingIntent.FLAG_IMMUTABLE);
+        manager.notify(address, 1, new Notification.Builder(this, ALERTS).setSmallIcon(R.drawable.ic_alert)
             .setContentTitle("AgentVan").setContentText(body).setAutoCancel(true).setContentIntent(open).build());
     }
 
     private void unavailable(WebView page) {
         if (web != page || isFinishing() || retryPanel.getVisibility() == View.VISIBLE) return;
+        snapshots.remove(active);
+        problems.put(active, "Offline");
+        updatePicker();
+        publish(false);
         page.setVisibility(View.GONE);
         retryPanel.setVisibility(View.VISIBLE);
         if (resumed) handler.postDelayed(retry, retryDelay);
@@ -259,15 +282,36 @@ public final class MainActivity extends Activity {
     }
 
     private void connect(String address, String initialPage) {
+        // Android WebView cookies are scoped to the host, independent of port.
+        for (String known : machines) {
+            if (!known.equals(address) && Uri.parse(known).getHost().equals(Uri.parse(address).getHost())) {
+                Toast.makeText(this, "Disconnect the existing address for this host first.", Toast.LENGTH_LONG).show();
+                return;
+            }
+        }
+        closePage();
+        adding = false;
+        active = address;
+        machines.add(address);
+        reads.remove(address);
+        snapshots.remove(address);
+        problems.remove(address);
         pendingPage = initialPage;
         retryDelay = 2000;
-        settings.edit().putString("origin", address).apply();
+        settings.edit().putString("origin", address).putStringSet("machines", machines).apply();
         LinearLayout root = layout();
         LinearLayout bar = new LinearLayout(this);
         bar.addView(button("Switch chat", v -> switchChats()), new LinearLayout.LayoutParams(0, dp(48), 1));
         bar.addView(button("Dictate", v -> dictate()));
         bar.addView(button("More", this::showMenu));
         root.addView(bar);
+        if (machines.size() > 1) {
+            TextView current = new TextView(this);
+            current.setText(address.substring(8));
+            current.setGravity(android.view.Gravity.CENTER);
+            current.setOnClickListener(v -> switchChats());
+            root.addView(current);
+        }
         retryPanel = new LinearLayout(this);
         retryPanel.setOrientation(LinearLayout.VERTICAL);
         retryPanel.setPadding(dp(24), dp(36), dp(24), dp(24));
@@ -332,6 +376,7 @@ public final class MainActivity extends Activity {
             }
         });
         page.loadUrl(initialPage);
+        if (resumed) pollMachines();
     }
 
     private void dictate() {
@@ -395,69 +440,219 @@ public final class MainActivity extends Activity {
             + token + "', text:" + JSONObject.quote(phrases.get(0)) + "}}))", null);
     }
 
+    private final java.util.LinkedHashSet<String> machines = new java.util.LinkedHashSet<>();
+    private final java.util.HashMap<String, MachineOverview> snapshots = new java.util.HashMap<>();
+    private final java.util.HashMap<String, String> problems = new java.util.HashMap<>();
+    private final java.util.HashMap<String, Long> nextRead = new java.util.HashMap<>();
+    private final java.util.HashMap<String, Object> reads = new java.util.HashMap<>();
+    private final java.util.concurrent.ExecutorService workers = java.util.concurrent.Executors.newFixedThreadPool(4);
+    private String active;
+    private long updatedAt;
+    private boolean adding;
+
+    private void pollMachines() {
+        for (String address : machines) {
+            if (address.equals(active) || reads.containsKey(address) ||
+                    nextRead.getOrDefault(address, 0L) > System.currentTimeMillis()) continue;
+            String cookie = MachineOverview.pairingCookie(CookieManager.getInstance().getCookie(address + "/"));
+            Object ticket = new Object();
+            reads.put(address, ticket);
+            workers.execute(() -> {
+                try {
+                    MachineOverview state = MachineOverview.read(address, cookie);
+                    handler.post(() -> complete(address, ticket, state, null));
+                } catch (java.net.ProtocolException e) {
+                    handler.post(() -> complete(address, ticket, null, "Pair again"));
+                } catch (java.io.FileNotFoundException e) {
+                    handler.post(() -> complete(address, ticket, null, "Update desktop"));
+                } catch (java.io.IOException | JSONException | IllegalArgumentException e) {
+                    handler.post(() -> complete(address, ticket, null, "Offline"));
+                }
+            });
+        }
+    }
+
+    private void complete(String address, Object ticket, MachineOverview state, String error) {
+        if (reads.get(address) != ticket || !machines.contains(address) || address.equals(active)) return;
+        reads.remove(address);
+        nextRead.put(address, System.currentTimeMillis() + (error == null ? 8000 : 20000));
+        if (state != null) {
+            problems.remove(address);
+            String kind = state.change(snapshots.put(address, state));
+            if (kind != null) notifyAlert(kind, address);
+        } else {
+            snapshots.remove(address);
+            problems.put(address, error);
+        }
+        publish(false);
+        updatePicker();
+    }
+
+    private void publish(boolean force) {
+        int working = 0, waiting = 0;
+        for (MachineOverview state : snapshots.values()) {
+            working += state.working;
+            waiting += state.waiting;
+        }
+        long updated = snapshots.isEmpty() ? 0 :
+            (snapshots.size() == 1 && snapshots.containsKey(active) ? updatedAt : System.currentTimeMillis());
+        ActivityWidget.publish(this, updated, working, waiting, force);
+    }
+
+    private String filter;
+    private final ArrayList<Runnable> actions = new ArrayList<>();
+    private ArrayAdapter<String> adapter;
+
+    private void option(String label, Runnable action) {
+        adapter.add(label);
+        actions.add(action);
+    }
+
+    private void updatePicker() {
+        if (picker == null || !picker.isShowing()) return;
+        adapter.setNotifyOnChange(false);
+        adapter.clear();
+        actions.clear();
+        if (machines.size() > 1) option(filter == null ? "All machines  ·  Filter…" : "Show all machines", () -> {
+            if (filter != null) { filter = null; updatePicker(); return; }
+            String[] hosts = machines.toArray(new String[0]);
+            new AlertDialog.Builder(this).setTitle("Filter by machine").setItems(hosts, (d, i) -> {
+                filter = hosts[i];
+                updatePicker();
+            }).show();
+        });
+        for (String address : machines) {
+            if (filter != null && !filter.equals(address)) continue;
+            MachineOverview state = snapshots.get(address);
+            String status = state == null ? problems.getOrDefault(address, "Syncing…") :
+                state.working + " working · " + state.waiting + " need you";
+            option((address.equals(active) ? "✓ " : "") + address.substring(8) + "\n" + status, () -> {
+                picker.dismiss();
+                if (!address.equals(active)) leavingPage(() -> connect(address));
+            });
+            if (state == null) continue;
+            for (int i = 0; i < state.ids.size(); ++i) {
+                String id = state.ids.get(i);
+                option("    " + state.titles.get(i), () -> {
+                    picker.dismiss();
+                    if (address.equals(active)) web.evaluateJavascript("location.hash = 'chat=" + id + "'", null);
+                    else leavingPage(() -> connect(address, address + "/#chat=" + id));
+                });
+            }
+        }
+        adapter.notifyDataSetChanged();
+    }
+
     private void switchChats() {
         if (web == null || (picker != null && picker.isShowing())) return;
-        if (ids.isEmpty()) {
-            Toast.makeText(this, "Pair and share a chat folder on desktop.", Toast.LENGTH_LONG).show();
-            return;
-        }
-        ArrayList<String> choices = new ArrayList<>(ids);
+        filter = null;
+        adapter = new ArrayAdapter<>(this, android.R.layout.simple_list_item_1);
         picker = new AlertDialog.Builder(this).setTitle("Shared chats")
-            .setItems(titles.toArray(new String[0]), (d, i) -> {
-                if (web != null) web.evaluateJavascript("location.hash = 'chat=" + choices.get(i) + "'", null);
-            }).setNegativeButton("Close", null).show();
+            .setAdapter(adapter, null)
+            .setNeutralButton("Add machine", (d, i) -> addMachine())
+            .setNegativeButton("Close", null).show();
+        picker.getListView().setOnItemClickListener((parent, view, i, id) -> actions.get(i).run());
+        updatePicker();
+        nextRead.clear();
+        pollMachines();
     }
 
     private void clear() {
         widgetRequest = 0;
-        if (paired || settings.getBoolean(ALERTS, false)) setAlerts(false);
+        if (paired || settings.getBoolean(ALERTS + active, false)) setAlerts(false);
         paired = false;
         lastAlert = 0;
-        if (picker != null) picker.dismiss();
-        ids.clear();
-        titles.clear();
-        ActivityWidget.publish(this, 0, 0, 0);
+        snapshots.remove(active);
+        problems.put(active, "Pair again");
+        updatePicker();
+        publish(false);
     }
 
-    private void disconnect() {
+    private void closePage() {
         handler.removeCallbacks(retry);
         pendingPage = null;
         voiceToken = null;
         if (files != null) { files.onReceiveValue(null); files = null; }
+        if (picker != null) picker.dismiss();
+        paired = false;
+        lastAlert = 0;
+        if (web != null) {
+            WebView previous = web;
+            web = null;
+            previous.stopLoading();
+            ((android.view.ViewGroup) previous.getParent()).removeView(previous);
+            previous.destroy();
+        }
+    }
+
+    private void leavingPage(Runnable action) {
+        WebView page = web;
+        if (page == null) return;
+        page.evaluateJavascript("window.agentvanUnsaved?.() ?? !!document.querySelector('textarea')?.value", value -> {
+            if (web != page || isFinishing()) return;
+            if (!"true".equals(value)) { action.run(); return; }
+            new AlertDialog.Builder(this).setTitle("Switch machines?")
+                .setMessage("Unsaved drafts, attachments and offline messages on this machine will be lost.")
+                .setNegativeButton("Cancel", null).setPositiveButton("Switch", (d, i) -> action.run()).show();
+        });
+    }
+
+    private void addMachine() {
+        leavingPage(() -> {
+            closePage();
+            adding = true;
+            setup();
+        });
+    }
+
+    @Override public void onBackPressed() {
+        if (adding) connect(active);
+        else super.onBackPressed();
+    }
+
+    private void disconnect() {
+        String address = active;
         clear();
-        settings.edit().clear().apply();
-        WebView previous = web;
-        web = null;
-        previous.stopLoading();
-        setup();
-        previous.destroy();
-        WebStorage.getInstance().deleteAllData();
-        CookieManager.getInstance().removeAllCookies(null);
+        // WebView storage and cookies must be cleared only for this origin.
+        closePage();
+        machines.remove(address);
+        settings.edit().remove("origin").remove(ALERTS + address).putStringSet("machines", machines).apply();
+        WebStorage.getInstance().deleteOrigin(address);
+        CookieManager.getInstance().setCookie(address + "/",
+            "__Host-agentvan_phone=; Max-Age=0; Path=/; Secure; HttpOnly; SameSite=Strict",
+            done -> CookieManager.getInstance().flush());
+        problems.remove(address);
+        nextRead.remove(address);
+        active = null;
+        if (machines.isEmpty()) setup();
+        else connect(machines.iterator().next());
     }
 
     private final Runnable refresh = new Runnable() {
         @Override public void run() {
+            if (!adding) pollMachines();
             WebView page = web;
-            if (page != null) page.evaluateJavascript("typeof window.agentvanSnapshot === 'undefined' ? 'loading' : window.agentvanSnapshot", text -> {
-                if (page != web || text == null) return;
+            if (page != null && retryPanel.getVisibility() != View.VISIBLE) page.evaluateJavascript("typeof window.agentvanSnapshot === 'undefined' ? 'loading' : window.agentvanSnapshot", text -> {
+                if (page != web || text == null || retryPanel.getVisibility() == View.VISIBLE) return;
                 try {
                     if ("null".equals(text)) { clear(); return; }
                     JSONObject state = new JSONObject(text);
                     long updated = state.getLong("updated");
-                    if (updated < widgetRequest) return;
-                    JSONArray rows = state.getJSONArray("rows");
-                    paired = true;
-                    present(state.optJSONObject("alert"));
-                    ids.clear();
-                    titles.clear();
-                    for (int i = 0; i < rows.length(); ++i) {
-                        JSONObject row = rows.getJSONObject(i);
-                        String id = UUID.fromString(row.getString("id")).toString();
-                        ids.add(id);
-                        titles.add(row.getString("status") + " · " + row.getString("title"));
+                    if (state.optBoolean("offline")) {
+                        snapshots.remove(active);
+                        problems.put(active, "Offline");
+                        publish(false);
+                        updatePicker();
+                        return;
                     }
-                    ActivityWidget.publish(MainActivity.this, updated,
-                            state.getInt("working"), state.getInt("waiting"), widgetRequest != 0);
+                    if (updated < widgetRequest) return;
+                    snapshots.put(active, new MachineOverview(state));
+                    problems.remove(active);
+                    paired = true;
+                    updatedAt = updated;
+                    present(state.optJSONObject("alert"));
+                    publish(widgetRequest != 0);
+                    updatePicker();
                     if (widgetRequest != 0) { widgetRequest = 0; switchChats(); }
                 } catch (JSONException | IllegalArgumentException ignored) { /* Page still loading. */ }
             });
@@ -468,6 +663,7 @@ public final class MainActivity extends Activity {
     @Override protected void onResume() {
         super.onResume();
         resumed = true;
+        nextRead.clear();
         if (web != null) web.onResume();
         retry.run();
         requestWidgetSync();
@@ -482,6 +678,8 @@ public final class MainActivity extends Activity {
     }
     @Override protected void onDestroy() {
         if (web != null) { web.destroy(); web = null; }
+        reads.clear();
+        workers.shutdownNow();
         super.onDestroy();
     }
 }

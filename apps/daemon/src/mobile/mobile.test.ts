@@ -145,6 +145,7 @@ test('private origin, bounded single-use invite, device storage and revocation',
   assert.equal(statSync(file).mode & 0o777, 0o600);
   assert.ok(!readFileSync(file, 'utf8').includes(token));
   const restored = new Devices(config.home);
+  assert.equal(restored.machineId, devices.machineId);
   const paired = restored.identify(token)!;
   assert.equal(paired.name, 'Tablet');
   restored.revoke(paired.id);
@@ -1188,6 +1189,26 @@ async function chatFixture(t: TestContext, agent: ChatAgent = 'claude-code') {
     payload: { grant: grant(), turnId: chat.turnId, ...body } });
   return { chat, chats, auth, notifications, steered, send: (e: ChatEvent) => emit(e), devices, device, cwd, get, list, grant, post, app, url };
 }
+
+test('machine overview follows the exact phone grants and returns only switcher fields', async t => {
+  const { devices, device, app, cwd, chat, get, grant, send } = await chatFixture(t, 'codex');
+  const url = '/api/machine';
+  assert.equal((await app.inject({ url, headers })).statusCode, 401);
+  const overview = async () => (await get(url)).json();
+  assert.deepEqual(await overview(), { machineId: devices.machineId, working: 0, waiting: 0, rows: [], requests: [] });
+  devices.allowProject(device, cwd, 'chatProjects');
+  const state = (await get('/api/state')).json<PhoneState>();
+  assert.match(state.machineId!, /^[a-f0-9]{32}$/);
+  assert.deepEqual(await overview(), {
+    machineId: state.machineId, working: 1, waiting: 0, requests: [],
+    rows: [{ id: chat.id, title: state.chats[0]!.title || state.chats[0]!.project, status: 'working' }],
+  });
+  send({ type: 'end' });
+  devices.removeProject(device, grant()!, 'chatProjects');
+  assert.deepEqual((await overview()).rows, []);
+  devices.revoke(device);
+  assert.equal((await get(url)).statusCode, 401);
+});
 
 test('background activity sends only shared counts, retries pending starts, and stops on revocation', async t => {
   const { devices, device, app, auth, cwd, grant, send, chats } = await chatFixture(t, 'codex');

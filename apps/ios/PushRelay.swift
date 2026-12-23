@@ -1,5 +1,6 @@
 import Foundation
 import Security
+import CryptoKit
 import ActivityKit
 
 private final class NoRedirect: NSObject, URLSessionTaskDelegate {
@@ -20,14 +21,17 @@ enum PushRelay {
     }
 
     // Store only the random sending capability. Ask iOS for a fresh APNs token on launch.
-    private static func query(_ activity: Bool) -> [String: Any] {
-        [kSecClass as String: kSecClassGenericPassword,
-         kSecAttrService as String: "AgentVan.push", kSecAttrAccount as String: activity ? "activity" : "channel"]
+    static func route(_ channel: String) -> String {
+        SHA256.hash(data: Data(channel.utf8)).prefix(16).map { String(format: "%02x", $0) }.joined()
     }
 
-    static var saved: String? { read(false) }
-    static func read(_ activity: Bool) -> String? {
-        var item = query(activity)
+    private static func query(_ activity: Bool, _ server: String?) -> [String: Any] {
+        [kSecClass as String: kSecClassGenericPassword,
+         kSecAttrService as String: "AgentVan.push", kSecAttrAccount as String: activity ? "activity" : server.map { "channel." + $0 } ?? "channel"]
+    }
+
+    static func read(_ activity: Bool, server: String? = nil) -> String? {
+        var item = query(activity, server)
         item[kSecReturnData as String] = true
         var result: CFTypeRef?
         guard SecItemCopyMatching(item as CFDictionary, &result) == errSecSuccess,
@@ -35,11 +39,11 @@ enum PushRelay {
         return String(data: data, encoding: .utf8)
     }
 
-    static func create(activity: Bool = false) throws -> String {
+    static func create(activity: Bool = false, server: String? = nil) throws -> String {
         var bytes = [UInt8](repeating: 0, count: 32)
         guard SecRandomCopyBytes(kSecRandomDefault, 32, &bytes) == errSecSuccess else { throw URLError(.unknown) }
         let channel = bytes.map { String(format: "%02x", $0) }.joined()
-        var item = query(activity)
+        var item = query(activity, server)
         item[kSecAttrAccessible as String] = activity ? kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly :
             kSecAttrAccessibleWhenUnlockedThisDeviceOnly
         item[kSecValueData as String] = Data(channel.utf8)
@@ -47,8 +51,8 @@ enum PushRelay {
         return channel
     }
 
-    static func forget(activity: Bool = false) {
-        SecItemDelete(query(activity) as CFDictionary)
+    static func forget(activity: Bool = false, server: String? = nil) {
+        SecItemDelete(query(activity, server) as CFDictionary)
     }
 
     static func post(_ channel: String, token: Data? = nil, activity: String? = nil, run: String? = nil) async throws {
@@ -97,8 +101,7 @@ final class ActivityRelay {
 
     func restore() {
         guard PushRelay.available, UserDefaults.standard.bool(forKey: "liveActivities"),
-              let host = UserDefaults.standard.string(forKey: "server"),
-              UserDefaults.standard.string(forKey: "activityServer") == host,
+              UserDefaults.standard.string(forKey: "activityServer") != nil,
               let saved = PushRelay.read(true) else { return }
         observe(saved)
     }

@@ -21,7 +21,7 @@ export function provider(key, kid, team, topic) {
   if (key.asymmetricKeyDetails?.namedCurve !== 'prime256v1' || !/^[A-Z0-9]{10}$/.test(kid) ||
       !/^[A-Z0-9]{10}$/.test(team) || !/^[a-z0-9.-]+$/i.test(topic)) throw Error('Invalid APNs configuration');
   let expires = 0, auth, session;
-  return async (token, event, ref, activity) => {
+  return async (token, event, ref, activity, route) => {
     if (expires <= now()) {
       const iat = now();
       const unsigned = encode({ alg: 'ES256', kid }) + '.' + encode({ iss: team, iat });
@@ -62,7 +62,7 @@ export function provider(key, kid, team, topic) {
       });
       if (activity) return stream.end(JSON.stringify(activityPayload(event, activity)));
       const aps = { alert: { title: 'AgentVan', body: messages[event] }, sound: 'default' };
-      stream.end(JSON.stringify(event === 'test' ? { aps } : { aps, ref }));
+      stream.end(JSON.stringify(event === 'test' ? { aps } : { aps, ref, route }));
     });
   };
 }
@@ -211,7 +211,8 @@ export function gateway(db, deliver) {
       const sent = limits.get(id) ?? 0;
       if (sent >= 15) return reply(429);
       limits.set(id, sent + 1);
-      const status = await deliver(phone.token, input.event, input.ref);
+      // An opaque routing hint lets the app resolve the ref only on the sending machine.
+      const status = await deliver(phone.token, input.event, input.ref, undefined, id.slice(0, 32));
       if (status === 410) db.prepare('DELETE FROM phones WHERE id=? AND token=?').run(id, phone.token);
       if (status === 204) db.prepare('UPDATE phones SET recent=? WHERE id=?').run(input.ref, id);
       reply(status);

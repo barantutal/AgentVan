@@ -122,6 +122,10 @@ export class Devices {
   get origin() {
     return this.data?.origin ?? null;
   }
+  // Bound to this mobile listener. Disabling access invalidates all pairings and rotates the ID.
+  get machineId() {
+    return digest(this.publicKey).slice(0, 32);
+  }
   get publicKey() {
     return this.data!.keys.publicKey;
   }

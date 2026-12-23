@@ -11,7 +11,7 @@ import { ProjectReview } from './ProjectReview.tsx';
 import { HostStatus } from './HostStatus.tsx';
 import { ChatDetail, ChatList } from './Chats.tsx';
 import { matchesChat, useChatPins } from '../src/chatTools.ts';
-import { retainPhoneDrafts, syncPhoneDrafts } from '../src/chatDrafts.ts';
+import { countUnsavedDrafts, retainPhoneDrafts, syncPhoneDrafts } from '../src/chatDrafts.ts';
 import { Conversation } from './Conversation.tsx';
 import { SessionStats } from './SessionStats.tsx';
 import { NewTask } from './NewTask.tsx';
@@ -224,6 +224,12 @@ function App() {
   const failures = useRef(0);
   const retryStatus = useRef<() => void>(() => {});
   const [alerts] = useState(foregroundAlerts);
+  useEffect(() => {
+    if (!native || isDemo) return;
+    const bridge = window as Window & { agentvanUnsaved?: () => boolean };
+    bridge.agentvanUnsaved = () => outbox.snapshot().length > 0 || countUnsavedDrafts() > 0;
+    return () => { delete bridge.agentvanUnsaved; };
+  }, []);
   const skew = useRef(0);
   useEffect(() => {
     if (!native) return;
@@ -234,11 +240,11 @@ function App() {
     } else if (data) {
       const snapshot = mobileSnapshot(data.chats ?? [], Date.now());
       bridge.agentvanSnapshot = isDemo ? snapshot : Object.assign(snapshot, {
-        alert: alerts(data), iosAlerts: data.iosAlerts, iosActivity: data.iosActivity,
+        machineId: data.machineId, offline, alert: alerts(data), iosAlerts: data.iosAlerts, iosActivity: data.iosActivity,
       });
     }
     return () => { delete bridge.agentvanSnapshot; };
-  }, [paired, data]);
+  }, [paired, data, offline]);
 
   async function refresh() {
     const n = ++version.current;
