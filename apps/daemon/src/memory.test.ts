@@ -286,7 +286,7 @@ test('extraction: proposals are written to the queue; rejected ones and project 
 
 // --- MCP ---
 
-async function mcpFixture(requireApproval: () => boolean = () => true) {
+async function mcpFixture(approvalPolicy: () => boolean | 'always' | 'confident' | 'auto' = () => true) {
   const f = await fixture();
   const db = openDb(':memory:');
   let changes = 0;
@@ -297,7 +297,7 @@ async function mcpFixture(requireApproval: () => boolean = () => true) {
     () => {
       changes += 1;
     },
-    requireApproval,
+    approvalPolicy,
   );
   const ctx: McpContext = { sessionId: 's-current', cwd: f.cwd };
   const call = async (name: string, args: object, context: McpContext = ctx) => {
@@ -521,4 +521,157 @@ test('MCP memory_delete and approval toggle: queued when approval is on, immedia
   assert.ok(deleted.text.includes('Archived "instant-rule" (project scope)'));
   assert.equal((await f.call('memory_get', { name: 'instant-rule' })).isError, true, 'archived entry is no longer active');
   assert.equal(f.memory.get('projects/app/archive/instant-rule')?.status, 'archive');
+});
+
+test('confident approval mode: extractor auto-applies high-confidence confirmed facts and queues risky/uncertain items', async () => {
+  const f = await fixture();
+  const runner = new FakeRunner();
+  const extractor = new Extractor(runner, f.memory, () => 'confident');
+  await f.memory.create('app', { name: 'existing-rule', type: 'project', description: 'Existing', body: 'Original.\n\n**Why:** init' });
+
+  runner.next = {
+    proposals: [
+      // 1. High-confidence global user fact confirmed by short Q&A reply ("var") -> auto-applies
+      raw({
+        name: 'apple-dev-account',
+        scope: 'global',
+        type: 'user',
+        description: 'User has a paid Apple Developer account',
+        body: 'User has a paid Apple Developer account.',
+        quote: 'var',
+        confidence: 'high',
+      }),
+      // 2. Medium-confidence project proposal -> queued
+      raw({
+        name: 'uncertain-pref',
+        scope: 'project',
+        type: 'feedback',
+        quote: 'do not mock, use the real db',
+        confidence: 'medium',
+      }),
+      // 3. Global behavioral feedback rule even with high confidence -> queued
+      raw({
+        name: 'global-behavior-rule',
+        scope: 'global',
+        type: 'feedback',
+        quote: 'do not mock, use the real db',
+        confidence: 'high',
+      }),
+    ],
+  };
+
+  const count = await extractor.extract({
+    sessionId: 's-qa',
+    agentKind: 'claude-code',
+    project: f.project,
+    episode: EPISODE,
+    userMessages: ['var', 'do not mock, use the real db please'],
+    conversationTurns: [
+      { assistant: 'Ücretli Apple Developer hesabın var mı?', user: 'var', sessionId: 's-qa' },
+      { user: 'do not mock, use the real db please', sessionId: 's-qa' },
+    ],
+  });
+  assert.equal(count, 3);
+  assert.ok(f.memory.get('global/active/apple-dev-account'), 'short Q&A confirmed global user fact auto-applies');
+  assert.ok(f.memory.get('projects/app/inbox/uncertain-pref'), 'medium confidence waits in inbox');
+  assert.ok(f.memory.get('global/inbox/global-behavior-rule'), 'global feedback rule waits in inbox');
+
+  // Updates to an existing active entry also wait in inbox even if confidence is high.
+  runner.next = {
+    proposals: [
+      raw({
+        name: 'existing-rule',
+        scope: 'project',
+        type: 'project',
+        description: 'Updated',
+        body: 'Changed.\n\n**Why:** new',
+        quote: 'do not mock, use the real db',
+        confidence: 'high',
+      }),
+    ],
+  };
+  await extractor.extract({
+    sessionId: 's-qa2',
+    agentKind: 'claude-code',
+    project: f.project,
+    episode: EPISODE,
+    userMessages: ['do not mock, use the real db please'],
+  });
+  assert.ok(f.memory.get('projects/app/inbox/existing-rule'), 'updates to existing active entry still queue for review');
+});
+
+test('confident approval mode: MCP memory_propose auto-applies confirmed low-risk entries and queues updates, deletes and global rules', async () => {
+  const f = await mcpFixture(() => 'confident');
+
+  // Confirmed new global user fact with quote -> auto-applied
+  const directGlobal = await f.call('memory_propose', {
+    name: 'apple-developer-account',
+    scope: 'global',
+    type: 'user',
+    description: 'User has a paid Apple Developer account',
+    body: 'Has an active paid Apple Developer account.',
+    reason: 'User confirmed when asked',
+    quote: 'Q: Paid Apple Developer account? / A: var',
+    confirmed: true,
+  });
+  assert.equal(directGlobal.isError, false);
+  assert.ok(directGlobal.text.includes('Saved as a new active entry'));
+  assert.ok(f.memory.get('global/active/apple-developer-account'));
+
+  // Confirmed new project fact with quote -> auto-applied
+  const directProject = await f.call('memory_propose', {
+    name: 'db-engine',
+    type: 'project',
+    description: 'Tests run against real Postgres',
+    body: 'Use Postgres.\n\n**Why:** parity',
+    reason: 'User stated directly',
+    quote: 'Always use real Postgres for tests',
+    confirmed: true,
+  });
+  assert.ok(directProject.text.includes('Saved as a new active entry'));
+  assert.ok(f.memory.get('projects/app/active/db-engine'));
+
+  // Updating an existing active entry -> queued even when confirmed
+  const updateQueued = await f.call('memory_propose', {
+    name: 'db-engine',
+    type: 'project',
+    description: 'Tests run against SQLite',
+    body: 'Use SQLite.\n\n**Why:** speed',
+    reason: 'Changed mind',
+    quote: 'Switch to SQLite',
+    confirmed: true,
+  });
+  assert.ok(updateQueued.text.includes('Queued for the user\'s review'));
+  assert.equal(f.memory.get('projects/app/inbox/db-engine')?.proposal?.evidence[0]?.quote, 'Switch to SQLite');
+
+  // Unconfirmed or missing quote -> queued
+  const unconfirmed = await f.call('memory_propose', {
+    name: 'inferred-style',
+    type: 'feedback',
+    description: 'Prefers concise diffs',
+    body: 'Keep diffs small.\n\n**Why:** readability',
+    reason: 'Inferred from session',
+    confirmed: false,
+  });
+  assert.ok(unconfirmed.text.includes('Queued for the user\'s review'));
+
+  // Global behavioral rule -> queued even when confirmed
+  const globalRule = await f.call('memory_propose', {
+    name: 'global-lint-rule',
+    scope: 'global',
+    type: 'feedback',
+    description: 'Run linter before commit',
+    body: 'Always lint.\n\n**Why:** CI',
+    reason: 'User said so',
+    quote: 'Always run linter before commit',
+    confirmed: true,
+  });
+  assert.ok(globalRule.text.includes('Queued for the user\'s review'));
+
+  // memory_delete in confident mode -> always queued
+  const del = await f.call('memory_delete', { name: 'db-engine', reason: 'Obsolete' });
+  assert.ok(del.text.includes('already waiting for review') || del.text.includes('Queued for the user\'s review'));
+  const delGlobal = await f.call('memory_delete', { name: 'apple-developer-account', scope: 'global', reason: 'Expired' });
+  assert.ok(delGlobal.text.includes('Queued for the user\'s review to archive'));
+  assert.ok(f.memory.get('global/active/apple-developer-account'), 'still active until approved');
 });

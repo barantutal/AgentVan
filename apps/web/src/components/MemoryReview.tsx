@@ -120,9 +120,9 @@ function Setup({ records, start, busy }: {
       <label className="block"><input type="radio" name="mode" checked={mode === 'preview'} onChange={() => setMode('preview')} /> Preview decisions</label>
       <label className="block"><input type="radio" name="mode" checked={mode === 'apply'} onChange={() => setMode('apply')} /> Review and apply eligible decisions automatically</label>
       <p className="text-xs leading-relaxed text-muted">
-        The selected CLI receives proposals, related active memories, short user excerpts and matching committed code.
-        Recognized secrets are masked. Global changes, archives and changes to existing rules require your decision.
-        Dismissed proposals can return under the same name.
+        The selected CLI receives proposals, related active memories, matching Q&amp;A excerpts from your chat history
+        and matching committed code. Recognized secrets are masked. Archives, global behavioral rules and changes to
+        existing rules still require your decision. Dismissed proposals can return under the same name.
       </p>
       <button type="button" className={primary} disabled={busy || !selected.length || !resource?.ready ||
         (resource.billing !== 'subscription' && !paid)}

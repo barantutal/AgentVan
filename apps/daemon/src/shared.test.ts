@@ -168,14 +168,27 @@ test('settings: launcher defaults are stored and validated', () => {
   db.close();
 });
 
-test('settings: memoryRequireApproval defaults to true and validates booleans', () => {
+test('settings: memoryRequireApproval and memoryApprovalMode stay in sync and validate', () => {
   const db = openDb(':memory:');
   const settings = new Settings(db);
   assert.equal(settings.get().memoryRequireApproval, true);
+  assert.equal(settings.get().memoryApprovalMode, 'always');
+
   assert.equal(settings.update({ memoryRequireApproval: false }).memoryRequireApproval, false);
   assert.equal(settings.get().memoryRequireApproval, false);
+  assert.equal(settings.get().memoryApprovalMode, 'auto');
+
   assert.equal(settings.update({ memoryRequireApproval: true }).memoryRequireApproval, true);
+  assert.equal(settings.get().memoryRequireApproval, true);
+  assert.equal(settings.get().memoryApprovalMode, 'always');
+
+  assert.equal(settings.update({ memoryApprovalMode: 'confident' }).memoryApprovalMode, 'confident');
+  assert.equal(new Settings(db).get().memoryApprovalMode, 'confident');
+  assert.equal(new Settings(db).get().memoryRequireApproval, true);
+
+  assert.equal(settings.update({ memoryApprovalMode: 'auto' }).memoryRequireApproval, false);
   assert.throws(() => settings.update({ memoryRequireApproval: 'no' }));
+  assert.throws(() => settings.update({ memoryApprovalMode: 'sometimes' }));
   db.close();
 });
 

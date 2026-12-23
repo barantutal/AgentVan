@@ -14,7 +14,7 @@ Open **Memory → Review with agent** from the overview or a filtered inbox. Sel
 | Approve | Durable, actionable information supported by the user's words | Activate the proposal. |
 | Edit and approve | A supported rule contains a temporary detail, unnecessary repetition or an obsolete path | Change the description and body together, preserving name, type, scope and provenance. |
 | Dismiss | An existing memory covers the same fact, the proposal restates the code, or an instruction was for one task | Remove the proposal and retain a recoverable copy in local review history. |
-| Needs you | Uncertain evidence, conflicting rules, global changes or archive requests | Leave the proposal pending. |
+| Needs you | Uncertain evidence, conflicting rules, global behavioral rules, changes to existing feedback rules, or archive requests | Leave the proposal pending. |
 
 For example, “Keep the old export format because a customer imports it nightly. This week edit export-v1.ts.” can become a lasting compatibility rule with the customer dependency as its rationale. The weekly task and file path are temporary. Conversely, a codebase full of unit tests is weak evidence against a user's request for integration tests in future work.
 
@@ -24,7 +24,7 @@ For example, “Keep the old export format because a customer imports it nightly
 
 The daemon resolves the selected IDs and snapshots their contents and same-name active records. It sends separate requests per scope in batches of up to ten proposals, with a text budget. [Evidence retrieval](../apps/daemon/src/review-evidence.ts) includes:
 
-- A short excerpt from an originating user message in the same project. The reader checks a stored quote first and can find a related user turn by shared terms. Global review omits transcripts and code.
+- A short excerpt from an originating user message or Assistant → User Q&A exchange. The reader checks a stored quote first, pairs short user answers (such as "yes" or "var") with the preceding assistant question, and falls back to searching indexed chat history (scoped to the same project for project proposals). Global review omits code excerpts and project-scoped records.
 - Up to two related active project or global records.
 - Matching lines from the selected checkout's committed Git tree, including revision, paths and line numbers. The search covers common source extensions and Markdown. Local edits and untracked files are excluded. Select **Without code excerpts** to omit this step.
 
@@ -34,7 +34,7 @@ The selected CLI may send this data to its provider. Recognized secret patterns 
 
 [MemoryReviews](../apps/daemon/src/memory-review.ts) allows one running review at a time. The model supplies decisions, short reasons, evidence keys and optional edits. Unknown or repeated IDs invalidate the batch. Missing decisions, invalid edits or invalid evidence keys fail the affected item. The daemon checks the presence and source of cited evidence. Meaning and intent still require model judgment.
 
-Activation requires a user citation. Project facts also require a verified checkout revision. Changes to an existing rule's type or body require manual approval. Exact duplicate creates within a run can be dismissed only after the matching copy becomes active. Use preview to inspect uncertain decisions.
+Activation requires a user citation (which may be a direct user message or an Assistant → User Q&A confirmation). Archives, global behavioral rules (`feedback` / `project`), memory type changes, and edits to existing `feedback` rule bodies require manual approval; factual updates (`user` / `reference` / `project` of the same type), global `user` / `reference` facts, and dismissals are eligible for automatic apply. Exact duplicate creates within a run can be dismissed only after the matching copy becomes active. Use preview to inspect uncertain decisions.
 
 Before applying, the daemon rechecks user evidence and Git revision. Inside the store's serialized write queue it compares the original inbox file, active target and related records. A changed record is skipped. Undo checks the resulting files and protects later edits and dependent dismissals. Each write batch attempts a local Git commit limited to affected files.
 

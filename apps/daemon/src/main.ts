@@ -158,8 +158,8 @@ async function main() {
     claudeDefaultModel: config.summaries.model,
   });
   const memory = new MemoryStore(config.memoryDir);
-  const requireMemoryApproval = () => settings.get().memoryRequireApproval;
-  const extractor = new Extractor(summarizer, memory, requireMemoryApproval);
+  const memoryApprovalMode = () => settings.get().memoryApprovalMode;
+  const extractor = new Extractor(summarizer, memory, memoryApprovalMode);
   const episodes = new EpisodeService(
     db,
     store,
@@ -180,7 +180,7 @@ async function main() {
     () => settings.get().memoryAutoExtract,
   );
   const memoryChanged = () => store.emit('change', { type: 'memory' });
-  const mcp = new McpServer(memory, db, '1.2.2', memoryChanged, requireMemoryApproval);
+  const mcp = new McpServer(memory, db, '1.2.2', memoryChanged, memoryApprovalMode);
   sessions.onEnded = (id) => episodes.onSessionEnded(id);
 
   const notifier = new Notifier(store, settings);
@@ -194,7 +194,7 @@ async function main() {
     (summary, run) => store.emit('change', { type: 'orchestration', summary, run }),
   );
   const reviews = new MemoryReviews(path.join(config.home, 'memory-reviews'), memory,
-    orchestration.providers, readUserTurns(store, adapters, memory), memoryChanged);
+    orchestration.providers, readUserTurns(store, adapters, memory, search), memoryChanged);
   const chats = new ChatService(db, {
     'claude-code': detected.bin ? claudeChat(detected.bin) : undefined,
     codex: detectedCodex.bin ? codexChat(detectedCodex.bin) : undefined,

@@ -13,6 +13,7 @@ import { type MemoryStore, slugify } from './memory-store.ts';
 import type { SearchIndex } from './search.ts';
 import { type Store, toSessionDTO } from './store.ts';
 import type { Extractor } from './extractor.ts';
+import { extractConversationTurns } from './review-evidence.ts';
 import {
   buildChunks,
   buildPrompt,
@@ -459,6 +460,7 @@ export class EpisodeService {
           project: dto.cwd ? (existing?.project ?? project) : null,
           episode: content,
           userMessages: fresh.flatMap((item) => (item.kind === 'user' ? [item.text] : [])),
+          conversationTurns: extractConversationTurns(fresh, sessionId),
           signal: this.abort.signal,
         });
       } catch (err) {

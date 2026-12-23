@@ -5,11 +5,14 @@ import path from 'node:path';
 import test, { type TestContext } from 'node:test';
 import { setTimeout as sleep } from 'node:timers/promises';
 import type { ReviewRequest } from '@agentvan/shared';
+import { openDb } from './db.ts';
 import { MemoryStore, type ProposeInput } from './memory-store.ts';
 import { MemoryReviews } from './memory-review.ts';
 import { type AgentTurn, type Providers, turnArgs } from './orchestration/providers.ts';
 import { git } from './orchestration/workspace.ts';
-import { userEvidence } from './review-evidence.ts';
+import { readUserTurns, userEvidence, type ConversationTurn } from './review-evidence.ts';
+import { SearchIndex } from './search.ts';
+import { Store } from './store.ts';
 
 async function fixture(t: TestContext) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agentvan-review-tests-'));
@@ -34,7 +37,7 @@ async function fixture(t: TestContext) {
     return { text, usage: { agent: turn.kind, tokens: 42, durationMs: 1, reportedUsd: null } };
   } };
   const quote = 'Always test against the production database engine';
-  const source = { messages: [quote + ' password=reallysecret'] };
+  const source: { messages: Array<string | ConversationTurn> } = { messages: [quote + ' password=reallysecret'] };
   const open = () => new MemoryReviews(path.join(dir, 'runs'), memory, providers,
     async () => source.messages, () => {});
   const service = open();
@@ -218,4 +221,144 @@ test('multi-batch review keeps prior work on quota failure and never switches ag
   assert.ok(f.calls.every(c => c.kind === 'codex'));
   assert.equal(run.items.filter(i => i.state === 'applied').length, 10);
   assert.equal(run.items.filter(i => i.state === 'waiting').length, 1);
+});
+
+test('Q&A evidence pairs short user confirmations with preceding assistant questions and searches indexed history', async t => {
+  const f = await fixture(t);
+  const id = await f.propose('apple-developer-account', {
+    scope: 'global',
+    type: 'user',
+    description: 'Ücretli Apple Developer hesabım var',
+    body: 'Kullanıcının aktif ücretli Apple Developer hesabı bulunuyor.',
+    evidence: [],
+    originSessionId: null,
+  });
+  const record = f.memory.get(id)!;
+
+  // Short reply "var" alone has no keywords, but paired with the assistant's question it produces clear Q&A evidence.
+  const qa = userEvidence(record, [
+    { assistant: 'Ücretli Apple Developer hesabın var mı?', user: 'var' },
+  ]);
+  assert.ok(qa, 'Q&A turn should match');
+  assert.match(qa!, /Assistant:.*Apple Developer/);
+  assert.match(qa!, /User: var/);
+
+  // History fallback via SearchIndex finds earlier sessions and isolates project scopes.
+  const db = openDb(':memory:');
+  const store = new Store(db);
+  const search = new SearchIndex(db);
+  const otherCwd = path.join(path.dirname(f.cwd), 'other-app');
+  fs.mkdirSync(otherCwd);
+  await f.memory.resolveProject(otherCwd);
+  const at = '2026-12-01T10:00:00.000Z';
+  const baseSession = {
+    agentKind: 'claude-code' as const,
+    terminalId: null,
+    origin: 'panel' as const,
+    status: 'ended' as const,
+    unread: false,
+    attention: null,
+    hookSeen: false,
+    lastEventAt: null,
+    endedAt: at,
+    transcriptPath: null,
+    transcriptOffset: 0,
+    summary: null,
+    lastActivityAt: at,
+    createdAt: at,
+  };
+  store.saveSession({ ...baseSession, id: 'sess-app', cwd: f.cwd, projectCwd: f.cwd }, { silent: true });
+  store.saveSession({ ...baseSession, id: 'sess-other', cwd: otherCwd, projectCwd: otherCwd }, { silent: true });
+  search.add('sess-app', [
+    { kind: 'assistant', id: 'a1', at, text: 'Ücretli Apple Developer hesabın var mı?' },
+    { kind: 'user', id: 'u1', at, text: 'var' },
+  ]);
+  search.add('sess-other', [
+    { kind: 'assistant', id: 'a2', at, text: 'Should we deploy Kubernetes manifests to eu-west-1?' },
+    { kind: 'user', id: 'u2', at, text: 'evet' },
+  ]);
+
+  const turnsFn = readUserTurns(store, new Map(), f.memory, search);
+  const globalTurns = await turnsFn(record);
+  const fromHistory = userEvidence(record, globalTurns);
+  assert.ok(fromHistory && /Apple Developer/.test(fromHistory) && /User: var/.test(fromHistory));
+
+  // Project-scoped record in `app` must NOT pull evidence from `other-app` sessions.
+  const isolatedId = await f.propose('deploy-region', {
+    type: 'project',
+    description: 'Deploy Kubernetes manifests to eu-west-1',
+    body: 'Deploy Kubernetes manifests to eu-west-1.\n\n**Why:** latency',
+    evidence: [],
+    originSessionId: null,
+  });
+  const isolatedTurns = await turnsFn(f.memory.get(isolatedId)!);
+  assert.equal(userEvidence(f.memory.get(isolatedId)!, isolatedTurns), undefined);
+  db.close();
+});
+
+test('review allows global factual creates, global dismissals, factual updates, and project creates without a checkout', async t => {
+  const f = await fixture(t);
+  await f.memory.create('global', { name: 'existing-global', type: 'user', description: 'Already saved', body: 'Already saved fact.' });
+  await f.memory.create('app', { name: 'deploy-target', type: 'project', description: 'Deploy target', body: 'Uses staging.\n\n**Why:** safe' });
+
+  const globalUserId = await f.propose('apple-dev', {
+    scope: 'global',
+    type: 'user',
+    description: 'Has paid Apple Developer account',
+    body: 'User has an active paid Apple Developer account.',
+    evidence: [],
+  });
+  const globalRuleId = await f.propose('global-style', {
+    scope: 'global',
+    type: 'feedback',
+    description: 'Always speak concisely across all repos',
+    body: 'Keep responses short.\n\n**Why:** speed',
+    evidence: [],
+  });
+  const globalDupId = await f.propose('dup-global', {
+    scope: 'global',
+    type: 'user',
+    description: 'Already saved duplicate',
+    body: 'Already saved fact.',
+    evidence: [],
+  });
+  const projectNoCheckoutId = await f.propose('release-cadence', {
+    type: 'project',
+    description: 'Release cadence is weekly on Fridays',
+    body: 'Ship releases every Friday.\n\n**Why:** team schedule',
+    evidence: [],
+  });
+  const projectFactUpdateId = await f.propose('deploy-target', {
+    type: 'project',
+    description: 'Deploy target updated',
+    body: 'Uses staging and canary.\n\n**Why:** safe rollout',
+    evidence: [],
+  });
+
+  f.source.messages = [
+    { assistant: 'Do you have a paid Apple Developer account?', user: 'yes' },
+    'Always speak concisely across all repos, keep responses short.',
+    'Release cadence is weekly on Fridays so we ship releases every Friday.',
+    'Update deploy target to use staging and canary for safe rollout.',
+  ];
+  f.model.respond = async ids => JSON.stringify(ids.map(id =>
+    id.endsWith('/dup-global')
+      ? { id, decision: 'dismiss', evidence: ['active'], reason: 'Covered by existing-global' }
+      : { id, decision: 'approve', evidence: ['user'], reason: 'Confirmed by user' },
+  ));
+
+  const ids = [globalUserId, globalRuleId, globalDupId, projectNoCheckoutId, projectFactUpdateId];
+  const run = await f.wait(f.service.start({ ...f.request(ids), roots: {}, mode: 'apply' }).id);
+
+  const stateOf = (id: string) => run.items.find(i => i.id === id)?.state;
+  assert.equal(stateOf(globalUserId), 'applied', 'global user fact with Q&A evidence applies');
+  assert.equal(stateOf(globalDupId), 'applied', 'global duplicate dismissal applies');
+  assert.equal(stateOf(globalRuleId), 'manual', 'global behavioral feedback rule still requires manual approval');
+  assert.equal(stateOf(projectNoCheckoutId), 'applied', 'project fact with user evidence applies even without checkout');
+  assert.equal(stateOf(projectFactUpdateId), 'applied', 'same-type project fact update with user evidence applies');
+  assert.ok(f.memory.get('global/active/apple-dev'));
+  assert.equal(f.memory.get(globalDupId), null);
+  assert.ok(f.memory.get(globalRuleId), 'global feedback rule stays in inbox');
+  assert.ok(f.memory.get('projects/app/active/release-cadence'));
+  assert.match(f.memory.get('projects/app/active/deploy-target')?.body ?? '', /canary/);
 });

@@ -228,6 +228,9 @@ export const DEFAULT_SUMMARY_IDLE_MINUTES = 15;
 export const MIN_SUMMARY_IDLE_MINUTES = 1;
 export const MAX_SUMMARY_IDLE_MINUTES = 1440;
 export const DEFAULT_MEMORY_AUTO_EXTRACT = true;
+export const MEMORY_APPROVAL_MODES = ['always', 'confident', 'auto'] as const;
+export type MemoryApprovalMode = (typeof MEMORY_APPROVAL_MODES)[number];
+export const DEFAULT_MEMORY_APPROVAL_MODE: MemoryApprovalMode = 'always';
 
 /** Agents the launcher can start; the first is the default. */
 export const LAUNCH_SURFACES = ['chat', 'terminal'] as const;
@@ -254,8 +257,10 @@ export interface SettingsDTO {
   notifyAttention: boolean;
   /** Notify when a session finishes its turn */
   notifyDone: boolean;
-  /** Require user approval in the review queue before applying agent or extracted memory changes */
+  /** Require user approval in the review queue before applying agent or extracted memory changes (legacy mirror of memoryApprovalMode !== 'auto') */
   memoryRequireApproval: boolean;
+  /** How agent and extracted memory writes are approved: 'always' (queue all), 'confident' (auto-apply clearly confirmed low-risk facts), 'auto' (apply all) */
+  memoryApprovalMode: MemoryApprovalMode;
   /** Automatically summarize ended or idle sessions in the background */
   summaryAuto: boolean;
   /** Which CLI runs background summarization and memory extraction ('auto' picks the first installed CLI) */
