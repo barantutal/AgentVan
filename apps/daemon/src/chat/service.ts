@@ -114,6 +114,10 @@ export class ChatService {
     return (['claude-code', 'codex'] as const).filter(agent => this.providers[agent]);
   }
 
+  activeChats() {
+    return Array.from(this.live.values(), live => live.chat);
+  }
+
   list(): ChatSummary[] {
     return this.db.prepare<[], string>('SELECT summary FROM chats').pluck().all().map(decode);
   }

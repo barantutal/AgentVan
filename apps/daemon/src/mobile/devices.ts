@@ -6,6 +6,7 @@ import type { PairingCode, PhoneSession } from '@agentvan/shared';
 import type { TurnResult } from '../sessions.ts';
 import { WAIT_SECONDS } from './approvals.ts';
 import { IOSPush, type IOSChannel, type Notification } from './iosPush.ts';
+import type { ChatSummary } from '@agentvan/shared';
 
 export const LIFETIME = 90 * 86400;
 type Project = { id: string; path: string; directory: string; create?: boolean };
@@ -20,6 +21,7 @@ type Device = {
   projects?: Project[];
   reviews?: Project[];
   push?: PushSubscription | IOSChannel;
+  activity?: string;
   watches?: { session: string; terminal: string; key: string }[];
   chatWatches?: { chat: string; grant: string }[];
 };
@@ -143,6 +145,10 @@ export class Devices {
     this.data = data;
     for (const device of previous?.devices ?? []) {
       const old = device.push;
+      if (device.activity && !data?.devices.some(d => d.activity === device.activity)) {
+        this.lastCounts.delete(device.activity);
+        this.ios.revoke(device.activity);
+      }
       if (old && 'ios' in old && !data?.devices.some(d => d.push && 'ios' in d.push && d.push.ios === old.ios))
         this.ios.revoke(old.ios);
     }
@@ -250,6 +256,40 @@ export class Devices {
         chatWatches: scope === 'chatProjects' ? d.chatWatches?.filter(w => w.grant !== project) : d.chatWatches,
       } : d)),
     });
+  }
+
+  private lastCounts = new Map<string, { working: number; waiting: number; at: number }>();
+  private updating = new Set<string>();
+
+  setActivity(id: string, activity?: string) {
+    this.save({ ...this.data!, devices: this.active.map(d => d.id === id ? { ...d, activity } : d) });
+    if (activity) this.lastCounts.delete(activity);
+  }
+
+  async syncActivities(chats: ChatSummary[], time = Date.now()) {
+    await Promise.all(this.active.map(async device => {
+      const channel = device.activity;
+      if (!channel || this.updating.has(channel)) return;
+      const shared = chats.filter(c => !c.archived &&
+        device.chatProjects?.some(p => p.path === c.cwd && available(p)));
+      const working = shared.filter(c => c.status === 'working').length;
+      const waiting = shared.filter(c => c.status === 'approval').length;
+      const last = this.lastCounts.get(channel);
+      if (last && working === last.working && waiting === last.waiting &&
+          (!working && !waiting || time - last.at < 540000)) return;
+      this.updating.add(channel);
+      // Even a failed start may have reached Apple. Reconcile on the next tick,
+      // including zero counts when the job ended during a request.
+      this.lastCounts.delete(channel);
+      try {
+        const ok = await this.ios.activity(channel, working, waiting);
+        if (!this.active.some(d => d.id === device.id && d.activity === channel)) return;
+        if (ok) this.lastCounts.set(channel, { working, waiting, at: time });
+        else this.setActivity(device.id);
+      } catch {
+        // A 202 while waiting for a token or a transient outage retries fresh counts.
+      } finally { this.updating.delete(channel); }
+    }));
   }
 
   subscribe(id: string, push?: Device['push']) {

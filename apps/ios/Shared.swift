@@ -3,6 +3,7 @@ import Foundation
 
 struct ChatActivityAttributes: ActivityAttributes {
     typealias ContentState = ActivitySummary
+    var run: String? = nil
 }
 
 struct ActivitySummary: Codable, Hashable {

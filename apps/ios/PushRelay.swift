@@ -1,5 +1,6 @@
 import Foundation
 import Security
+import ActivityKit
 
 private final class NoRedirect: NSObject, URLSessionTaskDelegate {
     func urlSession(_ session: URLSession, task: URLSessionTask,
@@ -19,13 +20,14 @@ enum PushRelay {
     }
 
     // Store only the random sending capability. Ask iOS for a fresh APNs token on launch.
-    private static var query: [String: Any] {
+    private static func query(_ activity: Bool) -> [String: Any] {
         [kSecClass as String: kSecClassGenericPassword,
-         kSecAttrService as String: "AgentVan.push", kSecAttrAccount as String: "channel"]
+         kSecAttrService as String: "AgentVan.push", kSecAttrAccount as String: activity ? "activity" : "channel"]
     }
 
-    static var saved: String? {
-        var item = query
+    static var saved: String? { read(false) }
+    static func read(_ activity: Bool) -> String? {
+        var item = query(activity)
         item[kSecReturnData as String] = true
         var result: CFTypeRef?
         guard SecItemCopyMatching(item as CFDictionary, &result) == errSecSuccess,
@@ -33,32 +35,139 @@ enum PushRelay {
         return String(data: data, encoding: .utf8)
     }
 
-    static func create() throws -> String {
+    static func create(activity: Bool = false) throws -> String {
         var bytes = [UInt8](repeating: 0, count: 32)
         guard SecRandomCopyBytes(kSecRandomDefault, 32, &bytes) == errSecSuccess else { throw URLError(.unknown) }
         let channel = bytes.map { String(format: "%02x", $0) }.joined()
-        var item = query
-        item[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
+        var item = query(activity)
+        item[kSecAttrAccessible as String] = activity ? kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly :
+            kSecAttrAccessibleWhenUnlockedThisDeviceOnly
         item[kSecValueData as String] = Data(channel.utf8)
         guard SecItemAdd(item as CFDictionary, nil) == errSecSuccess else { throw URLError(.unknown) }
         return channel
     }
 
-    static func forget() {
-        SecItemDelete(query as CFDictionary)
+    static func forget(activity: Bool = false) {
+        SecItemDelete(query(activity) as CFDictionary)
     }
 
-    static func post(_ channel: String, token: Data? = nil) async throws {
-        let action = token == nil ? "revoke" : "register"
+    static func post(_ channel: String, token: Data? = nil, activity: String? = nil, run: String? = nil) async throws {
+        let action = token == nil && activity == nil ? "revoke" : "register"
         var request = URLRequest(url: URL(string: "https://push.barantutal.com.tr/v1/" + action)!, timeoutInterval: 10)
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         var body = ["channel": channel]
+        body["activity"] = activity
+        body["run"] = run
         if let token { body["token"] = token.map { String(format: "%02x", $0) }.joined() }
         request.httpBody = try JSONEncoder().encode(body)
         let session = URLSession(configuration: .ephemeral)
         defer { session.invalidateAndCancel() }
         let (_, response) = try await session.data(for: request, delegate: NoRedirect())
         guard (response as? HTTPURLResponse)?.statusCode == 204 else { throw URLError(.badServerResponse) }
+    }
+}
+
+// A push-to-start can wake the process without creating a foreground SwiftUI view.
+// Observe at app launch and reattach to activities that predate this process.
+@MainActor
+final class ActivityRelay {
+    static let shared = ActivityRelay()
+    private typealias Summary = Activity<ChatActivityAttributes>
+    private var observers = [Task<Void, Never>]()
+    private var tokens = [String: Task<Void, Never>]()
+    private(set) var channel: String?
+
+    @available(iOS 17.2, *)
+    func startToken() async -> Data? {
+        if let token = Summary.pushToStartToken { return token }
+        return await withTaskGroup(of: Data?.self) { group in
+            group.addTask {
+                for await token in Summary.pushToStartTokenUpdates { return token }
+                return nil
+            }
+            group.addTask {
+                try? await Task.sleep(for: .seconds(12))
+                return nil
+            }
+            defer { group.cancelAll() }
+            return await group.next() ?? nil
+        }
+    }
+
+    func restore() {
+        guard PushRelay.available, UserDefaults.standard.bool(forKey: "liveActivities"),
+              let host = UserDefaults.standard.string(forKey: "server"),
+              UserDefaults.standard.string(forKey: "activityServer") == host,
+              let saved = PushRelay.read(true) else { return }
+        observe(saved)
+    }
+
+    func observe(_ id: String) {
+        guard #available(iOS 17.2, *), channel == nil else { return }
+        channel = id
+        observers.append(Task {
+            for await activity in Summary.activityUpdates {
+                guard !Task.isCancelled else { break }
+                watch(activity, id)
+            }
+        })
+        for activity in Summary.activities { watch(activity, id) }
+        observers.append(Task {
+            for await token in Summary.pushToStartTokenUpdates {
+                guard !Task.isCancelled else { break }
+                await register(token, id, run: nil)
+            }
+        })
+    }
+
+    private func register(_ token: Data, _ id: String, run: String?) async {
+        for delay in [0, 1, 3, 6] {
+            if delay > 0 { try? await Task.sleep(for: .seconds(delay)) }
+            guard !Task.isCancelled, channel == id else { return }
+            do {
+                try await PushRelay.post(id, token: token, activity: run == nil ? "rotate" : "token", run: run)
+                return
+            } catch { continue }
+        }
+    }
+
+    private func watch(_ activity: Summary, _ id: String) {
+        guard let run = activity.attributes.run, tokens[activity.id] == nil else { return }
+        tokens[activity.id] = Task {
+            let updates = Task {
+                var last: Data?
+                if let token = activity.pushToken {
+                    await register(token, id, run: run)
+                    last = token
+                }
+                for await token in activity.pushTokenUpdates where token != last {
+                    await register(token, id, run: run)
+                    last = token
+                }
+            }
+            defer { updates.cancel(); tokens[activity.id] = nil }
+            for await state in activity.activityStateUpdates {
+                guard !Task.isCancelled, channel == id else { return }
+                if state == .dismissed || state == .ended {
+                    try? await PushRelay.post(id, activity: "dismiss", run: run)
+                    return
+                }
+            }
+        }
+    }
+
+    func stop() {
+        let old = channel
+        channel = nil
+        for task in observers + Array(tokens.values) { task.cancel() }
+        observers.removeAll()
+        tokens.removeAll()
+        UserDefaults.standard.removeObject(forKey: "activityServer")
+        PushRelay.forget(activity: true)
+        if let old { Task { try? await PushRelay.post(old) } }
+        for activity in Summary.activities where activity.attributes.run != nil {
+            Task { await activity.end(nil, dismissalPolicy: .immediate) }
+        }
     }
 }

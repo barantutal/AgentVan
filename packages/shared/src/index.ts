@@ -1318,6 +1318,7 @@ export interface PhoneState {
   chats: PhoneChat[];
   sharedChatFolders?: number;
   iosAlerts?: boolean;
+  iosActivity?: boolean;
   draftKeys?: Record<string, string>;
   canCreateChat?: boolean;
   battery?: HostBattery;

@@ -231,7 +231,9 @@ function App() {
       bridge.agentvanSnapshot = null;
     } else if (data) {
       const snapshot = mobileSnapshot(data.chats ?? [], Date.now());
-      bridge.agentvanSnapshot = isDemo ? snapshot : Object.assign(snapshot, { alert: alerts(data), iosAlerts: data.iosAlerts });
+      bridge.agentvanSnapshot = isDemo ? snapshot : Object.assign(snapshot, {
+        alert: alerts(data), iosAlerts: data.iosAlerts, iosActivity: data.iosActivity,
+      });
     }
     return () => { delete bridge.agentvanSnapshot; };
   }, [paired, data]);
