@@ -797,13 +797,99 @@ test('auto-approves read_file strictly for owned answer images and reads child s
     path.join(logsDir, 'transcript_full.jsonl'),
     [
       JSON.stringify({ step_index: 1, type: 'USER_INPUT', source: 'USER', content: '<USER_REQUEST>Inspect API</USER_REQUEST>' }),
-      JSON.stringify({ step_index: 2, type: 'PLANNER_RESPONSE', model: 'gemini-4-neon', content: 'Looks clean.' }),
+      JSON.stringify({
+        step_index: 2,
+        type: 'PLANNER_RESPONSE',
+        model: 'gemini-4-neon',
+        input_tokens: 12000,
+        cache_read_tokens: 8000,
+        content: 'Looks clean.',
+      }),
     ].join('\n') + '\n',
   );
   const sub = await readAntigravitySubagentTranscript(childId, brainDir);
   assert.ok(sub);
   assert.equal(sub.childId, childId);
   assert.equal(sub.model, 'gemini-4-neon');
+  assert.equal(sub.tokens, 20000);
   assert.equal(sub.items.length, 2);
   assert.equal(await readAntigravitySubagentTranscript('../escape', brainDir), undefined);
+});
+
+test('routes forwarded child subagent tool calls into live subagent activity events', () => {
+  const sessionId = randomUUID();
+  const childId = randomUUID();
+  const chat = baseChat({ model: '', effort: undefined });
+  const { sent, events, rpc } = harness(chat);
+
+  rpc.start();
+  rpc.receive({ id: 'init', result: { protocolVersion: 2, agentInfo: { version: '1.6.3' }, agentCapabilities: { loadSession: true } } });
+  rpc.receive({ id: 'session', result: { sessionId } });
+  const promptId = sent.at(-1).id;
+
+  // Root launches a subagent
+  rpc.receive({
+    method: 'session/update',
+    params: {
+      sessionId,
+      update: {
+        sessionUpdate: 'tool_call',
+        toolCallId: 'sub-launch',
+        name: 'invoke_subagent',
+        title: 'Run invoke_subagent',
+        rawInput: { Role: 'Codebase Researcher', Prompt: 'Inspect ItemsController.cs' },
+      },
+    },
+  });
+  rpc.receive({
+    method: 'session/update',
+    params: {
+      sessionId,
+      update: {
+        sessionUpdate: 'tool_call_update',
+        toolCallId: 'sub-launch',
+        status: 'completed',
+        rawOutput: { conversationId: childId },
+      },
+    },
+  });
+
+  // Child runs a Grep tool call forwarded on the root stream
+  rpc.receive({
+    method: 'session/update',
+    params: {
+      sessionId,
+      update: {
+        sessionUpdate: 'tool_call',
+        toolCallId: `${childId}:grep-1`,
+        kind: 'search',
+        rawInput: { Query: 'ItemsController.cs' },
+      },
+    },
+  });
+  rpc.receive({
+    method: 'session/update',
+    params: {
+      sessionId,
+      update: {
+        sessionUpdate: 'tool_call_update',
+        toolCallId: `${childId}:grep-1`,
+        status: 'completed',
+      },
+    },
+  });
+
+  // Child tool calls never emit root tool events
+  const rootTools = events.filter((e): e is Extract<ChatEvent, { type: 'tool' }> => e.type === 'tool');
+  assert.equal(rootTools.length, 1);
+  assert.equal(rootTools[0]?.name, 'Subagent');
+
+  const subEvents = events.filter((e): e is Extract<ChatEvent, { type: 'subagent' }> => e.type === 'subagent');
+  assert.equal(subEvents[0]?.role, 'Codebase Researcher');
+  assert.equal(subEvents[0]?.status, 'running');
+  assert.equal(subEvents[1]?.activity, 'Grepping ItemsController.cs');
+  assert.equal(subEvents[1]?.item?.kind, 'tool');
+  assert.equal(subEvents[2]?.item?.kind, 'result');
+
+  rpc.receive({ id: promptId, result: { stopReason: 'end_turn' } });
 });

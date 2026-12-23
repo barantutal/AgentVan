@@ -3,6 +3,7 @@ import { spawn } from 'node:child_process';
 import { createInterface } from 'node:readline';
 import type { ChatSlashCommand, ChatSummary, ChatToolProfile } from '@agentvan/shared';
 import type { ChatEvent, ChatProvider } from '../../chat/service.ts';
+import { firstLine, formatSubagentActivity } from '../../chat/subagents.ts';
 import {
   buildPermissionRequest,
   childToolSessionId,
@@ -148,6 +149,52 @@ function parseAvailableCommands(raw: unknown): ChatSlashCommand[] {
   return out;
 }
 
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+function extractSubagentLaunchMeta(toolCall: { name?: unknown; title?: unknown; rawInput?: unknown }):
+  { role: string; description?: string; prompt?: string; model?: string } | undefined {
+  const input = toolCall.rawInput && typeof toolCall.rawInput === 'object' && !Array.isArray(toolCall.rawInput)
+    ? (toolCall.rawInput as Record<string, unknown>)
+    : undefined;
+  const name = typeof toolCall.name === 'string' ? toolCall.name.trim() : '';
+  const title = typeof toolCall.title === 'string' ? toolCall.title.trim() : '';
+
+  const isInvoke = ['invoke_subagent', 'start_subagent'].includes(name) ||
+    ['Run invoke_subagent', 'Running invoke_subagent', 'Run invoke_subagent?', 'Running start_subagent', 'Run start_subagent?'].includes(title);
+  if (isInvoke) {
+    const rawRole = input?.Role ?? input?.role ?? input?.TypeName ?? input?.agent_type;
+    const role = typeof rawRole === 'string' && rawRole.trim() ? rawRole.trim() : 'subagent';
+    const rawPrompt = input?.Prompt ?? input?.prompt ?? input?.Task ?? input?.task;
+    const prompt = typeof rawPrompt === 'string' && rawPrompt.trim() ? rawPrompt.trim() : undefined;
+    const description = firstLine(prompt);
+    const model = typeof input?.Model === 'string' && input.Model.trim() && input.Model !== 'inherit' ? input.Model.trim() : undefined;
+    return { role, description, prompt, model };
+  }
+
+  const isSwarm = name === 'swarm' || ['Run swarm', 'Running swarm', 'Run swarm?'].includes(title);
+  if (isSwarm && typeof input?.action === 'string' && input.action.trim().toLowerCase() === 'add') {
+    const worker = typeof input.name === 'string' && input.name.trim() ? `@${input.name.trim().replace(/^@/, '')}` : 'swarm';
+    const prompt = typeof input.brief === 'string' && input.brief.trim() ? input.brief.trim() : undefined;
+    const description = firstLine(prompt);
+    const model = typeof input.model === 'string' && input.model.trim() ? input.model.trim() : undefined;
+    return { role: worker, description, prompt, model };
+  }
+}
+
+function extractKilledSubagentIds(toolCall: { name?: unknown; title?: unknown; rawInput?: unknown }): string[] {
+  const input = toolCall.rawInput && typeof toolCall.rawInput === 'object' && !Array.isArray(toolCall.rawInput)
+    ? (toolCall.rawInput as Record<string, unknown>)
+    : undefined;
+  const name = typeof toolCall.name === 'string' ? toolCall.name.trim() : '';
+  const title = typeof toolCall.title === 'string' ? toolCall.title.trim() : '';
+  if (name === 'manage_subagents' || ['Run manage_subagents', 'Running manage_subagents'].includes(title)) {
+    if (input?.Action === 'kill' && Array.isArray(input.ConversationIds)) {
+      return input.ConversationIds.filter((v): v is string => typeof v === 'string' && UUID_RE.test(v.trim())).map(v => v.trim());
+    }
+  }
+  return [];
+}
+
 export interface AntigravityProtocolOptions {
   postSettleMaxMs?: number;
   postSettleGraceMs?: number;
@@ -189,6 +236,8 @@ export function antigravityProtocol(
 
   const pending = new Map<string, PendingDecision>();
   const trackedTools = new Map<string, TrackedToolCall>();
+  const pendingSubagentLaunches = new Map<string, { role: string; description?: string; prompt?: string; model?: string }>();
+  const trackedChildTools = new Map<string, { childId: string; innerKey: string; kind?: string; rawInput?: unknown }>();
   const outlivingTools = new Set<string>();
   const acceptedEdits = new Map<string, string[]>();
   const answerImageChecks: ((file: string) => boolean)[] = [];
@@ -469,11 +518,51 @@ export function antigravityProtocol(
       return;
     }
 
-    // Ignore forwarded child-subagent tool calls (`<childUUID>:<toolCallId>`) on the root stream.
-    if (
-      (u.sessionUpdate === 'tool_call' || u.sessionUpdate === 'tool_call_update' || u.sessionUpdate === 'tool_call_content_chunk') &&
-      childToolSessionId(u.toolCallId, sessionId) !== undefined
-    ) {
+    // Route forwarded child-subagent tool calls (`<childUUID>:<toolCallId>`) to subagent tracking
+    // instead of polluting the root chat stream.
+    const forwardedChildId =
+      (u.sessionUpdate === 'tool_call' || u.sessionUpdate === 'tool_call_update' || u.sessionUpdate === 'tool_call_content_chunk')
+        ? childToolSessionId(u.toolCallId, sessionId)
+        : undefined;
+    if (forwardedChildId !== undefined) {
+      if (typeof u.toolCallId === 'string') {
+        const innerKey = u.toolCallId.slice(forwardedChildId.length + 1);
+        if (u.sessionUpdate === 'tool_call') {
+          if (postSettle) clearTimeout(postSettleGraceTimer);
+          const desc = describeAntigravityToolCall(u);
+          trackedChildTools.set(u.toolCallId, {
+            childId: forwardedChildId,
+            innerKey,
+            kind: typeof u.kind === 'string' ? u.kind : undefined,
+            rawInput: u.rawInput,
+          });
+          emit({
+            type: 'subagent',
+            id: forwardedChildId,
+            childId: forwardedChildId,
+            status: 'running',
+            activity: formatSubagentActivity(desc.name, desc.detail),
+            item: {
+              kind: 'tool',
+              key: innerKey,
+              name: desc.name,
+              detail: desc.detail,
+              ...(desc.files ? { files: desc.files } : {}),
+            },
+          });
+        } else if (u.sessionUpdate === 'tool_call_update' && (u.status === 'completed' || u.status === 'failed')) {
+          const tracked = trackedChildTools.get(u.toolCallId);
+          trackedChildTools.delete(u.toolCallId);
+          const cmd = extractCommandInfo(tracked?.rawInput ?? u.rawInput, u.rawOutput);
+          const isFailed = u.status === 'failed' || (tracked?.kind === 'execute' && cmd.exitCode !== undefined && cmd.exitCode !== 0);
+          emit({
+            type: 'subagent',
+            id: forwardedChildId,
+            childId: forwardedChildId,
+            item: { kind: 'result', key: innerKey, status: isFailed ? 'Failed' : 'Completed' },
+          });
+        }
+      }
       return;
     }
 
@@ -497,6 +586,8 @@ export function antigravityProtocol(
         outlivingTools.add(u.toolCallId);
       }
       const desc = describeAntigravityToolCall(u);
+      const launch = extractSubagentLaunchMeta(u);
+      if (launch) pendingSubagentLaunches.set(u.toolCallId, launch);
       emit({
         type: 'tool',
         key: u.toolCallId,
@@ -505,6 +596,19 @@ export function antigravityProtocol(
         files: desc.files,
         ...(desc.subagentId ? { subagentId: desc.subagentId } : {}),
       });
+      if (desc.subagentId) {
+        emit({
+          type: 'subagent',
+          id: desc.subagentId,
+          childId: desc.subagentId,
+          role: launch?.role ?? 'subagent',
+          ...(launch?.description ? { description: launch.description } : {}),
+          activity: launch?.description ?? 'Working…',
+          status: 'running',
+          ...(launch?.model ? { model: launch.model } : {}),
+          ...(launch?.prompt ? { item: { kind: 'user', text: launch.prompt } } : {}),
+        });
+      }
       return;
     }
 
@@ -532,6 +636,10 @@ export function antigravityProtocol(
           ...(cmd.command ? { command: cmd.command } : {}),
         };
         trackedTools.set(u.toolCallId, merged);
+        if (!pendingSubagentLaunches.has(u.toolCallId)) {
+          const launch = extractSubagentLaunchMeta(merged);
+          if (launch) pendingSubagentLaunches.set(u.toolCallId, launch);
+        }
         if (isOutlivingToolCall(merged) && u.status !== 'completed' && u.status !== 'failed') {
           outlivingTools.add(u.toolCallId);
         }
@@ -544,9 +652,29 @@ export function antigravityProtocol(
         const isFailed = u.status === 'failed' || (current?.kind === 'execute' && cmd.exitCode !== undefined && cmd.exitCode !== 0);
         const paths = acceptedEdits.get(u.toolCallId);
         const subagentId = extractSubagentSessionId(u.rawOutput);
+        const launch = pendingSubagentLaunches.get(u.toolCallId);
+        pendingSubagentLaunches.delete(u.toolCallId);
         acceptedEdits.delete(u.toolCallId);
         trackedTools.delete(u.toolCallId);
         outlivingTools.delete(u.toolCallId);
+        if (subagentId) {
+          emit({
+            type: 'subagent',
+            id: subagentId,
+            childId: subagentId,
+            role: launch?.role ?? 'subagent',
+            ...(launch?.description ? { description: launch.description } : {}),
+            activity: isFailed ? 'Failed' : launch?.description ?? 'Working…',
+            status: isFailed ? 'failed' : 'running',
+            ...(launch?.model ? { model: launch.model } : {}),
+            ...(launch?.prompt ? { item: { kind: 'user', text: launch.prompt } } : {}),
+          });
+        }
+        if (!isFailed && current) {
+          for (const killedId of extractKilledSubagentIds(current)) {
+            emit({ type: 'subagent', id: killedId, childId: killedId, status: 'stopped', activity: 'Stopped' });
+          }
+        }
         emit({
           type: 'result',
           key: u.toolCallId,
