@@ -10,24 +10,41 @@ export interface ModelChoice { model: string; effort: string; fast: boolean }
 const row = 'flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-[13px] hover:bg-hover focus-visible:bg-hover focus-visible:outline-none aria-checked:bg-hover';
 const segment = 'flex items-center gap-1 rounded-md px-2 py-1 text-xs text-muted hover:text-text focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent aria-checked:bg-hover aria-checked:font-medium aria-checked:text-text disabled:opacity-40 disabled:hover:text-muted';
 
-/** Agent, model, reasoning effort and speed for a new chat, in one menu. */
-export function ModelPicker({ agent, models, value, change, selectAgent, available, missing, openGemini, disabled }: {
+/** Agent, model, reasoning effort and speed for a new or existing chat, in one menu. */
+export function ModelPicker({
+  agent,
+  models,
+  value,
+  change,
+  selectAgent,
+  available,
+  missing,
+  openGemini,
+  disabled,
+  allowDefaultModel = true,
+  allowDefaultEffort = true,
+  footerNote,
+}: {
   agent: ChatAgent;
   /** Models of the selected agent, one entry per family */
   models: readonly AgentModelChoice[];
   value: ModelChoice;
   change: (next: ModelChoice) => void;
-  selectAgent: (agent: ChatAgent) => void;
-  available: (agent: ChatAgent) => boolean;
+  selectAgent?: (agent: ChatAgent) => void;
+  available?: (agent: ChatAgent) => boolean;
   /** Why an unavailable agent cannot be chosen */
-  missing: (agent: ChatAgent) => string;
+  missing?: (agent: ChatAgent) => string;
   /** Gemini has no chat yet; this continues in a terminal. Absent or false hides or disables the entry. */
   openGemini?: (() => void) | false;
   disabled: boolean;
+  allowDefaultModel?: boolean;
+  allowDefaultEffort?: boolean;
+  footerNote?: string;
 }) {
   const [query, setQuery] = useState('');
   const search = useRef<HTMLInputElement>(null);
   const { model, effort, fast } = value;
+  const canSwitchAgent = Boolean(selectAgent && available && missing);
   const current = models.find(m => m.value === model);
   const efforts = effortChoices(agent, models, model);
   const canFast = !!current?.fast;
@@ -79,18 +96,22 @@ export function ModelPicker({ agent, models, value, change, selectAgent, availab
     else list[(at + (event.key === 'ArrowDown' ? 1 : -1) + list.length) % list.length]?.focus();
   }
 
-  const summary = [modelLabel, effort && efforts.length ? effortLabel(effort) : ''].filter(Boolean).join(' · ');
+  const showEffort = Boolean(effort && (efforts.length || !models.length));
+  const showFast = Boolean(fast && (canFast || !models.length));
+  const summary = [modelLabel, showEffort ? effortLabel(effort) : ''].filter(Boolean).join(' · ');
   if (disabled) {
     // The popover trigger cannot be disabled in place; show the choice without the menu.
     return <span className="flex min-w-0 items-center gap-1.5 rounded-lg border border-border bg-panel px-2 py-1.5 text-xs opacity-50">
-      <AgentLogo agent={agent} /><span className="truncate">{agents[agent]} · {summary}</span>
+      <AgentLogo agent={agent} />
+      <span className="truncate"><span className="hidden @min-[520px]/chat:inline">{agents[agent]} · </span>{summary}</span>
+      {showFast && <Icon name="bolt" size={12} className="text-attention" />}
     </span>;
   }
   return (
     <Dropdown
-      label="Agent and model"
+      label={canSwitchAgent ? 'Agent and model' : 'Model and reasoning'}
       triggerClassName="flex min-w-0 items-center gap-1.5 rounded-lg border border-border bg-panel px-2 py-1.5 text-xs hover:bg-raised aria-expanded:border-accent/70 aria-expanded:bg-raised"
-      menuClassName="w-[560px] max-w-[calc(100vw-16px)] overflow-hidden! p-0!"
+      menuClassName={(canSwitchAgent ? 'w-[560px]' : 'w-[512px]') + ' max-w-[calc(100vw-16px)] overflow-hidden! p-0!'}
       onOpenChange={opened => {
         setQuery('');
         if (opened) search.current?.focus();
@@ -98,31 +119,33 @@ export function ModelPicker({ agent, models, value, change, selectAgent, availab
       trigger={<>
         <AgentLogo agent={agent} />
         <span className="truncate"><span className="hidden @min-[520px]/chat:inline">{agents[agent]} · </span>{summary}</span>
-        {fast && canFast && <Icon name="bolt" size={12} className="text-attention" />}
+        {showFast && <Icon name="bolt" size={12} className="text-attention" />}
         <Icon name="chevron" size={11} className="rotate-90 text-faint" />
       </>}
     >
       {close => (
         <div onKeyDown={event => onKeyDown(event, close)}>
           <div className="flex h-[288px]">
-            <div data-column role="group" aria-label="Agent" className="flex w-12 shrink-0 flex-col items-center gap-1 border-r border-border py-2">
-              {(Object.keys(agents) as ChatAgent[]).map(kind => (
-                <button key={kind} type="button" role="menuitemradio" data-menu-item aria-checked={kind === agent}
-                  aria-label={agents[kind]} title={available(kind) ? agents[kind] : `${agents[kind]} ${missing(kind)}`}
-                  disabled={!available(kind)} onClick={() => { if (kind !== agent) selectAgent(kind); setQuery(''); search.current?.focus(); }}
-                  className="group relative flex size-9 items-center justify-center rounded-lg hover:bg-hover focus-visible:bg-hover focus-visible:outline-none disabled:opacity-35">
-                  <AgentLogo agent={kind} size={24} />
-                  <span className="absolute -right-1.5 h-5 w-0.5 rounded-full bg-accent opacity-0 group-aria-checked:opacity-100" />
-                </button>
-              ))}
-              {openGemini !== undefined && (
-                <button type="button" role="menuitem" data-menu-item aria-label="Gemini, opens a terminal" title="Gemini · Open terminal…"
-                  disabled={!openGemini} onClick={() => { close(); if (openGemini) openGemini(); }}
-                  className="mt-auto flex size-9 items-center justify-center rounded-lg hover:bg-hover focus-visible:bg-hover focus-visible:outline-none disabled:opacity-35">
-                  <AgentLogo agent="gemini" size={24} />
-                </button>
-              )}
-            </div>
+            {canSwitchAgent && (
+              <div data-column role="group" aria-label="Agent" className="flex w-12 shrink-0 flex-col items-center gap-1 border-r border-border py-2">
+                {(Object.keys(agents) as ChatAgent[]).map(kind => (
+                  <button key={kind} type="button" role="menuitemradio" data-menu-item aria-checked={kind === agent}
+                    aria-label={agents[kind]} title={available!(kind) ? agents[kind] : `${agents[kind]} ${missing!(kind)}`}
+                    disabled={!available!(kind)} onClick={() => { if (kind !== agent) selectAgent!(kind); setQuery(''); search.current?.focus(); }}
+                    className="group relative flex size-9 items-center justify-center rounded-lg hover:bg-hover focus-visible:bg-hover focus-visible:outline-none disabled:opacity-35">
+                    <AgentLogo agent={kind} size={24} />
+                    <span className="absolute -right-1.5 h-5 w-0.5 rounded-full bg-accent opacity-0 group-aria-checked:opacity-100" />
+                  </button>
+                ))}
+                {openGemini !== undefined && (
+                  <button type="button" role="menuitem" data-menu-item aria-label="Gemini, opens a terminal" title="Gemini · Open terminal…"
+                    disabled={!openGemini} onClick={() => { close(); if (openGemini) openGemini(); }}
+                    className="mt-auto flex size-9 items-center justify-center rounded-lg hover:bg-hover focus-visible:bg-hover focus-visible:outline-none disabled:opacity-35">
+                    <AgentLogo agent="gemini" size={24} />
+                  </button>
+                )}
+              </div>
+            )}
             <div data-column className="flex min-w-0 flex-1 flex-col">
               <label className="mx-2 mt-1 flex items-center gap-2 border-b border-border px-1 py-2 text-faint focus-within:border-accent">
                 <Icon name="search" size={14} />
@@ -131,7 +154,7 @@ export function ModelPicker({ agent, models, value, change, selectAgent, availab
                   className="focus-visible:outline-none! min-w-0 flex-1 bg-transparent text-[13px] text-text outline-none placeholder:text-faint" />
               </label>
               <div role="group" aria-label="Model" className="min-h-0 flex-1 overflow-y-auto p-1.5">
-                {!words && (
+                {!words && allowDefaultModel && (
                   <button type="button" role="menuitemradio" data-menu-item aria-checked={!model} className={row} onClick={() => pick('', close)}>
                     <span className="min-w-0 flex-1 truncate">Default model
                       <span className="ml-2 text-[11.5px] text-faint">set in the CLI</span></span>
@@ -159,7 +182,7 @@ export function ModelPicker({ agent, models, value, change, selectAgent, availab
                 <span className="truncate text-faint" title={modelLabel}>{current?.label ?? 'Default'}</span>
               </div>
               <div className="min-h-0 flex-1 overflow-y-auto p-1.5">
-                {efforts.length > 0 && (
+                {efforts.length > 0 && allowDefaultEffort && (
                   <button type="button" role="menuitemradio" data-menu-item aria-checked={!effort} className={row}
                     onClick={() => { change({ ...value, effort: '' }); close(); }}>
                     <span className="flex-1">Default</span>
@@ -187,7 +210,9 @@ export function ModelPicker({ agent, models, value, change, selectAgent, availab
               <button type="button" role="radio" aria-checked={fast && canFast} disabled={!canFast} className={segment}
                 onClick={() => change({ ...value, fast: true })}><Icon name="bolt" size={12} /> Fast</button>
             </div>
-            <span className="ml-auto truncate px-1 text-[11.5px] text-faint">Applies to the whole chat</span>
+            <span className="ml-auto truncate px-1 text-[11.5px] text-faint">
+              {footerNote ?? (canSwitchAgent ? 'Can be changed between messages' : 'Applies from the next message')}
+            </span>
           </div>
         </div>
       )}

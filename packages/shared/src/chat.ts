@@ -100,7 +100,7 @@ export interface ChatSummary {
   antigravityProfile?: ChatToolProfile;
   permission?: ChatPermission;
   model: string;
-  /** Reasoning effort chosen at creation; the agent's default if absent. */
+  /** Reasoning effort for the chat; the agent's default if absent. */
   effort?: string;
   /** Codex priority service tier */
   fast?: boolean;
@@ -143,6 +143,9 @@ export interface ChatTurn {
   claudeProfile?: ChatToolProfile;
   codexProfile?: CodexChatProfile;
   antigravityProfile?: ChatToolProfile;
+  model?: string;
+  effort?: string;
+  fast?: boolean;
   items: TranscriptItem[];
   /** Last messages at the fork point, for display only. */
   history?: PhoneMessage[];
@@ -182,7 +185,7 @@ interface ChatPrompt {
 
 export type ChatCommand =
   | (ChatPrompt & { action: 'create'; projectId?: string; source?: ChatSource; agent?: ChatAgent; from?: ChatSummary['from']; cwd: string; model: string; effort?: string; fast?: boolean })
-  | (ChatPrompt & { action: 'send'; id: string; previous: string })
+  | (ChatPrompt & { action: 'send'; id: string; previous: string; model?: string; effort?: string; fast?: boolean })
   | { action: 'stop'; id: string; turnId: string }
   | { action: 'queue' | 'steer'; id: string; turnId: string; messageId: string; text: string }
   | { action: 'dequeue'; id: string; turnId: string; messageId: string }

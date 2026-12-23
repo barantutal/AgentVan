@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { chatRequest, chatToolArgs } from './chat.ts';
+import { chatRequest, chatToolArgs, claudeChatArgs } from './chat.ts';
 
 test('Claude Chat keeps legacy chats and read-only launches restricted to files', () => {
   const cwd = '/project';
@@ -71,4 +71,18 @@ test('Claude forms preserve selection rules and reject ambiguous question keys',
   assert.equal(multi?.tool, 'AskUserQuestion');
   assert.equal(multi.questions[0]?.multiSelect, true);
   assert.equal(multi.questions.length, 2);
+});
+
+test('Claude Chat passes switched model and effort on resumed turns and omits them for defaults', () => {
+  const base = { id: 'chat-1', cwd: '/project', model: 'opus', effort: 'high' };
+  const resumed = claudeChatArgs(base, true);
+  assert.equal(resumed[resumed.indexOf('--model') + 1], 'opus');
+  assert.equal(resumed[resumed.indexOf('--effort') + 1], 'high');
+  assert.equal(resumed[resumed.indexOf('--resume') + 1], 'chat-1');
+  assert.ok(!resumed.includes('--session-id'));
+
+  const defaults = claudeChatArgs({ ...base, model: '', effort: undefined }, true);
+  assert.ok(!defaults.includes('--model'));
+  assert.ok(!defaults.includes('--effort'));
+  assert.equal(defaults[defaults.indexOf('--resume') + 1], 'chat-1');
 });

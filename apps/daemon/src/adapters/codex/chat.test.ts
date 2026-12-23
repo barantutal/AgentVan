@@ -304,6 +304,28 @@ test('Codex sends the chosen effort with the turn and the priority tier with the
   assert.equal(tuned.sent.find(m => m.method === 'turn/start').params.effort, 'high');
 });
 
+test('Codex clears priority tier and restores CLI defaults when switching model, effort or speed mid-chat', () => {
+  // Switching from fast back to standard sends explicit null on thread/resume and turn/start when needed
+  const downgraded = fixture({ model: 'gpt-5.3-codex', effort: 'low', fast: undefined, sessionId: 'native' });
+  downgraded.receive({ id: 'account', result: { account: { type: 'chatgpt' } } });
+  downgraded.receive({ id: 'config', result: { config: { mcp_servers: {} } } });
+  const resumeParams = downgraded.sent.find(m => m.method === 'thread/resume').params;
+  assert.equal(resumeParams.model, 'gpt-5.3-codex');
+  assert.equal(resumeParams.serviceTier, null);
+  downgraded.receive({ id: 'thread', result: { ...thread, serviceTier: 'priority' } });
+  const turnParams = downgraded.sent.find(m => m.method === 'turn/start').params;
+  assert.equal(turnParams.effort, 'low');
+  assert.equal(turnParams.serviceTier, null);
+
+  // Reverting to Default model / Default effort applies config.toml defaults on resume
+  const reverted = fixture({ model: '', effort: undefined, fast: undefined, sessionId: 'native' });
+  reverted.receive({ id: 'account', result: { account: { type: 'chatgpt' } } });
+  reverted.receive({ id: 'config', result: { config: { mcp_servers: {}, model: 'gpt-5.4', model_reasoning_effort: 'medium' } } });
+  assert.equal(reverted.sent.find(m => m.method === 'thread/resume').params.model, 'gpt-5.4');
+  reverted.receive({ id: 'thread', result: thread });
+  assert.equal(reverted.sent.find(m => m.method === 'turn/start').params.effort, 'medium');
+});
+
 const command = { id: 40, method: 'item/commandExecution/requestApproval', params: {
   ...params, itemId: 'cmd', command: 'gh repo view org/project', cwd: '/example', kind: 'command',
   reason: 'Check repository', networkApprovalContext: { host: 'api.github.com', protocol: 'https' },
