@@ -3,7 +3,22 @@
 // - find the path of a file dropped onto the terminal (File.path is gone since Electron 32; webUtils is needed)
 // - choose the project directory in the launcher with the native folder picker
 // - the setup screen (setup.html): dependency report, re-check, continue, copy a command
+// - desktop auto-update status, preferences, and actions (strictly scoped IPC; never exposes electron-updater)
 const { contextBridge, ipcRenderer, webUtils } = require('electron');
+
+/**
+ * Subscribes to a main-process event channel and returns a cleanup callback.
+ * @param {string} channel
+ * @param {(payload: any) => void} listener
+ */
+function subscribe(channel, listener) {
+  if (typeof listener !== 'function') return () => {};
+  const wrapped = (_event, payload) => listener(payload);
+  ipcRenderer.on(channel, wrapped);
+  return () => {
+    ipcRenderer.removeListener(channel, wrapped);
+  };
+}
 
 contextBridge.exposeInMainWorld('agentvanDesktop', {
   focus: () => ipcRenderer.send('agentvan:focus'),
@@ -14,5 +29,17 @@ contextBridge.exposeInMainWorld('agentvanDesktop', {
     state: () => ipcRenderer.invoke('agentvan:setup:state'),
     recheck: () => ipcRenderer.invoke('agentvan:setup:recheck'),
     continue: () => ipcRenderer.invoke('agentvan:setup:continue'),
+  },
+  updates: {
+    getStatus: () => ipcRenderer.invoke('agentvan:updates:getStatus'),
+    checkForUpdates: () => ipcRenderer.invoke('agentvan:updates:check'),
+    downloadUpdate: () => ipcRenderer.invoke('agentvan:updates:download'),
+    installUpdate: () => ipcRenderer.invoke('agentvan:updates:install'),
+    postponeUpdate: () => ipcRenderer.invoke('agentvan:updates:postpone'),
+    getPreferences: () => ipcRenderer.invoke('agentvan:updates:getPreferences'),
+    setPreferences: (patch) => ipcRenderer.invoke('agentvan:updates:setPreferences', patch),
+    openReleasePage: () => ipcRenderer.invoke('agentvan:updates:openReleasePage'),
+    onStatusChanged: (listener) => subscribe('agentvan:updates:status', listener),
+    onOpenSettings: (listener) => subscribe('agentvan:openSettings', listener),
   },
 });

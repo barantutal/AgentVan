@@ -48,6 +48,21 @@ export function retainPhoneDrafts(chats: PhoneChat[]) {
   }
 }
 
+export function countUnsavedDrafts(): number {
+  let count = 0;
+  for (const draft of drafts.values()) {
+    if (draft.text.trim().length > 0 || draft.files.length > 0) count += 1;
+  }
+  for (const byKey of phoneAnswers.values()) {
+    for (const answer of byKey.values()) {
+      const hasText = answer.answers.some((item) => (typeof item === 'string' ? item.trim().length > 0 : item.length > 0));
+      const hasFiles = Object.values(answer.files).some((list) => list.length > 0);
+      if (hasText || hasFiles) count += 1;
+    }
+  }
+  return count;
+}
+
 export function useChatDraft(key?: string) {
   const [local, setLocal] = useState(empty);
   const value = useSyncExternalStore(subscribe, () => key ? drafts.get(key) ?? empty : local);

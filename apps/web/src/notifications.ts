@@ -1,5 +1,6 @@
 import type { AgentVanNotification } from '@agentvan/shared';
 import { announceNotificationSupport, useStore } from './store.ts';
+import type { DesktopUpdateBridge } from './updates.ts';
 
 declare global {
   interface Window {
@@ -12,6 +13,8 @@ declare global {
       pickDirectory?(defaultPath?: string): Promise<string | null>;
       /** Writes text to the system clipboard via Electron's native API */
       copy?(text: string): Promise<void>;
+      /** Desktop-only auto-update IPC bridge (undefined in browser and mobile clients) */
+      updates?: DesktopUpdateBridge;
     };
   }
 }

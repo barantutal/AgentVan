@@ -7,6 +7,8 @@ import { OrchestrationPanel } from './components/OrchestrationPanel.tsx';
 import { MobilePending } from './components/MobilePanel.tsx';
 import { SettingsDialog } from './components/SettingsDialog.tsx';
 import { ShortcutsDialog } from './components/ShortcutsDialog.tsx';
+import { InstallUpdateDialog, ReleaseNotesDialog, UpdateNotification } from './components/UpdateNotification.tsx';
+import { useUpdateStore } from './updates.ts';
 import { SessionSwitcher } from './components/SessionSwitcher.tsx';
 import { MemoryView } from './components/MemoryView.tsx';
 import { Sidebar } from './components/Sidebar.tsx';
@@ -846,6 +848,7 @@ export function App() {
   });
 
   useEffect(() => connect(), []);
+  useEffect(() => useUpdateStore.getState().init(), []);
 
   // ⌘T / Ctrl+T starts a new item in the current view.
   // ⌘W / Ctrl+W asks to close the active terminal, a second press closes it;
@@ -912,6 +915,9 @@ export function App() {
       {launcher && <Launcher key={launcher.kind ?? launcher.resumeSessionId ?? `new:${launcher.note ?? ''}`} preset={launcher} />}
       {settingsTab && <SettingsDialog tab={settingsTab} />}
       {shortcutsOpen && <ShortcutsDialog onClose={() => setShortcutsOpen(false)} />}
+      <UpdateNotification />
+      <ReleaseNotesDialog />
+      <InstallUpdateDialog />
     </div>
   );
 }
