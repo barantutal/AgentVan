@@ -595,12 +595,6 @@ export function ChatView({
     if (canDirect) return direct('queue');
     if (!canSend(content)) return;
     if (permission === 'full' && !window.confirm(`Allow ${label} full access for this turn? It can run commands, change files outside the project and use the network without prompts.`)) return;
-    if (claudeProfile === 'full' && chat?.claudeProfile !== 'full' &&
-        !window.confirm('Enable Full tools for this chat? Configured MCP servers can start processes and connect to services when Claude starts. Use only in trusted projects.')) return;
-    if (codexProfile === 'full' && chat?.codexProfile !== 'full' &&
-        !window.confirm('Enable Full tools for this Codex chat? Plugins, apps and MCP servers can start processes or access signed-in services. Some tools may run without prompts under their configured policies. Use only in trusted projects.')) return;
-    if (antigravityProfile === 'full' && chat?.antigravityProfile !== 'full' &&
-        !window.confirm('Enable Full tools for this Antigravity chat? Skills, rules and configured MCP servers can start processes or connect to external services when Antigravity starts. Use only in trusted projects.')) return;
     const prompt = { confirmFull: permission === 'full', turnId: crypto.randomUUID(), text: content, attachments: draft.payload, permission, claudeProfile, codexProfile, antigravityProfile };
     const source = origin && { id: origin.session.id, revision: origin.preview.revision,
       mode: fork ? 'fork' as const : 'summary' as const };
