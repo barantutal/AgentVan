@@ -1119,9 +1119,15 @@ export function ChatView({
             onDrop={e => {
               e.preventDefault();
               setDragging(false);
-              if (!locked) void draft.add(e.dataTransfer.files);
+              if (!locked) {
+                shortcuts.reset();
+                void draft.add(e.dataTransfer);
+                input.current?.focus();
+              }
             }}>
-            {dragging && <div className="pointer-events-none absolute inset-0 z-10 grid place-items-center rounded-2xl bg-panel/95 text-sm text-accent">Drop files to attach</div>}
+            {dragging && <div className="pointer-events-none absolute inset-0 z-10 grid place-items-center rounded-2xl bg-panel/95 text-sm text-accent">
+              {window.agentvanDesktop?.pathForFile ? 'Drop files to attach or folders to insert their paths' : 'Drop files to attach'}
+            </div>}
             <DraftFiles draft={draft} disabled={locked} />
             {shortcuts.menu}
             <textarea ref={input} {...shortcuts.slashProps} rows={3} maxLength={64000} aria-label={'Message ' + (agent === 'claude-code' ? 'Claude' : label)} placeholder={running ? 'Queue a follow-up with Enter…' : 'Ask ' + label + ' anything or type / for commands…'}

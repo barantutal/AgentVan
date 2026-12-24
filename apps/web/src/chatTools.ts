@@ -45,6 +45,29 @@ export function fileMention(text: string, caret: number) {
   if (match) return { start: caret - match[1]!.length - 1, end: caret, query: match[1]! };
 }
 
+export function pathReference(path: string) {
+  return '@' + (/[\s"\\]/.test(path) ? JSON.stringify(path) : path) + ' ';
+}
+
+// Read drag metadata synchronously. Chromium also puts directories in the FileList,
+// but attempting to read their bytes as attachments fails with NotFoundError.
+export function chatDrop(drop: DataTransfer, text: string, pathForFile?: (file: File) => string) {
+  const items = Array.from(drop.items).filter(item => item.kind === 'file');
+  const files: File[] = [];
+  for (const [index, file] of Array.from(drop.files).entries()) {
+    if (!items[index]?.webkitGetAsEntry?.()?.isDirectory) {
+      files.push(file);
+      continue;
+    }
+    const path = pathForFile?.(file);
+    if (!path) throw new Error('Could not get the folder path. Paste its path into the message or drop individual files.');
+    if (text && !/\s$/.test(text)) text += ' ';
+    text += pathReference(path);
+    if (text.length > 64000) throw new Error('Shorten the message before adding folder paths.');
+  }
+  return { text, files };
+}
+
 export function slashMention(text: string, caret: number) {
   const match = /^\/([^\s/]*)$/.exec(text.slice(0, caret));
   if (match) return { start: 0, end: caret, query: match[1]! };

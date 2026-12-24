@@ -4,7 +4,7 @@ import { useProviderCommands } from './ProviderCommands.tsx';
 import { agents } from '../chatModels.ts';
 import { api } from '../api.ts';
 import { composerCommands, searchCommands, type AppCommand, type ComposerCommand } from '../chatCommands.ts';
-import { fileMention, slashMention } from '../chatTools.ts';
+import { fileMention, pathReference, slashMention } from '../chatTools.ts';
 
 export function useChatShortcuts(cwd: string, turns: ChatTurn[] | undefined, input: RefObject<HTMLTextAreaElement | null>,
   text: string, edit: (value: string) => void, locked: boolean, { live, agent, profile, unavailable, run, limits }: {
@@ -45,8 +45,7 @@ export function useChatShortcuts(cwd: string, turns: ChatTurn[] | undefined, inp
     ? listing.files.filter(file => file.toLowerCase().includes(query)).slice(0, 6) : [];
   function choose(file: string) {
     if (!mention) return;
-    const path = /[\s"\\]/.test(file) ? JSON.stringify(file) : file;
-    const start = text.slice(0, mention.start) + '@' + path + ' ';
+    const start = text.slice(0, mention.start) + pathReference(file);
     const next = start + text.slice(mention.end);
     if (next.length > 64000) return;
     edit(next);

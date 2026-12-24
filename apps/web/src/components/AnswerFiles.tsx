@@ -17,7 +17,7 @@ async function readFile(file: File): Promise<DraftFile> {
   return { name: file.name, data: btoa(raw), bytes: bytes.length, image };
 }
 
-export async function readFiles(existing: DraftFile[], list: FileList) {
+export async function readFiles(existing: DraftFile[], list: FileList | File[]) {
   const incoming = Array.from(list);
   if (incoming.length + existing.length > CHAT_FILE_LIMIT) throw new Error('Attach up to four files in total.');
   const total = existing.reduce((n, f) => n + f.bytes, 0) + incoming.reduce((n, f) => n + f.size, 0);
