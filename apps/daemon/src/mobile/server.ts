@@ -14,6 +14,7 @@ import {
 } from '../activity.ts';
 import { claudeUsage } from '../adapters/claude-code/usage.ts';
 import { batteryMonitor } from './battery.ts';
+import { resourceMonitor } from '../resources.ts';
 import { toSessionDTO } from '../store.ts';
 import { reviewRoutes, type ReviewDeps } from './review.ts';
 import { taskRoutes, type TaskDeps } from './tasks.ts';
@@ -61,6 +62,7 @@ export async function phoneServer(
   latestClaude: () => ProviderUsage | undefined = () => undefined,
 ) {
   const battery = batteryMonitor();
+  const resources = resourceMonitor(deps.config.home);
   const app = Fastify({ logger: false, bodyLimit: 8192 });
   if (deps.activity) {
     deps.activity.bindApprovals(approvals, deps.store);
@@ -214,6 +216,7 @@ export async function phoneServer(
           iosAlerts: !!device.push && 'ios' in device.push,
           iosActivity: deps.chats ? !!device.activity : undefined,
           battery: battery(now),
+          resources: resources(),
           usage,
           ...(badge ? { activityUnread: badge.unread, activityAttention: badge.attention, activityRev: badge.rev } : {}),
           now,
