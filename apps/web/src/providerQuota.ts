@@ -260,15 +260,34 @@ function compareLimits(a: QuotaLimit, b: QuotaLimit): number {
   return (a.resetsAt ?? Number.POSITIVE_INFINITY) - (b.resetsAt ?? Number.POSITIVE_INFINITY);
 }
 
+const GEMINI_GROUP_RE = /\bgemini\b/i;
+
+function isGeminiGroup(limit: QuotaLimit): boolean {
+  return limit.group !== undefined && GEMINI_GROUP_RE.test(limit.group);
+}
+
 /**
  * Drops expired windows (never inferring a refill from the clock) and selects
  * the lowest remaining percentage, breaking ties by shorter duration then group label.
+ * For Antigravity, prefers Gemini model group limits when present so third-party
+ * Claude/GPT pool limits do not override Antigravity's native Gemini quota on the ring,
+ * while still returning all active limits for the expanded breakdown.
  */
 export function selectLimitingQuota(
   limits: readonly QuotaLimit[],
   now: number,
+  agent?: QuotaProvider,
 ): { limiting: QuotaLimit | null; active: QuotaLimit[] } {
-  const active = limits.filter((l) => l.resetsAt === undefined || l.resetsAt > now).sort(compareLimits);
+  const active = limits
+    .filter((l) => l.resetsAt === undefined || l.resetsAt > now)
+    .sort((a, b) => {
+      if (agent === 'antigravity') {
+        const aGemini = isGeminiGroup(a);
+        const bGemini = isGeminiGroup(b);
+        if (aGemini !== bGemini) return aGemini ? -1 : 1;
+      }
+      return compareLimits(a, b);
+    });
   return { limiting: active[0] ?? null, active };
 }
 
@@ -359,7 +378,7 @@ export function buildQuotaSnapshot(
       const expiryAt = obs.fetchedAt + QUOTA_STALE_MS;
       if (nextExpiryAt === null || expiryAt < nextExpiryAt) nextExpiryAt = expiryAt;
 
-      const { limiting, active } = selectLimitingQuota(obs.limits, now);
+      const { limiting, active } = selectLimitingQuota(obs.limits, now, slot.agent);
       for (const limit of active) {
         if (limit.resetsAt !== undefined && (nextResetAt === null || limit.resetsAt < nextResetAt)) {
           nextResetAt = limit.resetsAt;
