@@ -494,7 +494,7 @@ test('machine handoffs omit tool details, preserve read only and start an indepe
 test('handoff is a reviewed new thread tied to an idle source turn and the same directory', async t => {
   const { service, calls, create, subscribe } = fixture(t);
   const source = service.command(create);
-  const cmd = { ...create, agent: 'codex', text: 'Only send my edited message', turnId: randomUUID(),
+  const cmd = { ...create, agent: 'codex', effort: 'high', text: 'Only send my edited message', turnId: randomUUID(),
     from: { id: source.id, turnId: source.turnId } } as const;
   await assert.rejects(service.handoff(source.id), ChatError);
   assert.throws(() => service.command(cmd), ChatError);
@@ -509,8 +509,10 @@ test('handoff is a reviewed new thread tied to an idle source turn and the same 
   const target = service.command(cmd);
   assert.notEqual(target.id, source.id);
   assert.deepEqual(target.from, cmd.from);
+  assert.equal(target.effort, 'high');
   const snapshot = subscribe(target.id).frames[0]!;
   assert.equal(snapshot.type, 'snapshot');
+  assert.equal(snapshot.turns[0]!.effort, 'high');
   const item = snapshot.turns[0]!.items[0]!;
   assert.equal(item.kind, 'user');
   assert.equal(item.text, cmd.text);
