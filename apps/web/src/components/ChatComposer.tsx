@@ -132,12 +132,19 @@ export function ChatTools({ ref, value, change, disabled, readOnly, agent }: {
   </div>;
 }
 
-export const modes = { supervised: 'Supervised', ask: 'Ask before edits', 'deny-edits': 'Read only',
-  'accept-edits': 'Accept edits', auto: 'Auto', full: 'Full access' };
+export const modes: Record<ChatPermission, string> = {
+  supervised: 'Supervised',
+  ask: 'Ask before edits',
+  plan: 'Plan',
+  'deny-edits': 'Read only',
+  'accept-edits': 'Accept edits',
+  auto: 'Auto',
+  full: 'Full access',
+};
 
-export function PermissionPicker({ ref, value, change, disabled, supervisedCapable }: {
+export function PermissionPicker({ ref, value, change, disabled, supervisedCapable, planCapable }: {
   ref?: Ref<HTMLSelectElement>;
-  value: ChatPermission; change: (mode: ChatPermission) => void; disabled: boolean; supervisedCapable: boolean;
+  value: ChatPermission; change: (mode: ChatPermission) => void; disabled: boolean; supervisedCapable: boolean; planCapable?: boolean;
 }) {
 
   const hint = supervisedCapable && value === 'ask' ? 'Only edits can be approved. Choose Supervised to review commands and extra access.'
@@ -150,9 +157,10 @@ export function PermissionPicker({ ref, value, change, disabled, supervisedCapab
       onChange={e => change(e.target.value as ChatPermission)}>
       {supervisedCapable && <option value="supervised">{modes.supervised}</option>}
       <option value="ask">{modes.ask}</option>
+      {planCapable && <option value="plan">{modes.plan}</option>}
       <option value="deny-edits">{modes['deny-edits']}</option>
       <option value="accept-edits">{modes['accept-edits']}</option>
-      {supervisedCapable && <option value="auto">{modes.auto}</option>}
+      <option value="auto">{modes.auto}</option>
       {supervisedCapable && <option value="full">{modes.full} · one turn</option>}
     </select>
   </div>;

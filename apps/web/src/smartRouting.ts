@@ -17,7 +17,7 @@ const MAX_WINDOW_MINUTES = 31 * 1440;
 const VALID_CHAT_AGENTS = new Set<string>(ROUTABLE_CHAT_AGENTS);
 const VALID_TOOL_PROFILES = new Set<string>(['files', 'core', 'lean', 'full']);
 const SUPPORTED_PERMISSIONS: Readonly<Record<ChatAgent, ReadonlySet<ChatPermission>>> = {
-  'claude-code': new Set<ChatPermission>(['deny-edits', 'ask', 'accept-edits']),
+  'claude-code': new Set<ChatPermission>(['deny-edits', 'plan', 'ask', 'accept-edits', 'auto']),
   codex: new Set<ChatPermission>(['deny-edits', 'ask', 'supervised', 'accept-edits', 'auto', 'full']),
   antigravity: new Set<ChatPermission>(['deny-edits', 'ask', 'supervised', 'accept-edits', 'auto', 'full']),
 };
