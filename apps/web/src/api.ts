@@ -1,6 +1,7 @@
 import type { SessionChatPreview, ChatPreferences, ChatPreferenceRequest, ChatCheckout, ChatChanges, ChatCommand, ChatSlashCommand, ChatSubagentTranscript, ChatSummary } from '@agentvan/shared';
 import type { ReviewAction, MemoryReview, ReviewSummary, ReviewRequest } from '@agentvan/shared';
 import type {
+  AntigravityUsageReport,
   ChatArchiveRequest,
   MachineDraft,
   HandoffGit,
@@ -91,8 +92,10 @@ export const api = {
   chatCommands: (agent: string) => request<ChatSlashCommand[]>('/api/chat-commands?agent=' + encodeURIComponent(agent)),
   providerCommands: (agent: ChatAgent, cwd: string, full: boolean) =>
     request<{ commands: ChatSlashCommand[] }>('/api/chat-provider-info', { method: 'POST', body: { action: 'commands', agent, cwd, full } }),
-  providerLimits: (agent: ChatAgent) =>
-    request<{ windows: UsageWindow[] }>('/api/chat-provider-info', { method: 'POST', body: { action: 'usage', agent } }),
+  providerLimits: (agent: ChatAgent, signal?: AbortSignal) =>
+    request<{ windows: UsageWindow[] }>('/api/chat-provider-info', { method: 'POST', body: { action: 'usage', agent }, signal }),
+  antigravityLimits: (signal?: AbortSignal) =>
+    request<AntigravityUsageReport>('/api/chat-provider-info', { method: 'POST', body: { action: 'usage', agent: 'antigravity' }, signal }),
   chatSubagent: (id: string, childId: string) => request<ChatSubagentTranscript>(
     '/api/chats/' + encodeURIComponent(id) + '/subagent/' + encodeURIComponent(childId)),
   chat: (body: ChatCommand) => request<ChatSummary>('/api/chats', { method: 'POST', body }),

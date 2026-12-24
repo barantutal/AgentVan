@@ -326,8 +326,10 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
     '/api/chat-provider-info', async (req, reply) => {
       reply.header('cache-control', 'no-store');
       const { agent, action, cwd, full } = req.body ?? {};
-      if ((agent !== 'codex' && agent !== 'claude-code') || (action !== 'commands' && action !== 'usage'))
-        return reply.code(400).send({ error: 'Unsupported lookup.' });
+      const validLookup =
+        (action === 'commands' && (agent === 'codex' || agent === 'claude-code')) ||
+        (action === 'usage' && (agent === 'codex' || agent === 'claude-code' || agent === 'antigravity'));
+      if (!validLookup) return reply.code(400).send({ error: 'Unsupported lookup.' });
       const bin = deps.chatBins?.[agent];
       if (!bin) return reply.code(503).send({ error: 'Provider unavailable.' });
       try {

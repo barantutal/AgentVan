@@ -14,6 +14,7 @@ import { Icon, type IconName } from './Icon.tsx';
 import { NEW_MEMORY, usePendingCount } from './AgentVanMemory.tsx';
 import { Logo } from './Logo.tsx';
 import { MemoryPanel } from './MemoryPanel.tsx';
+import { ProviderQuotaButton } from './ProviderQuotaButton.tsx';
 import { StatusDot, TONE_TEXT } from './StatusDot.tsx';
 
 /** Sessions shown initially in a folder group, and how many "show more" adds */
@@ -681,7 +682,7 @@ const THEME_NEXT: Record<ThemePref, ThemePref> = { system: 'dark', dark: 'light'
 const THEME_ICON: Record<ThemePref, IconName> = { system: 'monitor', dark: 'moon', light: 'sun' };
 
 const railButton =
-  'relative flex size-10 items-center justify-center rounded-[10px] text-muted transition-colors hover:bg-raised hover:text-text';
+  'relative flex size-10 shrink-0 items-center justify-center rounded-[10px] text-muted transition-colors hover:bg-raised hover:text-text';
 
 function TerminalsSidebarPanel() {
   const terminals = useStore((s) => s.terminals);
@@ -790,7 +791,7 @@ function NotificationButton() {
           ? 'Notifications are blocked in the browser. You can allow them in site settings; until then desktop notifications come from the daemon.'
           : 'Notifications on: you are notified when a session asks you something or finishes. Choose which in Settings.'
       }
-      className="flex size-10 items-center justify-center text-muted"
+      className="flex size-10 shrink-0 items-center justify-center text-muted"
     >
       <Icon name={denied ? 'bell-off' : 'bell'} />
     </span>
@@ -937,9 +938,9 @@ function Rail({ view }: { view: RailView }) {
   return (
     <nav
       aria-label="Main menu"
-      className="rail shell-dark flex w-14 shrink-0 flex-col items-center gap-1.5 border-r border-border py-3"
+      className="rail shell-dark flex w-14 shrink-0 flex-col items-center gap-1.5 overflow-y-auto overflow-x-hidden border-r border-border py-3"
     >
-      <span role="img" aria-label="AgentVan" title="AgentVan" className="mb-3 flex">
+      <span role="img" aria-label="AgentVan" title="AgentVan" className="mb-3 flex shrink-0">
         <Logo size={32} />
       </span>
       <button
@@ -962,7 +963,7 @@ function Rail({ view }: { view: RailView }) {
             aria-expanded={selected ? sidebarOpen : undefined}
             aria-label={item.label + item.detail}
             title={item.title}
-            className={`relative flex size-10 items-center justify-center rounded-xl transition-colors ${
+            className={`relative flex size-10 shrink-0 items-center justify-center rounded-xl transition-colors ${
               selected
                 ? 'bg-raised text-text'
                 : 'text-muted hover:bg-raised hover:text-text'
@@ -1003,6 +1004,7 @@ function Rail({ view }: { view: RailView }) {
       <div className="flex-1" />
 
       <RailSleepIndicator />
+      <ProviderQuotaButton />
       <button
         type="button"
         onClick={() => setShortcutsOpen(true)}
@@ -1045,7 +1047,7 @@ function Rail({ view }: { view: RailView }) {
         role="img"
         aria-label={connected ? 'Daemon running' : 'No connection to daemon'}
         title={connected ? `Daemon running · ${window.location.host}` : 'No connection to daemon, retrying'}
-        className={`mb-1 mt-2.5 size-2 rounded-full ${
+        className={`mb-1 mt-2.5 size-2 shrink-0 rounded-full ${
           connected ? 'bg-done shadow-[0_0_0_3px_rgba(76,195,138,0.18)]' : 'bg-error'
         }`}
       />

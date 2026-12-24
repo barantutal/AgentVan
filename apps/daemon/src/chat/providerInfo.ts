@@ -1,19 +1,31 @@
 import { spawn } from 'node:child_process';
 import { createInterface } from 'node:readline';
-import type { ChatSlashCommand, UsageWindow } from '@agentvan/shared';
+import type { AntigravityUsageLimit, ChatSlashCommand, UsageWindow } from '@agentvan/shared';
+import { antigravityUsage } from '../adapters/antigravity/usage.ts';
 import { codexChatArgs } from '../adapters/codex/chat.ts';
 import { claudeCommands, codexSkills, providerLimits } from './nativeCommands.ts';
 
-export type InfoAgent = 'codex' | 'claude-code';
-type Info = { commands?: ChatSlashCommand[]; windows?: UsageWindow[] };
-const pending = new Map<string, Promise<Info>>();
+export type InfoAgent = 'codex' | 'claude-code' | 'antigravity';
+export type ProviderInfoResult = {
+  commands?: ChatSlashCommand[];
+  windows?: UsageWindow[];
+  limits?: AntigravityUsageLimit[];
+  partial?: boolean;
+};
+const pending = new Map<string, Promise<ProviderInfoResult>>();
 
 // Short, non-conversational probes. No thread, prompt, approval callbacks or session files.
 export function providerInfo(bin: string, agent: InfoAgent, cwd: string, full: boolean, usage: boolean) {
+  if (agent === 'antigravity' && !usage) return Promise.reject(new Error('Unsupported lookup'));
   const key = JSON.stringify([bin, agent, cwd, full, usage]);
   const running = pending.get(key);
   if (running) return running;
   if (pending.size >= 6) return Promise.reject(new Error('Provider probes busy'));
+  if (agent === 'antigravity') {
+    const task = antigravityUsage(bin, cwd).finally(() => pending.delete(key));
+    pending.set(key, task);
+    return task;
+  }
   const codex = agent === 'codex';
   const args = codex ? codexChatArgs({ codexProfile: full ? 'full' : undefined }) : [
     '-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose',
@@ -24,12 +36,12 @@ export function providerInfo(bin: string, agent: InfoAgent, cwd: string, full: b
   for (const name of Object.keys(env)) {
     if (/^(AGENTVAN_|CLAUDECODE$|CLAUDE_CODE_SESSION_ID|ANTHROPIC_|CODEX_(THREAD|SESSION|TOOL_CALL)_ID|OPENAI_API_KEY)/.test(name)) delete env[name];
   }
-  const task = new Promise<Info>((resolve, reject) => {
+  const task = new Promise<ProviderInfoResult>((resolve, reject) => {
     const child = spawn(bin, args, { cwd, env, stdio: ['pipe', 'pipe', 'ignore'] });
     const lines = createInterface({ input: child.stdout });
     const timer = setTimeout(() => done(), 12000);
     let closed = false;
-    function done(info?: Info) {
+    function done(info?: ProviderInfoResult) {
       if (closed) return;
       closed = true;
       clearTimeout(timer);
