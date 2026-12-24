@@ -116,9 +116,23 @@ export function UpdatesPanel() {
   const [copiedBrew, setCopiedBrew] = useState(false);
 
   useEffect(() => {
-    void refresh();
+    let cancelled = false;
+    void (async () => {
+      await refresh();
+      if (cancelled) return;
+      const { status: current, preferences: prefs } = useUpdateStore.getState();
+      if (current?.state === 'offline' && prefs?.autoCheck !== false) {
+        const lastTs = current.lastCheckedAt ? Date.parse(current.lastCheckedAt) : Number.NaN;
+        if (!Number.isFinite(lastTs) || Date.now() - lastTs > 15_000) {
+          await window.agentvanDesktop?.updates?.notifyOnline?.().catch(() => {});
+        }
+      }
+    })();
     const timer = setInterval(() => setNowMs(Date.now()), 30_000);
-    return () => clearInterval(timer);
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+    };
   }, [refresh]);
 
   const unavailable = !status || status.state === 'unavailable';
@@ -286,7 +300,7 @@ export function UpdatesPanel() {
             </>
           )}
 
-          {(status?.state === 'error' || status?.state === 'unavailable') && !homebrew && (
+          {(status?.state === 'error' || status?.state === 'offline' || status?.state === 'unavailable') && !homebrew && (
             <button
               type="button"
               onClick={() => void openReleasePage()}

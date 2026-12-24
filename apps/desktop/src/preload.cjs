@@ -35,6 +35,7 @@ contextBridge.exposeInMainWorld('agentvanDesktop', {
   updates: {
     getStatus: () => ipcRenderer.invoke('agentvan:updates:getStatus'),
     checkForUpdates: () => ipcRenderer.invoke('agentvan:updates:check'),
+    notifyOnline: () => ipcRenderer.invoke('agentvan:updates:notifyOnline'),
     downloadUpdate: () => ipcRenderer.invoke('agentvan:updates:download'),
     installUpdate: () => ipcRenderer.invoke('agentvan:updates:install'),
     postponeUpdate: () => ipcRenderer.invoke('agentvan:updates:postpone'),

@@ -336,24 +336,104 @@ test('Scenario: newer stable release auto-downloads, tracks progress, and transi
 });
 
 test('Scenario: offline, GitHub unavailable, rate limit, invalid metadata, interrupted download, verification failure', async (t) => {
-  // 1. Offline
+  // 1a. Real network failure -> offline (even when wrapped inside GitHubProvider feed error)
   const offlineCtrl = createUpdateController({
     currentVersion: '1.2.2',
     preferencesPath: tempPrefsPath(t),
     environment: eligibleEnv,
-    updater: createMockUpdater(),
-    isOnline: () => false,
+    updater: createMockUpdater({
+      checkForUpdates: async () => {
+        const err = new Error(
+          'Cannot parse releases feed: Error: Unable to find latest version on GitHub: net::ERR_INTERNET_DISCONNECTED,\nXML:\n<feed></feed>',
+        );
+        err.code = 'ERR_UPDATER_INVALID_RELEASE_FEED';
+        throw err;
+      },
+    }),
     logger: silentLogger,
   });
   const offline = await offlineCtrl.checkForUpdates({ manual: true });
   assert.equal(offline.state, 'offline');
   assert.equal(offline.canRetry, true);
 
-  // 2. GitHub API unavailable (503)
+  // 1b. Stale false negative from net.isOnline() must NOT block working checks or downloads
+  const staleOfflineHintUpdater = createMockUpdater({
+    checkForUpdates: async () => ({ updateInfo: { version: '1.2.3' } }),
+  });
+  const staleOfflineHintCtrl = createUpdateController({
+    currentVersion: '1.2.2',
+    preferencesPath: tempPrefsPath(t),
+    environment: eligibleEnv,
+    updater: staleOfflineHintUpdater,
+    isOnline: () => false,
+    logger: silentLogger,
+  });
+  staleOfflineHintCtrl.setPreferences({ autoDownload: false });
+  const checked = await staleOfflineHintCtrl.checkForUpdates({ manual: true });
+  assert.equal(checked.state, 'available');
+  assert.equal(staleOfflineHintUpdater.checkCalls, 1);
+  const downloaded = await staleOfflineHintCtrl.downloadUpdate();
+  assert.equal(downloaded.state, 'downloaded');
+  assert.equal(staleOfflineHintUpdater.downloadCalls, 1);
+
+  // 1c. Release notes XML mentioning "offline" must NOT misclassify a feed parse error as offline
+  const xmlOfflineWordCtrl = createUpdateController({
+    currentVersion: '1.2.2',
+    preferencesPath: tempPrefsPath(t),
+    environment: eligibleEnv,
+    updater: createMockUpdater({
+      checkForUpdates: async () => {
+        const err = new Error(
+          'Cannot parse releases feed: TypeError: missing entry,\nXML:\n<feed><content>Added offline outbox support</content></feed>',
+        );
+        err.code = 'ERR_UPDATER_INVALID_RELEASE_FEED';
+        throw err;
+      },
+    }),
+    isOnline: () => false,
+    logger: silentLogger,
+  });
+  const xmlErr = await xmlOfflineWordCtrl.checkForUpdates({ manual: true });
+  assert.equal(xmlErr.state, 'error');
+  assert.equal(xmlErr.error?.code, 'invalid-metadata');
+
+  // 1d. retryIfOffline recovers when connectivity returns and respects autoCheck
+  let shouldFailOffline = true;
+  const recoveringUpdater = createMockUpdater({
+    checkForUpdates: async () => {
+      if (shouldFailOffline) {
+        const err = new Error('getaddrinfo ENOTFOUND github.com');
+        err.code = 'ENOTFOUND';
+        throw err;
+      }
+      return { updateInfo: { version: '1.2.2' } };
+    },
+  });
+  const recoverCtrl = createUpdateController({
+    currentVersion: '1.2.2',
+    preferencesPath: tempPrefsPath(t),
+    environment: eligibleEnv,
+    updater: recoveringUpdater,
+    logger: silentLogger,
+  });
+  assert.equal((await recoverCtrl.checkForUpdates({ manual: false })).state, 'offline');
+  shouldFailOffline = false;
+  recoverCtrl.setPreferences({ autoCheck: false });
+  assert.equal((await recoverCtrl.retryIfOffline()).state, 'offline');
+  assert.equal(recoveringUpdater.checkCalls, 1);
+  recoverCtrl.setPreferences({ autoCheck: true });
+  assert.equal((await recoverCtrl.retryIfOffline()).state, 'up-to-date');
+  assert.equal(recoveringUpdater.checkCalls, 2);
+  // Once no longer offline, retryIfOffline is a no-op
+  assert.equal((await recoverCtrl.retryIfOffline()).state, 'up-to-date');
+  assert.equal(recoveringUpdater.checkCalls, 2);
+
+  // 2. GitHub API unavailable (503) — even if isOnline() falsely returns false
   const downCtrl = createUpdateController({
     currentVersion: '1.2.2',
     preferencesPath: tempPrefsPath(t),
     environment: eligibleEnv,
+    isOnline: () => false,
     updater: createMockUpdater({
       checkForUpdates: async () => {
         const err = new Error('Service Unavailable');
