@@ -182,7 +182,7 @@ async function main() {
   const memoryApprovalMode = () => settings.get().memoryApprovalMode;
   const episodes = new EpisodeService(db, store, search, adapters, memory, summarizer);
   const memoryChanged = () => store.emit('change', { type: 'memory' });
-  const mcp = new McpServer(memory, db, '1.7.0', memoryChanged, memoryApprovalMode);
+  const mcp = new McpServer(memory, db, '1.7.1', memoryChanged, memoryApprovalMode);
 
   const notifier = new Notifier(store, settings);
   sessions.onEvent = (prev, row, event) => notifier.sessionEvent(prev, row, event);
