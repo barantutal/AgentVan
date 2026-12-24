@@ -114,8 +114,9 @@ function toRow(r: RawSession): SessionRow {
   };
 }
 
-export function toSessionDTO(row: SessionRow): SessionDTO {
+export function toSessionDTO(row: SessionRow, externalHost?: string | null): SessionDTO {
   const s = row.summary;
+  const liveExternal = row.origin === 'external' && !row.terminalId && row.status !== 'ended';
   return {
     turnStartedAt: row.turnStartedAt,
     dailyUsage: s?.dailyUsage,
@@ -146,6 +147,8 @@ export function toSessionDTO(row: SessionRow): SessionDTO {
     endedAt: row.endedAt,
     hasTranscript: Boolean(row.transcriptPath && s),
     ...(row.lastError ? { lastError: row.lastError } : {}),
+    ...(liveExternal ? { liveSource: row.hookSeen ? ('hook' as const) : ('transcript' as const) } : {}),
+    ...(liveExternal && externalHost ? { externalHost } : {}),
   };
 }
 
@@ -167,9 +170,33 @@ function toTerminalDTO(r: RawTerminal): TerminalDTO {
  * for the connected panels.
  */
 export class Store extends EventEmitter<{ change: [ServerMessage] }> {
+  /** Transient runtime host hints (e.g. `iTerm2`, `Cursor`) for live external sessions. */
+  private readonly externalHosts = new Map<string, string>();
+
   constructor(private readonly db: DB) {
     super();
     this.setMaxListeners(100);
+  }
+
+  toDTO(row: SessionRow): SessionDTO {
+    return toSessionDTO(row, this.externalHosts.get(row.id) ?? null);
+  }
+
+  getExternalHost(sessionId: string): string | null {
+    return this.externalHosts.get(sessionId) ?? null;
+  }
+
+  setExternalHost(sessionId: string, host: string | null): boolean {
+    const normalized = host?.trim() || null;
+    const prev = this.externalHosts.get(sessionId) ?? null;
+    if (prev === normalized) return false;
+    if (normalized) this.externalHosts.set(sessionId, normalized);
+    else this.externalHosts.delete(sessionId);
+    const row = this.getSession(sessionId);
+    if (row && row.origin === 'external' && !row.terminalId && row.status !== 'ended') {
+      this.emit('change', { type: 'session', session: this.toDTO(row) });
+    }
+    return true;
   }
 
   // --- sessions ---
@@ -266,7 +293,10 @@ export class Store extends EventEmitter<{ change: [ServerMessage] }> {
         last_activity_at: row.lastActivityAt,
         created_at: row.createdAt,
       });
-    if (!opts.silent) this.emit('change', { type: 'session', session: toSessionDTO(row) });
+    if (row.status === 'ended' || row.origin !== 'external' || row.terminalId) {
+      this.externalHosts.delete(row.id);
+    }
+    if (!opts.silent) this.emit('change', { type: 'session', session: this.toDTO(row) });
   }
 
   // --- terminals ---

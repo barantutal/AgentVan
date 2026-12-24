@@ -41,6 +41,8 @@ const KEY = {
   handoffEffort: 'setting:handoff_effort',
   notifyAttention: 'setting:notify_attention',
   notifyDone: 'setting:notify_done',
+  monitorExternalSessions: 'setting:monitor_external_sessions',
+  notifyExternal: 'setting:notify_external',
   memoryRequireApproval: 'setting:memory_require_approval',
   memoryApprovalMode: 'setting:memory_approval_mode',
   summaryProvider: 'setting:summary_provider',
@@ -69,7 +71,7 @@ const LAUNCH_CHOICES = {
 type LaunchKey = keyof typeof LAUNCH_CHOICES;
 const LAUNCH_KEYS = Object.keys(LAUNCH_CHOICES) as LaunchKey[];
 
-const FLAGS = ['notifyAttention', 'notifyDone', 'memoryRequireApproval'] as const;
+const FLAGS = ['notifyAttention', 'notifyDone', 'monitorExternalSessions', 'notifyExternal', 'memoryRequireApproval'] as const;
 
 export class SettingsError extends Error {}
 
@@ -197,9 +199,11 @@ export class Settings {
     return {
       handoffModel: isModel(model) ? model : DEFAULT_HANDOFF_MODEL,
       handoffEffort: isEffort(effort) ? effort : DEFAULT_HANDOFF_EFFORT,
-      // Notifications and memory approval are on unless turned off.
+      // Notifications and external session monitoring are on unless turned off.
       notifyAttention: this.flag('notifyAttention', true),
       notifyDone: this.flag('notifyDone', true),
+      monitorExternalSessions: this.flag('monitorExternalSessions', true),
+      notifyExternal: this.flag('notifyExternal', true),
       memoryRequireApproval: memoryApprovalMode !== 'auto',
       memoryApprovalMode,
       summaryProvider: isSummaryProvider(rawProvider) ? rawProvider : DEFAULT_SUMMARY_PROVIDER,

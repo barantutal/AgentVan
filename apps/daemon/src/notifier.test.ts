@@ -133,3 +133,61 @@ test('chat approval and question notifications route to the local chat and respe
   notifier.chatRequest(chat, question);
   assert.equal(sent.length, 2);
 });
+
+test('external session notifications include host tag, respect notifyExternal, and work on live transcript transitions', () => {
+  const db = openDb(':memory:');
+  const store = new Store(db);
+  const settings = new Settings(db);
+  const native: AgentVanNotification[] = [];
+  const sent: AgentVanNotification[] = [];
+  const notifier = new Notifier(store, settings, (n) => native.push(n));
+  const sessions = new SessionService(store, {
+    externalMonitoringEnabled: () => settings.get().monitorExternalSessions,
+  });
+  sessions.onEvent = (prev, row, event) => notifier.sessionEvent(prev, row, event);
+  store.on('change', (m: ServerMessage) => {
+    if (m.type === 'notify') sent.push(m.notification);
+  });
+
+  const now = new Date().toISOString();
+  const later = new Date(Date.now() + 2000).toISOString();
+  const extId = 'ext-notify-session';
+
+  // Live external hook event with host label.
+  sessions.handleEvent({
+    session: { agentKind: 'claude-code', agentSessionId: extId },
+    terminalId: null,
+    cwd: '/Users/me/projects/shop',
+    transcriptPath: null,
+    at: now,
+    event: { kind: 'turn.started' },
+    raw: {},
+  });
+  store.setExternalHost(extId, 'iTerm2');
+  sessions.handleEvent({
+    session: { agentKind: 'claude-code', agentSessionId: extId },
+    terminalId: null,
+    cwd: '/Users/me/projects/shop',
+    transcriptPath: null,
+    at: later,
+    event: { kind: 'attention.needed', reason: 'permission', tool: 'Bash', message: 'npm test' },
+    raw: {},
+  });
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0]?.title, 'shop (iTerm2) · Needs permission: Bash');
+  assert.equal(sent[0]?.terminalId, null);
+
+  // Turning off notifyExternal suppresses external notifications.
+  settings.update({ notifyExternal: false });
+  sessions.handleEvent({
+    session: { agentKind: 'claude-code', agentSessionId: extId },
+    terminalId: null,
+    cwd: '/Users/me/projects/shop',
+    transcriptPath: null,
+    at: new Date(Date.now() + 4000).toISOString(),
+    event: { kind: 'turn.ended', lastMessage: 'Done' },
+    raw: {},
+  });
+  assert.equal(sent.length, 1);
+  db.close();
+});

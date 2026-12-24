@@ -445,6 +445,7 @@ export function codexChat(bin: string): ChatProvider {
     for (const key of Object.keys(env)) {
       if (/^(AGENTVAN_|CODEX_(THREAD|SESSION|TOOL_CALL)_ID|OPENAI_API_KEY)/.test(key)) delete env[key];
     }
+    env.AGENTVAN_MANAGED = '1';
     const child = spawn(bin, codexChatArgs(chat), { cwd: chat.cwd, env, stdio: ['pipe', 'pipe', 'ignore'] });
     let closed = false;
     const lost = () => {

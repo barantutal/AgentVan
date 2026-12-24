@@ -76,6 +76,32 @@ test('only live work and actual requests count, with no prompt or command text',
   }
 });
 
+test('live external sessions appear in the menu bar without leaking prompts or duplicating chats', () => {
+  const now = Date.now();
+  const ago = minutes => new Date(now - minutes * 60_000).toISOString();
+  const state = {
+    terminals: {},
+    chats: { c: { ...chat, sessionId: 'chat-sess', status: 'ready' } },
+    orchestrationRuns: {},
+    sessions: {
+      'chat-sess': { id: 'chat-sess', origin: 'external', terminalId: null, agentKind: 'codex', cwd, status: 'working' },
+      ext1: {
+        id: 'ext1', origin: 'external', terminalId: null, agentKind: 'claude-code', cwd,
+        status: 'working', title: 'secret prompt', externalHost: 'iTerm2', turnStartedAt: ago(4),
+      },
+      ext2: {
+        id: 'ext2', origin: 'external', terminalId: null, agentKind: 'codex', cwd,
+        status: 'needs_permission', attention: { reason: 'permission', tool: 'Bash', message: 'rm -rf /', since: ago(1) },
+      },
+      extEnded: { id: 'extEnded', origin: 'external', terminalId: null, agentKind: 'claude-code', cwd, status: 'ended' },
+    },
+  };
+  assert.deepEqual(menuBarRows(state, now), [
+    { kind: 'session', id: 'ext1', waiting: false, label: 'Claude Code · project · iTerm2 · 4m' },
+    { kind: 'session', id: 'ext2', waiting: true, label: 'Codex · project · Bash · External · 1m' },
+  ]);
+});
+
 test('the live panel publishes changes, routes clicks and clears the menu on disconnect', async t => {
   let socket, open;
   const updates = [], launches = [];

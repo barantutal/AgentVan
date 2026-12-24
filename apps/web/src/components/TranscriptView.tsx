@@ -1,13 +1,14 @@
-import { type SessionDTO, searchTerms, type TranscriptItem } from '@agentvan/shared';
+import { isLiveExternalSession, type SessionDTO, searchTerms, type TranscriptItem } from '@agentvan/shared';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { api } from '../api.ts';
-import { clockTime, effortText, formatContext, formatCost, IS_MAC, relativeTime, sessionTitle, shortModel } from '../format.ts';
+import { clockTime, effortText, formatContext, formatCost, IS_MAC, relativeTime, sessionTitle, shortModel, statusLabel, statusTone } from '../format.ts';
 import { type Find, useStore } from '../store.ts';
 import { EpisodeCard } from './EpisodeCard.tsx';
 import { FindBar, useConversationFind } from './FindBar.tsx';
 import { HighlightTerms } from './Highlight.tsx';
 import { Icon } from './Icon.tsx';
 import { Markdown } from './Markdown.tsx';
+import { StatusDot, TONE_BADGE } from './StatusDot.tsx';
 import { ContinueInChat, SwitchAgent } from './SwitchAgent.tsx';
 
 export function Item({ item, terms, target }: { item: TranscriptItem; terms: string[]; target: boolean }) {
@@ -75,7 +76,10 @@ export function TranscriptView({ session, find }: { session: SessionDTO; find?: 
   const scrollRef = useRef<HTMLDivElement>(null);
   const endRef = useRef<HTMLDivElement>(null);
   const shouldAutoScroll = useRef(true);
+  const nearBottomRef = useRef(true);
+  const loadedSessionRef = useRef<string | null>(null);
 
+  const liveExternal = !chat && isLiveExternalSession(session);
   const targetId = latest ? undefined : find?.itemId;
   const globalTerms = useMemo(() => {
     if (!find) return [];
@@ -103,6 +107,7 @@ export function TranscriptView({ session, find }: { session: SessionDTO; find?: 
     api.transcript(session.id, { around: targetId, limit }).then(
       (response) => {
         if (cancelled) return;
+        loadedSessionRef.current = session.id;
         setItems(response.items);
         setWindow({ hasBefore: response.hasBefore, hasAfter: response.hasAfter });
         setLoadingMore(false);
@@ -118,6 +123,44 @@ export function TranscriptView({ session, find }: { session: SessionDTO; find?: 
       cancelled = true;
     };
   }, [session.id, targetId, limit, latest]);
+
+  // Mark an unread external session as seen while the user is viewing it.
+  useEffect(() => {
+    if (!liveExternal || !session.unread) return;
+    const seen = () => {
+      if (!document.hidden) void api.markSeen(session.id).catch(() => {});
+    };
+    seen();
+    window.addEventListener('focus', seen);
+    document.addEventListener('visibilitychange', seen);
+    return () => {
+      window.removeEventListener('focus', seen);
+      document.removeEventListener('visibilitychange', seen);
+    };
+  }, [liveExternal, session.id, session.unread]);
+
+  // Live-refresh the transcript tail as new activity arrives for a monitored external session.
+  useEffect(() => {
+    if (!liveExternal || targetId || loadedSessionRef.current !== session.id) return;
+    let cancelled = false;
+    const timer = setTimeout(() => {
+      api.transcript(session.id, { limit }).then(
+        (response) => {
+          if (cancelled) return;
+          if (nearBottomRef.current) shouldAutoScroll.current = true;
+          setItems(response.items);
+          setWindow({ hasBefore: response.hasBefore, hasAfter: response.hasAfter });
+        },
+        () => {
+          // Transient read error while file is being appended; next activity will retry.
+        },
+      );
+    }, 350);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [liveExternal, targetId, session.id, session.messageCount, session.lastActivityAt, session.status, limit]);
 
   useEffect(() => {
     if (!items || !shouldAutoScroll.current) return;
@@ -150,7 +193,30 @@ export function TranscriptView({ session, find }: { session: SessionDTO; find?: 
     <section className="@container/pane flex min-h-0 flex-1 flex-col">
       <header className="flex shrink-0 flex-wrap items-start gap-2 border-b border-border bg-panel px-4 py-2.5">
         <div className="min-w-0 basis-full @min-[760px]/pane:flex-1">
-          <h1 className="truncate text-sm font-semibold">{sessionTitle(session)}</h1>
+          <div className="flex flex-wrap items-center gap-2">
+            <h1 className="min-w-0 truncate text-sm font-semibold">{sessionTitle(session)}</h1>
+            {liveExternal && (
+              <>
+                <span
+                  className={`inline-flex shrink-0 items-center gap-1.5 rounded-full px-2 py-0.5 text-[11px] font-semibold ${TONE_BADGE[statusTone(session)]}`}
+                >
+                  <StatusDot session={session} />
+                  {statusLabel(session)}
+                </span>
+                <span
+                  title={
+                    session.liveSource === 'hook'
+                      ? 'Live status via hooks'
+                      : 'Live status inferred from transcript & running process'
+                  }
+                  className="inline-flex shrink-0 items-center gap-1 rounded-full border border-border bg-raised px-2 py-0.5 text-[11px] font-medium text-muted"
+                >
+                  {session.externalHost ? `External · ${session.externalHost}` : 'External'}
+                  {session.liveSource === 'hook' ? ' · hooks' : ''}
+                </span>
+              </>
+            )}
+          </div>
           <p className="truncate text-xs text-muted">
             {[
               session.cwd,
@@ -218,9 +284,24 @@ export function TranscriptView({ session, find }: { session: SessionDTO; find?: 
 
       <FindBar find={transcriptFind} label="Find in transcript" placeholder="Find in transcript…" />
 
+      {liveExternal && session.status === 'needs_permission' && session.attention && (
+        <div className="flex items-center gap-2 border-b border-attention/30 bg-attention-soft px-4 py-2 text-xs text-attention">
+          <StatusDot session={session} />
+          <span className="font-semibold">{statusLabel(session)}</span>
+          {session.attention.message && <span className="truncate text-text">{session.attention.message}</span>}
+        </div>
+      )}
+      {liveExternal && session.status === 'error' && session.lastError?.message && (
+        <div className="flex items-center gap-2 border-b border-error/30 bg-error-soft px-4 py-2 text-xs text-error">
+          <span className="font-semibold">Error</span>
+          <span className="truncate">{session.lastError.message}</span>
+        </div>
+      )}
       {!chat && maybeLive && !session.terminalId && (
-        <p className="border-b border-border bg-raised px-4 py-2 text-xs text-attention">
-          This session may still be open outside the panel. Continuing the same session in two places mixes up the transcript.
+        <p className="border-b border-border bg-raised px-4 py-2 text-xs text-muted">
+          {liveExternal
+            ? `Monitoring a live session running outside AgentVan${session.externalHost ? ` (${session.externalHost})` : ''}. Close it there before resuming in AgentVan to avoid mixing transcripts.`
+            : 'This session may still be open outside the panel. Continuing the same session in two places mixes up the transcript.'}
         </p>
       )}
       {find && !transcriptFind.open && (
@@ -239,7 +320,14 @@ export function TranscriptView({ session, find }: { session: SessionDTO; find?: 
         </div>
       )}
 
-      <div ref={scrollRef} className="min-h-0 flex-1 overflow-y-auto">
+      <div
+        ref={scrollRef}
+        onScroll={(e) => {
+          const el = e.currentTarget;
+          nearBottomRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
+        }}
+        className="min-h-0 flex-1 overflow-y-auto"
+      >
         <div className="mx-auto flex max-w-3xl flex-col gap-3 px-4 py-4">
           <EpisodeCard key={session.id} session={session} terms={episodeTerms} />
           {error && <p className="text-sm text-error">{error}</p>}

@@ -34,6 +34,8 @@ import type {
   CodeSearchResponse,
   ContextReport,
   EpisodeResponse,
+  ExternalHookActionRequest,
+  ExternalMonitoringStatusDTO,
   ProjectConfigChange,
   ProjectConfigDTO,
   LaunchOptionsDTO,
@@ -193,6 +195,9 @@ export const api = {
   disconnectIntegration: (id: string) => request<{ ok: true }>('/api/integrations/' + encodeURIComponent(id), { method: 'DELETE' }),
   updateSettings: (change: SettingsUpdateRequest) =>
     request<SettingsDTO>('/api/settings', { method: 'PUT', body: change }),
+  externalMonitoring: () => request<ExternalMonitoringStatusDTO>('/api/external-monitoring'),
+  externalHookAction: (body: ExternalHookActionRequest) =>
+    request<ExternalMonitoringStatusDTO>('/api/external-monitoring/hooks', { method: 'POST', body }),
   sleepState: () => request<SleepStateDTO>('/api/system/sleep'),
   setSleepDisabled: (sleepDisabled: boolean) =>
     request<SleepStateDTO>('/api/system/sleep', { method: 'PUT', body: { sleepDisabled } }),

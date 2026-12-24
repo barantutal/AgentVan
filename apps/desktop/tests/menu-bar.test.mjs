@@ -24,21 +24,28 @@ test('waiting rows come first, keep their targets and never accept native action
   const opened = [];
   const { title, tooltip, template } = activityMenu([
     { kind: 'terminal', id: 'one', waiting: false, label: 'Codex · API' },
+    { kind: 'session', id: 'ext', waiting: false, label: 'Claude Code · API · iTerm2' },
     { kind: 'chat', id: 'two', waiting: true, label: 'Claude\n\u202eCode', role: 'quit' },
     { kind: 'orchestration', id: 'three', waiting: false, label: 'a'.repeat(90) + ' · 8m' },
     { kind: 'quit', id: 'bad', waiting: true, label: 'Exit' }, null,
   ], () => opened.push('home'), target => opened.push(target));
-  assert.equal(title, '▶ 2  ! 1');
-  assert.equal(tooltip, 'AgentVan · 2 running · 1 waiting for you');
+  assert.equal(title, '▶ 3  ! 1');
+  assert.equal(tooltip, 'AgentVan · 3 running · 1 waiting for you');
   assert.equal(template[0].label, 'Waiting for you (1)');
   assert.equal(template[1].label, 'Claude Code');
   assert.equal(template[1].role, undefined);
-  assert.equal(template[3].label, 'Running (2)');
-  assert.equal(template[5].label, 'a'.repeat(39) + '…' + 'a'.repeat(19) + ' · 8m');
+  assert.equal(template[3].label, 'Running (3)');
+  assert.equal(template[6].label, 'a'.repeat(39) + '…' + 'a'.repeat(19) + ' · 8m');
   template[1].click();
   template[4].click();
+  template[5].click();
   template.at(-2).click();
-  assert.deepEqual(opened, [{ kind: 'chat', id: 'two' }, { kind: 'terminal', id: 'one' }, 'home']);
+  assert.deepEqual(opened, [
+    { kind: 'chat', id: 'two' },
+    { kind: 'terminal', id: 'one' },
+    { kind: 'session', id: 'ext' },
+    'home',
+  ]);
   assert.equal(template.at(-1).role, 'quit');
 });
 

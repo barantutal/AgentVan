@@ -69,11 +69,12 @@ const LABEL: Record<NotificationKind, string> = {
   error: 'Error',
 };
 
-export function buildNotification(row: SessionRow, decision: Decision): AgentVanNotification {
-  const session = toSessionDTO(row);
+export function buildNotification(row: SessionRow, decision: Decision, externalHost?: string | null): AgentVanNotification {
+  const session = toSessionDTO(row, externalHost);
   const project = session.cwd?.split('/').filter(Boolean).pop() ?? 'AgentVan';
+  const sourceTag = row.origin === 'external' ? ` (${externalHost || 'External'})` : '';
   const tool = decision.kind === 'permission' ? row.attention?.tool : undefined;
-  const title = `${project} · ${LABEL[decision.kind]}${tool ? `: ${tool}` : ''}`;
+  const title = `${project}${sourceTag} · ${LABEL[decision.kind]}${tool ? `: ${tool}` : ''}`;
   const sessionTitle = session.title ?? session.firstPrompt ?? 'New session';
   const lines = [oneLine(sessionTitle, 80)];
   // For a permission request the tool name is already in the title.
@@ -149,12 +150,16 @@ export class Notifier {
 
   /** Called by the session service after each live event has been applied. */
   sessionEvent(prev: StatusState, row: SessionRow, event: AgentEvent): void {
+    const prefs = this.settings.get();
+    if (row.origin === 'external') {
+      if (!prefs.monitorExternalSessions || !prefs.notifyExternal) return;
+      if (this.store.ownsChat(row.id)) return;
+    }
     const decision = decide(prev, { status: row.status, unread: row.unread, attention: row.attention }, event);
     if (!decision) return;
-    const prefs = this.settings.get();
     if (decision.kind === 'done' ? !prefs.notifyDone : !prefs.notifyAttention) return;
 
-    const notification = buildNotification(row, decision);
+    const notification = buildNotification(row, decision, this.store.getExternalHost(row.id));
     this.store.emit('change', { type: 'notify', notification });
     // Panels replace a repeat in place; a native notification would pop up again, so repeats stay quiet here.
     if (!decision.repeat && ![...this.panels.values()].some(Boolean)) this.native(notification);

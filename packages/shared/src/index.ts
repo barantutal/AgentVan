@@ -116,6 +116,15 @@ export interface SessionDTO {
   hasTranscript: boolean;
   /** Most recent turn failure (cleared when a new turn starts or completes). */
   lastError?: SessionErrorDTO | null;
+  /** How live status for an external session is currently observed (`hook` = exact live events, `transcript` = inferred). */
+  liveSource?: 'hook' | 'transcript';
+  /** Short host application hint for a live external session (e.g. `iTerm2`, `Cursor`, `VS Code`). */
+  externalHost?: string | null;
+}
+
+/** True when a session started outside AgentVan is currently live (not ended and not attached to a panel terminal). */
+export function isLiveExternalSession(session: Pick<SessionDTO, 'origin' | 'terminalId' | 'status'>): boolean {
+  return session.origin === 'external' && !session.terminalId && session.status !== 'ended';
 }
 
 export interface TerminalDTO {
@@ -275,6 +284,10 @@ export interface SettingsDTO {
   notifyAttention: boolean;
   /** Notify when a session finishes its turn */
   notifyDone: boolean;
+  /** Monitor live status of coding agent sessions started outside AgentVan */
+  monitorExternalSessions: boolean;
+  /** Send desktop notifications for external sessions when they need attention or finish */
+  notifyExternal: boolean;
   /** Require user approval in the review queue before applying agent memory changes (legacy mirror of memoryApprovalMode !== 'auto') */
   memoryRequireApproval: boolean;
   /** How agent memory writes are approved: 'always' (queue all), 'confident' (auto-apply clearly confirmed low-risk facts), 'auto' (apply all) */
@@ -309,6 +322,39 @@ export interface SettingsUpdateRequest
   extends Partial<Omit<SettingsDTO, 'geminiApiKeyMasked' | 'geminiApiKeySource'>> {
   /** Non-empty string saves a key in AgentVan settings; empty string clears the saved key */
   geminiApiKey?: string;
+}
+
+// --- external session monitoring ---
+
+export type ExternalHookMode = 'managed' | 'snippet';
+
+export interface ExternalAgentHookStatus {
+  agent: LaunchAgent;
+  installed: boolean;
+  cliInstalled: boolean;
+  mode: ExternalHookMode;
+  /** Settings or plugin file AgentVan edits (managed) or where the user pastes the snippet. */
+  configPath: string;
+  /** Automatic backup created before AgentVan's first edit, if any. */
+  backupPath: string | null;
+  /** Short explanation of what monitoring works out of the box vs with hooks. */
+  note: string;
+  /** Optional copyable config snippet for agents whose config file AgentVan doesn't auto-edit (e.g. Codex TOML). */
+  snippet?: string;
+  /** Warning when an existing config file could not be parsed cleanly. */
+  warning?: string;
+}
+
+export interface ExternalMonitoringStatusDTO {
+  enabled: boolean;
+  wrapperPath: string;
+  portFilePath: string;
+  agents: ExternalAgentHookStatus[];
+}
+
+export interface ExternalHookActionRequest {
+  agent: LaunchAgent;
+  action: 'install' | 'uninstall';
 }
 
 export interface SleepStateDTO {

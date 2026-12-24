@@ -29,6 +29,8 @@ import {
   MEMORY_TYPES,
   type CodeFilePreviewResponse,
   type CodeSearchResponse,
+  type ExternalHookActionRequest,
+  type ExternalMonitoringStatusDTO,
   type MemoryImportRequest,
   type AgentStatusDTO,
   type AgentVanMemoryResponse,
@@ -65,6 +67,7 @@ import { CodePreviewError, readCodePreview } from './code-preview.ts';
 import { CodeSearchService } from './code-search.ts';
 import type { Config } from './config.ts';
 import type { EpisodeService } from './episodes.ts';
+import { ExternalHooksError, type ExternalHooksManager } from './external-hooks.ts';
 import { buildHandoffPackage, handoffPrompt, workspaceStatus } from './handoff.ts';
 import type { Indexer } from './indexer.ts';
 import type { McpContext, McpServer } from './mcp.ts';
@@ -105,6 +108,7 @@ export interface ServerDeps {
   mcp: McpServer;
   settings: Settings;
   notifier: Notifier;
+  externalHooks?: ExternalHooksManager;
   sleep?: SleepController;
   devices?: Devices;
 }
@@ -246,7 +250,7 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
   const snapshot = (): StateSnapshot => ({
     chats: deps.chats?.list(),
     chatAgents: deps.chats?.available(),
-    sessions: store.listSessions().map(toSessionDTO),
+    sessions: store.listSessions().map((r) => store.toDTO(r)),
     removedHistory: store.listRemovedHistory(),
     terminals: store.listTerminals({ openOnly: true }),
     indexing: indexer.state,
@@ -844,6 +848,9 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
   app.put('/api/settings', async (req: FastifyRequest<{ Body: SettingsUpdateRequest | undefined }>, reply) => {
     try {
       const updated = settings.update(req.body ?? {});
+      if (req.body && 'monitorExternalSessions' in req.body) {
+        sessions.setExternalMonitoringEnabled(updated.monitorExternalSessions);
+      }
       store.emit('change', { type: 'settings', settings: updated });
       return updated;
     } catch (err) {
@@ -851,6 +858,31 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
       throw err;
     }
   });
+
+  // --- external session monitoring hooks ---
+
+  app.get('/api/external-monitoring', async (_req, reply): Promise<ExternalMonitoringStatusDTO | undefined> => {
+    if (!deps.externalHooks) return reply.code(503).send({ error: 'External session monitoring is unavailable.' });
+    return deps.externalHooks.status();
+  });
+
+  app.post(
+    '/api/external-monitoring/hooks',
+    async (req: FastifyRequest<{ Body: ExternalHookActionRequest | undefined }>, reply) => {
+      if (!deps.externalHooks) return reply.code(503).send({ error: 'External session monitoring is unavailable.' });
+      const agent = validTargetAgent(req.body?.agent);
+      const action = req.body?.action;
+      if (!agent || (action !== 'install' && action !== 'uninstall')) {
+        return reply.code(400).send({ error: 'Choose an agent and action (install or uninstall).' });
+      }
+      try {
+        return deps.externalHooks.apply(agent, action);
+      } catch (err) {
+        if (err instanceof ExternalHooksError) return reply.code(400).send({ error: err.message });
+        throw err;
+      }
+    },
+  );
 
   // --- macOS sleep control (`sudo pmset -a disablesleep 0|1`) ---
 

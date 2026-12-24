@@ -147,6 +147,7 @@ export function antigravityUsage(
   for (const name of Object.keys(env)) {
     if (SANITIZE_ENV_RE.test(name)) delete env[name];
   }
+  env.AGENTVAN_MANAGED = '1';
 
   return new Promise<AntigravityUsageReport>((resolve, reject) => {
     const child = spawn(bin, ['usage', '--json'], { cwd, env, stdio: ['ignore', 'pipe', 'ignore'] });

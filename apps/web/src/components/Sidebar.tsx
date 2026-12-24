@@ -1,6 +1,6 @@
 import { ChatList } from './ChatList.tsx';
 import { Machines } from './Machines.tsx';
-import { fold, isShellTerminal, needsAttention, type SearchResponse, searchTerms, type SessionDTO, type TerminalDTO } from '@agentvan/shared';
+import { fold, isLiveExternalSession, isShellTerminal, needsAttention, type SearchResponse, searchTerms, type SessionDTO, type TerminalDTO } from '@agentvan/shared';
 import { type RefObject, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { api } from '../api.ts';
 import { IS_MAC, formatCost, projectLabels, relativeTime, sessionTitle, statusLabel, statusTone } from '../format.ts';
@@ -273,6 +273,7 @@ function useContentSearch(query: string, removedHistory: ReadonlySet<string>): {
 
 function SessionsPanel() {
   const sessions = useStore((s) => s.sessions);
+  const chats = useStore((s) => s.chats);
   const removedHistory = useStore((s) => s.removedHistory);
   const terminals = useStore((s) => s.terminals);
   const tabOrder = useStore((s) => s.tabOrder);
@@ -320,6 +321,30 @@ function SessionsPanel() {
     [orchestrationRuns],
   );
 
+  const linkedChatIds = useMemo(() => {
+    const ids = new Set<string>();
+    for (const c of Object.values(chats)) {
+      ids.add(c.id);
+      if (c.sessionId) ids.add(c.sessionId);
+    }
+    return ids;
+  }, [chats]);
+
+  const externalLive = useMemo(() => {
+    const live = new Set(openTerminals.map((t) => t.currentSessionId));
+    return Object.values(sessions)
+      .filter(
+        (s) =>
+          isLiveExternalSession(s) &&
+          !live.has(s.id) &&
+          !linkedChatIds.has(s.id) &&
+          !removedHistory.has(s.id),
+      )
+      .sort((a, b) => (b.lastActivityAt ?? '').localeCompare(a.lastActivityAt ?? ''));
+  }, [sessions, openTerminals, linkedChatIds, removedHistory]);
+
+  const externalAttention = useMemo(() => externalLive.filter((s) => needsAttention(s)), [externalLive]);
+
   const attention = useMemo(
     () =>
       openTerminals
@@ -330,16 +355,17 @@ function SessionsPanel() {
 
   const history = useMemo(() => {
     const live = new Set(openTerminals.map((t) => t.currentSessionId));
+    const liveExternalIds = query.trim() ? new Set<string>() : new Set(externalLive.map((s) => s.id));
     const terms = searchTerms(query);
     return Object.values(sessions)
-      .filter((s) => !live.has(s.id) && !removedHistory.has(s.id) && s.messageCount > 0)
+      .filter((s) => !live.has(s.id) && !liveExternalIds.has(s.id) && !removedHistory.has(s.id) && s.messageCount > 0)
       .filter((s) => {
         if (terms.length === 0) return true;
         const haystack = fold(`${s.title ?? ''} ${s.firstPrompt ?? ''} ${s.lastPrompt ?? ''} ${s.projectCwd ?? ''} ${s.cwd ?? ''}`);
         return terms.every((t) => haystack.includes(t));
       })
       .sort((a, b) => (b.lastActivityAt ?? '').localeCompare(a.lastActivityAt ?? ''));
-  }, [sessions, openTerminals, query, removedHistory]);
+  }, [sessions, openTerminals, externalLive, query, removedHistory]);
 
   // History is sorted newest first, so groups are also ordered by latest activity.
   const folders = useMemo(() => {
@@ -380,6 +406,25 @@ function SessionsPanel() {
     />
   );
 
+  const externalRow = (session: SessionDTO, waiting = false) => (
+    <Row
+      key={waiting ? `ea-${session.id}` : `ext-${session.id}`}
+      active={samePane(active, { kind: 'session', id: session.id })}
+      onClick={() => activate({ kind: 'session', id: session.id })}
+      session={session}
+      title={sessionTitle(session)}
+      status={statusLabel(session)}
+      meta={[
+        session.externalHost || 'External',
+        project(session.projectCwd ?? session.cwd),
+        relativeTime(session.lastActivityAt),
+      ]
+        .filter(Boolean)
+        .join(' · ')}
+      waiting={waiting}
+    />
+  );
+
   const terminalRow = (terminal: TerminalDTO) => {
     const session = currentSession(terminal, sessions);
     return (
@@ -417,9 +462,9 @@ function SessionsPanel() {
         onScroll={(e) => e.currentTarget.querySelector<HTMLElement>('[popover]:popover-open')?.hidePopover()}
         className="min-h-0 flex-1 overflow-y-auto px-2.5 pb-3"
       >
-        {!query && (attention.length > 0 || waitingRuns.length > 0) && (
+        {!query && (attention.length > 0 || externalAttention.length > 0 || waitingRuns.length > 0) && (
           <>
-            <SectionTitle count={attention.length + waitingRuns.length}>Waiting on you</SectionTitle>
+            <SectionTitle count={attention.length + externalAttention.length + waitingRuns.length}>Waiting on you</SectionTitle>
             {waitingRuns.map((run) => (
               <Row
                 key={`orch-${run.id}`}
@@ -443,6 +488,7 @@ function SessionsPanel() {
                 waiting
               />
             ))}
+            {externalAttention.map((session) => externalRow(session, true))}
           </>
         )}
 
@@ -456,12 +502,19 @@ function SessionsPanel() {
         {!query && (
           <>
             <SectionTitle count={unpinnedTerminals.length}>Open sessions</SectionTitle>
-            {openTerminals.length === 0 && (
+            {openTerminals.length === 0 && externalLive.length === 0 && (
               <p className="px-3 py-1 text-xs text-muted">
                 No open sessions. Start a new session or resume one from history.
               </p>
             )}
             {unpinnedTerminals.map(terminalRow)}
+          </>
+        )}
+
+        {!query && externalLive.length > 0 && (
+          <>
+            <SectionTitle count={externalLive.length}>External</SectionTitle>
+            {externalLive.map((session) => externalRow(session))}
           </>
         )}
 
@@ -861,13 +914,32 @@ function Rail({ view }: { view: RailView }) {
   const sidebarOpen = useStore((s) => s.sidebarOpen);
   const toggleSidebar = useStore((s) => s.toggleSidebar);
   const connected = useStore((s) => s.connected);
-  const waiting = useStore(
-    (s) =>
-      Object.values(s.terminals).filter((t) => {
-        const session = currentSession(t, s.sessions);
-        return session ? needsAttention(session) : false;
-      }).length,
-  );
+  const waiting = useStore((s) => {
+    const liveTerminalSessions = new Set<string>();
+    let count = 0;
+    for (const t of Object.values(s.terminals)) {
+      if (t.currentSessionId) liveTerminalSessions.add(t.currentSessionId);
+      const session = currentSession(t, s.sessions);
+      if (session && needsAttention(session)) count += 1;
+    }
+    const chatIds = new Set<string>();
+    for (const c of Object.values(s.chats)) {
+      chatIds.add(c.id);
+      if (c.sessionId) chatIds.add(c.sessionId);
+    }
+    for (const session of Object.values(s.sessions)) {
+      if (
+        isLiveExternalSession(session) &&
+        !liveTerminalSessions.has(session.id) &&
+        !chatIds.has(session.id) &&
+        !s.removedHistory.has(session.id) &&
+        needsAttention(session)
+      ) {
+        count += 1;
+      }
+    }
+    return count;
+  });
   const shellCount = useStore(
     (s) => Object.values(s.terminals).filter((t) => isShellTerminal(t)).length,
   );

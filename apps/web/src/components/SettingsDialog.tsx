@@ -4,6 +4,8 @@ import {
   MIN_ACTIVE_TAB_WINDOW_MINUTES,
   MODEL_CHOICES,
   type AgentStatusDTO,
+  type ExternalMonitoringStatusDTO,
+  type LaunchAgent,
   type MemoryApprovalMode,
   type SettingsDTO,
   type SettingsUpdateRequest,
@@ -99,6 +101,10 @@ export function SettingsDialog({ tab }: { tab: SettingsTab }) {
   const selectedTabRef = useRef<HTMLButtonElement>(null);
   const [settings, setSettings] = useState<SettingsDTO | null>(storeSettings);
   const [agentStatuses, setAgentStatuses] = useState<AgentStatusDTO[] | null>(null);
+  const [externalMonitoring, setExternalMonitoring] = useState<ExternalMonitoringStatusDTO | null>(null);
+  const [hookBusy, setHookBusy] = useState<LaunchAgent | null>(null);
+  const [copiedSnippet, setCopiedSnippet] = useState(false);
+  const [showCodexSnippet, setShowCodexSnippet] = useState(false);
   const [windowInput, setWindowInput] = useState(() =>
     storeSettings ? String(storeSettings.activeTabWindowMinutes) : '',
   );
@@ -110,6 +116,7 @@ export function SettingsDialog({ tab }: { tab: SettingsTab }) {
   useEffect(() => {
     dialogRef.current?.showModal();
     void api.agents().then(setAgentStatuses).catch(() => {});
+    void api.externalMonitoring().then(setExternalMonitoring).catch(() => {});
     api.settings().then(
       (next) => {
         setSettings(next);
@@ -175,6 +182,30 @@ export function SettingsDialog({ tab }: { tab: SettingsTab }) {
       return;
     }
     await update({ summaryModel: trimmed });
+  };
+
+  const runHookAction = async (agent: LaunchAgent, action: 'install' | 'uninstall') => {
+    setHookBusy(agent);
+    setError(null);
+    try {
+      const next = await api.externalHookAction({ agent, action });
+      setExternalMonitoring(next);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not update external hooks.');
+    } finally {
+      setHookBusy(null);
+    }
+  };
+
+  const copySnippet = async (text: string) => {
+    try {
+      if (window.agentvanDesktop?.copy) await window.agentvanDesktop.copy(text);
+      else await navigator.clipboard.writeText(text);
+      setCopiedSnippet(true);
+      setTimeout(() => setCopiedSnippet(false), 2000);
+    } catch {
+      setError('Could not copy snippet to clipboard.');
+    }
   };
 
   const summaryProviderOptions = SUMMARY_PROVIDER_LABELS.map((item) => {
@@ -265,17 +296,20 @@ export function SettingsDialog({ tab }: { tab: SettingsTab }) {
                 [
                   ['notifyAttention', 'When a session asks for permission, asks a question or fails'],
                   ['notifyDone', 'When a session finishes its task'],
+                  ['notifyExternal', 'For external sessions started outside AgentVan'],
                 ] as const
               ).map(([key, label]) => (
                 <label key={key} className="flex items-center gap-2 text-[13px]">
                   <input
                     type="checkbox"
                     checked={settings?.[key] ?? false}
-                    disabled={!settings || saving}
+                    disabled={!settings || saving || (key === 'notifyExternal' && !settings.monitorExternalSessions)}
                     onChange={(e) => void update({ [key]: e.target.checked })}
                     className="size-3.5 shrink-0 accent-accent disabled:opacity-60"
                   />
-                  {label}
+                  <span className={key === 'notifyExternal' && settings && !settings.monitorExternalSessions ? 'text-faint' : ''}>
+                    {label}
+                  </span>
                 </label>
               ))}
             </div>
@@ -462,6 +496,118 @@ export function SettingsDialog({ tab }: { tab: SettingsTab }) {
               </button>
             </fieldset>
           </div>
+
+          <fieldset className="min-w-0 border-t border-border pt-5">
+            <legend className="mb-2 text-[13px] font-semibold">External session monitoring</legend>
+            <label className="flex items-start gap-2 text-[13px]">
+              <input
+                type="checkbox"
+                checked={settings?.monitorExternalSessions ?? true}
+                disabled={!settings || saving}
+                onChange={(e) => void update({ monitorExternalSessions: e.target.checked })}
+                className="mt-0.5 size-3.5 shrink-0 accent-accent disabled:opacity-60"
+              />
+              <span>
+                <span className="block font-medium text-text">Monitor sessions started outside AgentVan</span>
+                <span className="mt-0.5 block text-[11.5px] leading-snug text-faint">
+                  Tracks live working, waiting and exit status automatically from transcripts and running CLI processes.
+                  Install optional hooks below for instant permission prompts and exit signals; AgentVan backs up user
+                  config files before editing and never blocks external CLIs.
+                </span>
+              </span>
+            </label>
+
+            {externalMonitoring && (
+              <div className="mt-3 space-y-2">
+                {externalMonitoring.agents.map((item) => {
+                  const agentLabel = AGENTS.find((a) => a.value === item.agent)?.label ?? item.agent;
+                  const busy = hookBusy === item.agent;
+                  return (
+                    <div
+                      key={item.agent}
+                      className="rounded-lg border border-border bg-bg/60 px-3 py-2.5"
+                    >
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="text-[13px] font-medium text-text">{agentLabel}</span>
+                        {!item.cliInstalled && (
+                          <span className="rounded bg-raised px-1.5 py-0.5 text-[10.5px] text-faint">Not detected</span>
+                        )}
+                        <span
+                          className={`rounded-full px-2 py-0.5 text-[11px] font-medium ${
+                            item.installed
+                              ? 'bg-done-soft text-done'
+                              : 'bg-raised text-muted'
+                          }`}
+                        >
+                          {item.installed ? 'Hooks installed' : 'Transcript monitoring'}
+                        </span>
+                        <div className="ml-auto flex items-center gap-1.5">
+                          {item.mode === 'managed' ? (
+                            item.installed ? (
+                              <button
+                                type="button"
+                                disabled={busy || !settings?.monitorExternalSessions}
+                                onClick={() => void runHookAction(item.agent, 'uninstall')}
+                                className="rounded-md border border-border px-2.5 py-1 text-xs text-muted hover:bg-raised hover:text-error disabled:opacity-50"
+                              >
+                                {busy ? 'Removing…' : 'Uninstall hooks'}
+                              </button>
+                            ) : (
+                              <button
+                                type="button"
+                                disabled={busy || !settings?.monitorExternalSessions || Boolean(item.warning)}
+                                onClick={() => void runHookAction(item.agent, 'install')}
+                                className="rounded-md border border-border bg-raised px-2.5 py-1 text-xs font-medium text-text hover:bg-hover disabled:opacity-50"
+                              >
+                                {busy ? 'Installing…' : 'Install hooks'}
+                              </button>
+                            )
+                          ) : (
+                            item.snippet && (
+                              <button
+                                type="button"
+                                onClick={() => setShowCodexSnippet((open) => !open)}
+                                className="rounded-md border border-border bg-raised px-2.5 py-1 text-xs font-medium text-text hover:bg-hover"
+                              >
+                                {showCodexSnippet ? 'Hide config snippet' : 'Optional hook snippet'}
+                              </button>
+                            )
+                          )}
+                        </div>
+                      </div>
+                      <p className="mt-1 text-[11.5px] leading-snug text-muted">{item.note}</p>
+                      <p className="mt-0.5 truncate font-mono text-[10.5px] text-faint" title={item.configPath}>
+                        {item.configPath}
+                        {item.backupPath ? ' · backup saved' : ''}
+                      </p>
+                      {item.warning && (
+                        <p role="alert" className="mt-1 text-[11.5px] text-attention">
+                          {item.warning}
+                        </p>
+                      )}
+                      {item.mode === 'snippet' && item.snippet && showCodexSnippet && (
+                        <div className="mt-2 rounded-md border border-border bg-panel p-2">
+                          <div className="mb-1.5 flex items-center justify-between gap-2">
+                            <span className="text-[11px] text-muted">Paste into ~/.codex/config.toml</span>
+                            <button
+                              type="button"
+                              onClick={() => void copySnippet(item.snippet!)}
+                              className="rounded border border-border bg-raised px-2 py-0.5 text-[11px] font-medium text-text hover:bg-hover"
+                            >
+                              {copiedSnippet ? 'Copied' : 'Copy snippet'}
+                            </button>
+                          </div>
+                          <pre className="overflow-x-auto font-mono text-[10.5px] leading-relaxed text-muted">
+                            {item.snippet}
+                          </pre>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </fieldset>
         </div>
 
         <div {...panel('summaries')}>

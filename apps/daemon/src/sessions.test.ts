@@ -426,3 +426,142 @@ test('watchdog recovers a live working session from unknown after daemon restart
   await watchdog.tick();
   assert.equal(store.getSession(id)?.status, 'waiting');
 });
+
+test('external sessions derive live status from transcripts across adapters and respect toggles and chat ownership', async (t) => {
+  const { foldLine: foldClaude } = await import('./adapters/claude-code/transcript.ts');
+  const { foldLine: foldAntigravity, createAntigravityAdapter } = await import('./adapters/antigravity/index.ts');
+  const { foldMessage: foldGemini, createGeminiAdapter } = await import('./adapters/gemini/index.ts');
+  const { createCodexAdapter } = await import('./adapters/codex/index.ts');
+
+  const db = openDb(':memory:');
+  t.after(() => db.close());
+  const store = new Store(db);
+  let monitoring = true;
+  let aliveId: string | null = null;
+  const sessions = new SessionService(store, {
+    externalMonitoringEnabled: () => monitoring,
+    isExternalProcessAlive: (id) => id === aliveId,
+    internalDataDir: '/tmp/agentvan-home',
+  });
+  const now = new Date().toISOString();
+  const later = new Date(Date.now() + 2000).toISOString();
+  const evenLater = new Date(Date.now() + 4000).toISOString();
+
+  // 1. Claude Code zero-config transcript lifecycle: working -> needs_permission (question) -> waiting (unread)
+  const claudeSummary = emptySummary();
+  foldClaude(claudeSummary, JSON.stringify({ type: 'user', timestamp: now, cwd: PROJECT, message: { content: 'Fix tests' } }));
+  sessions.applyTranscript({
+    sessionId: 'ext-claude',
+    agentKind: 'claude-code',
+    transcriptPath: '/ext-claude.jsonl',
+    summary: { ...claudeSummary },
+    offset: 1,
+    fileModifiedAt: now,
+  });
+  assert.equal(store.getSession('ext-claude')?.status, 'working');
+  assert.equal(store.toDTO(store.getSession('ext-claude')!).liveSource, 'transcript');
+
+  foldClaude(
+    claudeSummary,
+    JSON.stringify({
+      type: 'assistant',
+      timestamp: later,
+      message: {
+        stop_reason: 'tool_use',
+        content: [{ type: 'tool_use', id: 'tu1', name: 'AskUserQuestion', input: { question: 'Proceed?' } }],
+      },
+    }),
+  );
+  sessions.applyTranscript({
+    sessionId: 'ext-claude',
+    agentKind: 'claude-code',
+    transcriptPath: '/ext-claude.jsonl',
+    summary: { ...claudeSummary },
+    offset: 2,
+    fileModifiedAt: later,
+  });
+  assert.equal(store.getSession('ext-claude')?.status, 'needs_permission');
+  assert.equal(store.getSession('ext-claude')?.attention?.reason, 'question');
+
+  foldClaude(
+    claudeSummary,
+    JSON.stringify({
+      type: 'assistant',
+      timestamp: evenLater,
+      message: { stop_reason: 'end_turn', content: [{ type: 'text', text: 'All tests pass.' }] },
+    }),
+  );
+  sessions.applyTranscript({
+    sessionId: 'ext-claude',
+    agentKind: 'claude-code',
+    transcriptPath: '/ext-claude.jsonl',
+    summary: { ...claudeSummary },
+    offset: 3,
+    fileModifiedAt: evenLater,
+  });
+  assert.equal(store.getSession('ext-claude')?.status, 'waiting');
+  assert.equal(store.getSession('ext-claude')?.unread, true);
+
+  // 2. Antigravity & Gemini transcript turn inference
+  const agySummary = emptySummary();
+  foldAntigravity(agySummary, JSON.stringify({ type: 'USER_INPUT', source: 'USER_EXPLICIT', created_at: now, content: 'Plan it' }));
+  assert.equal(agySummary.turn?.state, 'started');
+  foldAntigravity(agySummary, JSON.stringify({ type: 'PLANNER_RESPONSE', created_at: later, content: 'Here is the plan.' }));
+  assert.equal(agySummary.turn?.state, 'completed');
+
+  const gemSummary = emptySummary();
+  foldGemini(gemSummary, { type: 'user', timestamp: now, content: 'Check build' });
+  assert.equal(gemSummary.turn?.state, 'started');
+  foldGemini(gemSummary, { type: 'gemini', timestamp: later, content: 'Build is green.' });
+  assert.equal(gemSummary.turn?.state, 'completed');
+
+  // 3. Adapters accept X-AgentVan-External: 1 with terminalId: null
+  const uuid = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee';
+  assert.equal(
+    createCodexAdapter({ port: 4777 }).parseEvent(
+      { session_id: uuid, hook_event_name: 'UserPromptSubmit', cwd: PROJECT },
+      { 'x-agentvan-external': '1' },
+    )[0]?.terminalId,
+    null,
+  );
+  assert.equal(
+    createGeminiAdapter({ port: 4777, settingsDir: '/tmp' }).parseEvent(
+      { session_id: uuid, hook_event_name: 'BeforeAgent', cwd: PROJECT },
+      { 'x-agentvan-external': '1' },
+    )[0]?.terminalId,
+    null,
+  );
+  assert.equal(
+    createAntigravityAdapter({ port: 4777 }).parseEvent(
+      { conversationId: uuid, hookEventName: 'PreInvocation', cwd: PROJECT },
+      { 'x-agentvan-external': '1' },
+    )[0]?.terminalId,
+    null,
+  );
+
+  // 4. Internal summarizer cwd and chat-owned transcripts stay ended (never promoted to external live)
+  sessions.applyTranscript({
+    sessionId: 'internal-sum',
+    agentKind: 'claude-code',
+    transcriptPath: '/sum.jsonl',
+    summary: { ...emptySummary(), cwd: '/tmp/agentvan-home/tmp/summarizer', messageCount: 1, lastActivityAt: now, turn: { at: now, state: 'started' } },
+    offset: 1,
+    fileModifiedAt: now,
+  });
+  assert.equal(store.getSession('internal-sum')?.status, 'ended');
+
+  // 5. sweepExternal preserves sessions confirmed alive by process monitor
+  aliveId = 'ext-claude';
+  const old = new Date(Date.now() - 30 * 60_000).toISOString();
+  const row = store.getSession('ext-claude')!;
+  row.lastActivityAt = old;
+  row.summary!.lastActivityAt = old;
+  store.saveSession(row);
+  sessions.sweepExternal();
+  assert.equal(store.getSession('ext-claude')?.status, 'waiting');
+
+  // Turning off external monitoring immediately ends live external sessions.
+  monitoring = false;
+  sessions.setExternalMonitoringEnabled(false);
+  assert.equal(store.getSession('ext-claude')?.status, 'ended');
+});

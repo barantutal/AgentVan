@@ -1,7 +1,7 @@
 // Accept only display text and a navigation target from the panel. All menu
 // roles and callbacks are owned by the main process.
 function isRow(row) {
-  return row && ['terminal', 'chat', 'orchestration'].includes(row.kind)
+  return row && ['terminal', 'chat', 'orchestration', 'session'].includes(row.kind)
     && typeof row.id === 'string' && row.id.length > 0 && row.id.length <= 512
     && typeof row.waiting === 'boolean' && typeof row.label === 'string';
 }
