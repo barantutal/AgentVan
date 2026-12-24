@@ -75,6 +75,6 @@ export function useChatDraft(key?: string) {
     if (next.text !== value.text) void saved?.write(key, next.text);
     for (const listener of listeners) listener();
   }
-  return { ...value, setText: (text: string) => update({ ...value, text }),
+  return { ...value, setDraft: update, setText: (text: string) => update({ ...value, text }),
     setFiles: (files: DraftFile[]) => update({ ...value, files }), clear: () => update(empty) };
 }

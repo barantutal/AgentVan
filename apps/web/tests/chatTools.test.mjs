@@ -1,7 +1,33 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { contextWeight } from '@agentvan/shared';
-import { chatContextBanner, quoteText, matchesChat, mergeChatPage, fileMention, slashMention, messageKeys } from '../src/chatTools.ts';
+import { chatContextBanner, chatDrop, quoteText, matchesChat, mergeChatPage, fileMention, slashMention, messageKeys } from '../src/chatTools.ts';
+
+const folder = { kind: 'file', webkitGetAsEntry: () => ({ isDirectory: true }) };
+
+test('dropping folders inserts quoted references and keeps only regular files as attachments', () => {
+  const file = new File(['hello'], 'note.txt');
+  const drop = {
+    items: [{ kind: 'string' }, folder, { kind: 'file', webkitGetAsEntry: () => ({ isDirectory: false }) }, folder],
+    files: [new File([], 'My Project'), file, new File([], 'src')],
+  };
+  const result = chatDrop(drop, 'Review', f => '/work/' + f.name);
+  assert.equal(result.text, 'Review @"/work/My Project" @/work/src ');
+  assert.deepEqual(result.files, [file]);
+});
+
+test('folder drops require a real local path and respect the draft length limit', () => {
+  const drop = { items: [folder], files: [new File([], 'src')] };
+  assert.deepEqual(chatDrop(drop, '', () => '/src'), { text: '@/src ', files: [] });
+  assert.throws(() => chatDrop(drop, ''), /Paste its path/);
+  assert.throws(() => chatDrop(drop, '', () => ''), /Paste its path/);
+  assert.throws(() => chatDrop(drop, 'x'.repeat(64000), () => '/src'), /Shorten/);
+});
+
+test('ordinary file drops still work without directory metadata', () => {
+  const files = [new File(['hello'], 'note.txt')];
+  assert.deepEqual(chatDrop({ items: [{ kind: 'file' }], files }, 'draft'), { text: 'draft', files });
+});
 
 test('reply and activity identity survives prepending older turns and streaming edits', () => {
   const items = [{ turnKey: 'a' }, { text: 'first' }, { text: 'second' }, { turnKey: 'b' }, { text: 'live' }];

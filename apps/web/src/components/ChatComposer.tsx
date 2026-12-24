@@ -4,6 +4,7 @@ import {
 } from '@agentvan/shared';
 import { payload, readFiles } from './AnswerFiles.tsx';
 import { useChatDraft } from '../chatDrafts.ts';
+import { chatDrop } from '../chatTools.ts';
 import { api } from '../api.ts';
 import { Icon } from './Icon.tsx';
 
@@ -12,12 +13,18 @@ export function useAttachments(setError: (message: string) => void, id: string) 
   const { files, setFiles } = draft;
   const [reading, setReading] = useState(false);
   const picker = useRef<HTMLInputElement>(null);
-  async function add(list: FileList) {
-    if (!list.length || reading) return;
+  async function add(source: FileList | DataTransfer) {
+    if (reading) return;
     setReading(true);
     setError('');
     try {
-      setFiles([...files, ...await readFiles(files, list)]);
+      const incoming = 'items' in source
+        ? chatDrop(source, draft.text, window.agentvanDesktop?.pathForFile)
+        : { text: draft.text, files: source };
+      if (incoming.files.length) {
+        const added = await readFiles(files, incoming.files);
+        draft.setDraft({ text: incoming.text, files: [...files, ...added] });
+      } else if (incoming.text !== draft.text) draft.setText(incoming.text);
     } catch (e) { setError(e instanceof Error ? e.message : 'Could not read the selected file.'); }
     finally { setReading(false); }
   }
