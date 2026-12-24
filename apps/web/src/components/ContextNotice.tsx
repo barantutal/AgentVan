@@ -138,25 +138,29 @@ export function useFreshStart(session: SessionDTO, onSummary?: (content: Episode
 
 interface Props {
   session: SessionDTO;
-  /** `resume`: in the launcher, before resuming. `terminal`: above an open terminal that has been idle for a long time. */
-  variant: 'resume' | 'terminal';
+  /** `resume`: in the launcher, before resuming. `terminal`: above an open terminal. `chat`: above an open chat. */
+  variant: 'resume' | 'terminal' | 'chat';
   onDismiss?(): void;
-  /** Types the compact command into the open terminal; only in the terminal variant. Sending is left to the user. */
+  /** Overrides opening the terminal launcher when starting fresh from the summary (used in Chat). */
+  onSummary?(content: EpisodeContent): void;
+  /** Types or inserts the compact command; sending is left to the user. */
   onCompact?(command: string): void;
 }
 
-export function ContextNotice({ session, variant, onDismiss, onCompact }: Props) {
+export function ContextNotice({ session, variant, onDismiss, onSummary, onCompact }: Props) {
   const weight = useContextWeight(session);
-  const fresh = useFreshStart(session);
+  const fresh = useFreshStart(session, onSummary);
   if (!weight || weight.level === 'none') return null;
 
   const warn = weight.level === 'warn';
+  const isChat = variant === 'chat';
+  const unit = isChat ? 'chat' : 'session';
   const size = `about ${count(Math.round(weight.tokens / 1000) * 1000)} tokens`;
   const next = variant === 'resume' ? 'If you resume, your first message' : 'Your next message';
 
   const message = weight.cacheExpired
-    ? `This session carries ${size} of context and has been idle ${idleLabel(weight.idleMinutes)}; its cache has expired. ${next} will rewrite all of it.`
-    : `This session carries ${size} of context, reread on every message. Its cache is still valid; after an hour idle, all of it gets rewritten.`;
+    ? `This ${unit} carries ${size} of context and has been idle ${idleLabel(weight.idleMinutes)}; its cache has expired. ${next} will rewrite all of it.`
+    : `This ${unit} carries ${size} of context, reread on every message. Its cache is still valid; after an hour idle, all of it gets rewritten.`;
 
   return (
     <div
@@ -167,17 +171,17 @@ export function ContextNotice({ session, variant, onDismiss, onCompact }: Props)
     >
       <p>{message}</p>
       <p className="mt-1 text-muted">
-        Start a new session from the summary and work picks up from its open items without carrying this context.
+        Start a new {unit} from the summary and work picks up from its open items without carrying this context.
         {onCompact && (
           <>
             {' '}
-            If you're mid-task and want to stay in this session, <code>/compact</code> keeps more detail; it rewrites the
+            If you're mid-task and want to stay in this {unit}, <code>/compact</code> keeps more detail; it rewrites the
             whole context once, then every later message reads a smaller one.
           </>
         )}
       </p>
       {fresh.error && <p className="mt-1 text-error">{fresh.error}</p>}
-      <div className="mt-2 flex items-center gap-2">
+      <div className="mt-2 flex flex-wrap items-center gap-2">
         <button
           type="button"
           onClick={() => void fresh.start()}
@@ -188,16 +192,22 @@ export function ContextNotice({ session, variant, onDismiss, onCompact }: Props)
             ? 'Summarizing…'
             : fresh.phase === 'checking'
               ? 'Checking summary…'
-              : 'New session from summary'}
+              : isChat
+                ? 'New chat from summary'
+                : 'New session from summary'}
         </button>
         {onCompact && (
           <button
             type="button"
             onClick={() => onCompact(COMPACT_COMMAND)}
-            title="Types the command into the terminal prompt; you can edit it before pressing Enter."
+            title={
+              isChat
+                ? 'Fills the command into the message box; you can edit it before sending.'
+                : 'Types the command into the terminal prompt; you can edit it before pressing Enter.'
+            }
             className="rounded-md px-2 py-1 text-xs text-muted hover:bg-hover hover:text-text"
           >
-            Type <code>/compact</code>
+            {isChat ? 'Insert' : 'Type'} <code>/compact</code>
           </button>
         )}
         {onDismiss && (
@@ -207,7 +217,7 @@ export function ContextNotice({ session, variant, onDismiss, onCompact }: Props)
         )}
         {fresh.phase === 'summarizing' && (
           <span className="text-faint">
-            Summarizing the session
+            Summarizing the {unit}
             {fresh.model ? ` with ${MODEL_CHOICES.find((m) => m.value === fresh.model)?.label ?? fresh.model}` : ''}; this makes a
             model call.
           </span>
@@ -222,22 +232,25 @@ export const COMPACT_COMMAND = '/compact Keep open tasks, decisions made and cha
 
 interface CompactProps {
   weight: ContextWeight;
-  /** Types the command into the terminal prompt; sending is left to the user. */
+  variant?: 'terminal' | 'chat';
+  /** Types or inserts the command; sending is left to the user. */
   onCompact(command: string): void;
   onDismiss(): void;
 }
 
 /**
- * Compact suggestion: shown above the terminal when the turn is over, the cache is valid and the context is large.
+ * Compact suggestion: shown above the terminal or chat when the turn is over, the cache is valid and the context is large.
  * Once the cache expires, the resume warning takes its place. Design: docs/07-resume-warning.md, section 5.
  */
-export function CompactNotice({ weight, onCompact, onDismiss }: CompactProps) {
+export function CompactNotice({ weight, variant = 'terminal', onCompact, onDismiss }: CompactProps) {
   if (weight.compact === 'none') return null;
+  const isChat = variant === 'chat';
+  const unit = isChat ? 'chat' : 'session';
   const size = `about ${count(Math.round(weight.tokens / 1000) * 1000)} tokens`;
   const closing = weight.compact === 'closing';
   const message = closing
-    ? `This session carries ${size} of context and its cache expires in about ${weight.cacheMinutesLeft} ${weight.cacheMinutesLeft === 1 ? 'minute' : 'minutes'}. Compacting is cheap now; after expiry, the whole context gets rewritten.`
-    : `This session carries ${size} of context and the turn is over; a good moment to compact. Compacting is cheap while the cache is valid, and every later call reads a smaller context.`;
+    ? `This ${unit} carries ${size} of context and its cache expires in about ${weight.cacheMinutesLeft} ${weight.cacheMinutesLeft === 1 ? 'minute' : 'minutes'}. Compacting is cheap now; after expiry, the whole context gets rewritten.`
+    : `This ${unit} carries ${size} of context and the turn is over; a good moment to compact. Compacting is cheap while the cache is valid, and every later call reads a smaller context.`;
 
   return (
     <div
@@ -248,22 +261,26 @@ export function CompactNotice({ weight, onCompact, onDismiss }: CompactProps) {
     >
       <p>{message}</p>
       <p className="mt-1 text-muted">
-        If you're mid-task, wait; compacting drops details. If the next task is unrelated, start a new session instead.
+        If you're mid-task, wait; compacting drops details. If the next task is unrelated, start a new {unit} instead.
         {!closing && ` The cache expires after ${CACHE_TTL_MINUTES} minutes idle.`}
       </p>
-      <div className="mt-2 flex items-center gap-2">
+      <div className="mt-2 flex flex-wrap items-center gap-2">
         <button
           type="button"
           onClick={() => onCompact(COMPACT_COMMAND)}
-          title="Types the command into the terminal prompt; you can edit it before pressing Enter."
+          title={
+            isChat
+              ? 'Fills the command into the message box; you can edit it before sending.'
+              : 'Types the command into the terminal prompt; you can edit it before pressing Enter.'
+          }
           className="rounded-md border border-border bg-panel px-2.5 py-1 text-xs font-medium text-text hover:bg-hover"
         >
-          Type <code>/compact</code>
+          {isChat ? 'Insert' : 'Type'} <code>/compact</code>
         </button>
         <button type="button" onClick={onDismiss} className="rounded-md px-2 py-1 text-xs text-muted hover:bg-hover hover:text-text">
           Hide
         </button>
-        <span className="text-faint">The command is typed, not sent.</span>
+        <span className="text-faint">{isChat ? 'The command is added to the message box, not sent.' : 'The command is typed, not sent.'}</span>
       </div>
     </div>
   );
