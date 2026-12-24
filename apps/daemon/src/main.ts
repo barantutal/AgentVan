@@ -18,7 +18,6 @@ import { loadConfig } from './config.ts';
 import { openDb } from './db.ts';
 import fs from 'node:fs';
 import { EpisodeService } from './episodes.ts';
-import { Extractor } from './extractor.ts';
 import { Indexer } from './indexer.ts';
 import { IntegrationAccounts } from './integrations/accounts.ts';
 import { McpServer } from './mcp.ts';
@@ -62,10 +61,7 @@ async function main() {
   activity.prune();
   activity.bindSessions(sessions);
   const settings = new Settings(db, process.env, undefined, {
-    summaryAuto: config.summaries.auto,
     summaryModel: config.summaries.model === 'haiku' ? '' : config.summaries.model,
-    summaryIdleMinutes: config.summaries.idleMinutes,
-    memoryAutoExtract: config.extraction.auto,
   });
 
   const mcpConfigPath = path.join(config.home, 'mcp-memory.json');
@@ -143,7 +139,7 @@ async function main() {
     },
   };
 
-  // Summarization & memory extraction work with any installed supported CLI (Claude Code, Codex, Gemini, or Antigravity).
+  // Summarization works with any installed supported CLI (Claude Code, Codex, Gemini, or Antigravity).
   const summarizerCwd = path.join(config.home, 'tmp', 'summarizer');
   const summarizerRunners: Partial<Record<'claude-code' | 'codex' | 'gemini' | 'antigravity', LlmRunner>> = {};
   if (detected.bin) summarizerRunners['claude-code'] = new ClaudeCliRunner(detected.bin, config.summaries.model, summarizerCwd);
@@ -160,29 +156,9 @@ async function main() {
   });
   const memory = new MemoryStore(config.memoryDir);
   const memoryApprovalMode = () => settings.get().memoryApprovalMode;
-  const extractor = new Extractor(summarizer, memory, memoryApprovalMode);
-  const episodes = new EpisodeService(
-    db,
-    store,
-    search,
-    adapters,
-    memory,
-    summarizer,
-    () => {
-      const current = settings.get();
-      return {
-        auto: current.summaryAuto,
-        model: summarizer.model,
-        idleMinutes: current.summaryIdleMinutes,
-        minUserMessages: config.summaries.minUserMessages,
-      };
-    },
-    extractor,
-    () => settings.get().memoryAutoExtract,
-  );
+  const episodes = new EpisodeService(db, store, search, adapters, memory, summarizer);
   const memoryChanged = () => store.emit('change', { type: 'memory' });
   const mcp = new McpServer(memory, db, '1.4.0', memoryChanged, memoryApprovalMode);
-  sessions.onEnded = (id) => episodes.onSessionEnded(id);
 
   const notifier = new Notifier(store, settings);
   sessions.onEvent = (prev, row, event) => notifier.sessionEvent(prev, row, event);
@@ -277,11 +253,9 @@ async function main() {
   }, RECONCILE_MS);
   const sweepTimer = setInterval(() => {
     sessions.sweepExternal();
-    episodes.sweep();
     activity.prune();
   }, SWEEP_MS);
 
-  const currentSettings = settings.get();
   const base = `http://${config.host}:${config.dev ? 5173 : config.port}`;
   console.log('');
   console.log(`  AgentVan is running${detected.version ? ` · ${detected.version}` : ''}`);
@@ -291,14 +265,10 @@ async function main() {
     `  Summaries: ${
       !summarizer.available
         ? 'off (no supported CLI found)'
-        : currentSettings.summaryAuto
-          ? `automatic · ${summarizer.activeProvider} (${summarizer.model})`
-          : `manual only · ${summarizer.activeProvider} (${summarizer.model})`
+        : `manual only · ${summarizer.activeProvider} (${summarizer.model})`
     }`,
   );
-  console.log(
-    `  Memory:    ${config.memoryDir}${summarizer.available && currentSettings.memoryAutoExtract ? ' · extracting proposals from summaries' : ''}`,
-  );
+  console.log(`  Memory:    ${config.memoryDir}`);
   console.log('');
 
   let stopping = false;

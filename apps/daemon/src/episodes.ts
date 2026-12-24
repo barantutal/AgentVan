@@ -7,13 +7,10 @@ import type {
   TranscriptItem,
 } from '@agentvan/shared';
 import type { AgentAdapter } from './adapters/types.ts';
-import type { SummaryConfig } from './config.ts';
 import type { DB } from './db.ts';
 import { type MemoryStore, slugify } from './memory-store.ts';
 import type { SearchIndex } from './search.ts';
 import { type Store, toSessionDTO } from './store.ts';
-import type { Extractor } from './extractor.ts';
-import { extractConversationTurns } from './review-evidence.ts';
 import {
   buildChunks,
   buildPrompt,
@@ -23,11 +20,6 @@ import {
   SYSTEM_PROMPT,
 } from './summarizer.ts';
 import { nowIso } from './util.ts';
-
-const MAX_ATTEMPTS = 3;
-const RETRY_BACKOFF_MS = 10 * 60 * 1000;
-/** How long to wait after a session ends for the transcript to be written to disk and indexed */
-const SETTLE_MS = 8_000;
 
 interface Row {
   session_id: string;
@@ -69,9 +61,7 @@ const isConversational = (item: TranscriptItem) => item.kind === 'user' || item.
  * Session summaries (episodes). Decisions: docs/02-memory-format.md M5 and
  * docs/04-session-summary.md.
  *
- * - Summaries are written automatically without review; they are not injected into sessions.
- * - History is not scanned automatically: only sessions with activity after the feature
- *   was enabled are summarized. Older ones must be requested by hand.
+ * - Summaries are written on request without review; they are not injected into sessions.
  * - Calls run one at a time; only one summarization runs at once.
  */
 export class EpisodeService {
@@ -85,10 +75,6 @@ export class EpisodeService {
   private running: string | null = null;
   private abort: AbortController | null = null;
   private stopped = false;
-  private readonly since: string;
-
-  private readonly getConfig: () => SummaryConfig;
-
   constructor(
     private readonly db: DB,
     private readonly store: Store,
@@ -96,23 +82,7 @@ export class EpisodeService {
     private readonly adapters: Map<string, AgentAdapter>,
     private readonly memory: MemoryStore,
     private readonly summarizer: LlmRunner | null,
-    config: SummaryConfig | (() => SummaryConfig),
-    /** If given, memory proposals are extracted after every successful summary */
-    private readonly extractor: Extractor | null = null,
-    /** Dynamic gate for automatic proposal extraction after each summary */
-    private readonly extractEnabled: () => boolean = () => true,
-  ) {
-    this.getConfig = typeof config === 'function' ? config : () => config;
-    const existing = db.prepare("SELECT value FROM meta WHERE key = 'summaries_since'").get() as
-      | { value: string }
-      | undefined;
-    if (existing) {
-      this.since = existing.value;
-    } else {
-      this.since = nowIso();
-      db.prepare("INSERT INTO meta (key, value) VALUES ('summaries_since', ?)").run(this.since);
-    }
-  }
+  ) {}
 
   get enabled(): boolean {
     return this.summarizer !== null && this.summarizer.available !== false;
@@ -165,7 +135,7 @@ export class EpisodeService {
   get(sessionId: string): EpisodeResponse {
     const row = this.row(sessionId);
     const info = this.info(sessionId, row);
-    const eligibility = this.eligibility(sessionId, 1);
+    const eligibility = this.eligibility(sessionId);
     const episode: EpisodeDTO | null = info
       ? {
           ...info,
@@ -183,7 +153,7 @@ export class EpisodeService {
   }
 
   /** Returns why the session cannot be summarized, or null if it can. */
-  private eligibility(sessionId: string, minUserMessages: number): string | null {
+  private eligibility(sessionId: string): string | null {
     if (!this.enabled) {
       return 'Summaries are off: no supported coding agent CLI (claude, codex, gemini, or agy) is installed for the selected summarizer.';
     }
@@ -191,8 +161,8 @@ export class EpisodeService {
     if (!session) return 'Session not found.';
     if (!session.transcriptPath) return 'This session has no transcript.';
     if (!this.adapters.has(session.agentKind)) return 'No adapter for this agent.';
-    if (this.search.counts(sessionId).user < minUserMessages) {
-      return minUserMessages <= 1 ? 'The session has no messages to summarize.' : 'The session is too short to summarize.';
+    if (this.search.counts(sessionId).user < 1) {
+      return 'The session has no messages to summarize.';
     }
     return null;
   }
@@ -205,7 +175,7 @@ export class EpisodeService {
    * summary from another model is rewritten from scratch.
    */
   request(sessionId: string, model?: string, effort?: string): { ok: boolean; reason: string | null } {
-    const reason = this.eligibility(sessionId, 1);
+    const reason = this.eligibility(sessionId);
     if (reason) return { ok: false, reason };
     const runningSame = this.running === sessionId && this.runningModel === model;
     if (model && !runningSame) this.models.set(sessionId, { model, effort });
@@ -213,54 +183,6 @@ export class EpisodeService {
     const rerun = Boolean(model && this.running === sessionId && !runningSame);
     this.enqueue(sessionId, rerun);
     return { ok: true, reason: null };
-  }
-
-  /** Session ended: wait for the transcript to settle, then consider summarizing. */
-  onSessionEnded(sessionId: string): void {
-    if (!this.getConfig().auto || !this.enabled || this.stopped) return;
-    const timer = setTimeout(() => {
-      this.timers.delete(timer);
-      this.consider(sessionId);
-    }, SETTLE_MS + 1_000);
-    timer.unref();
-    this.timers.add(timer);
-  }
-
-  /** Periodic sweep: sessions that ended or have been idle for a while. */
-  sweep(): void {
-    if (!this.getConfig().auto || !this.enabled || this.stopped) return;
-    for (const row of this.store.listSessions()) this.consider(row.id);
-  }
-
-  private consider(sessionId: string): void {
-    if (this.queued.has(sessionId) || this.running === sessionId) return;
-    const cfg = this.getConfig();
-    if (!cfg.auto) return;
-    const session = this.store.getSession(sessionId);
-    if (!session) return;
-    const dto = toSessionDTO(session);
-
-    // History is not scanned automatically.
-    const last = dto.lastActivityAt ?? '';
-    if (last < this.since) return;
-
-    const idleMs = Date.now() - Date.parse(last);
-    const ended = dto.status === 'ended';
-    if (ended ? idleMs < SETTLE_MS : idleMs < cfg.idleMinutes * 60_000) return;
-    if (dto.status === 'working' || dto.status === 'starting') return;
-
-    if (this.eligibility(sessionId, cfg.minUserMessages)) return;
-
-    const episode = this.row(sessionId);
-    if (episode) {
-      const fresh = this.search.counts(sessionId).conversational <= episode.summarized_messages;
-      if (episode.status === 'ready' && fresh) return;
-      if (episode.status === 'failed') {
-        if (episode.attempts >= MAX_ATTEMPTS) return;
-        if (Date.now() - Date.parse(episode.updated_at) < RETRY_BACKOFF_MS * episode.attempts) return;
-      }
-    }
-    this.enqueue(sessionId);
   }
 
   // --- queue ---
@@ -449,24 +371,6 @@ export class EpisodeService {
         cost,
         at,
       });
-
-    // Once the summary is complete, extract memory proposals from the part read in this run.
-    // An extraction failure does not fail the summary.
-    if (this.extractor && this.extractEnabled() && !built.truncated) {
-      try {
-        await this.extractor.extract({
-          sessionId,
-          agentKind: session.agentKind,
-          project: dto.cwd ? (existing?.project ?? project) : null,
-          episode: content,
-          userMessages: fresh.flatMap((item) => (item.kind === 'user' ? [item.text] : [])),
-          conversationTurns: extractConversationTurns(fresh, sessionId),
-          signal: this.abort.signal,
-        });
-      } catch (err) {
-        console.error(`[extractor] ${sessionId.slice(0, 8)}:`, err instanceof Error ? err.message : err);
-      }
-    }
 
     // If it stopped short at the chunk limit, continue right away.
     if (built.truncated && !this.stopped) {

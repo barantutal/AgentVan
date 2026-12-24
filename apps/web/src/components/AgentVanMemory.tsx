@@ -174,7 +174,7 @@ export function AgentVanMemorySections({ terms }: { terms: string[] }) {
       <div className="px-1 pb-2"><ReviewButton records={groups.inbox} /></div>
       {groups.inbox.length === 0 && (
         <p className="px-3 py-1 text-xs text-muted">
-          {terms.length ? 'No matching proposals.' : 'No pending proposals. Proposals come from session summaries and agents.'}
+          {terms.length ? 'No matching proposals.' : 'No pending proposals.'}
         </p>
       )}
       {groups.inbox.length > 1 && <BulkActions records={groups.inbox} className="px-1 pb-2" />}
@@ -709,7 +709,7 @@ export function AgentVanOverview() {
         </button>
       </div>
       <p className="mt-1 text-xs text-muted">
-        Proposals from session summaries and agents wait here for your approval. Agents can only search the ones you
+        Agent proposals wait here for your approval. Agents can only search the ones you
         approve.
       </p>
       <dl className="mt-3 grid grid-cols-[auto_1fr] gap-x-4 gap-y-1 text-xs">

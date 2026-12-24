@@ -39,7 +39,7 @@
 | --- | --- |
 | **Multi-agent workspace** | Run Claude Code, Codex, Gemini CLI and Antigravity CLI side by side in persistent `tmux` terminals, or switch to structured project chats. |
 | **Worktrees & orchestration** | Coordinate parallel agents across isolated Git worktrees, search past sessions and review diffs before applying changes. |
-| **Context & local memory** | Inspect token growth and cache rewrites per turn, and approve extracted project rules stored locally on your machine. |
+| **Context & local memory** | Inspect token growth and cache rewrites per turn, and approve agent-proposed project rules stored locally on your machine. |
 | **Private mobile companion** | Reply to shared chats, approve commands and review Git diffs from iPhone, iPad or a mobile browser over Tailscale. |
 | **[Desktop machines](docs/guide.md#desktop-machines)** | Pair another computer over Tailscale, search shared chats and start or continue work on its host from the desktop app. |
 | **[Cross-machine handoff](docs/guide.md#cross-machine-handoff)** | From desktop or the [native mobile apps](docs/20-mobile-apps.md#hand-off-a-chat-from-your-phone), continue a chat on another computer with an editable message and optional reviewed Git changes. Choose the destination folder, agent and model. |
@@ -62,7 +62,7 @@
 <p align="center">
   <img src="docs/assets/memory-approval.png" width="900" alt="AgentVan Memory review queue for approving local rules">
   <br>
-  <sub><strong>Local Memory</strong> — Review and approve rules extracted from session summaries before they are saved locally.</sub>
+  <sub><strong>Local Memory</strong> — Review and approve rules proposed by agents before they are saved locally.</sub>
 </p>
 </details>
 

@@ -6,10 +6,8 @@ import path from 'node:path';
 import { test } from 'node:test';
 import type { AgentVanMemoryDTO, EpisodeContent } from '@agentvan/shared';
 import { openDb } from './db.ts';
-import { buildExtractionPrompt, Extractor, normalizeProposals } from './extractor.ts';
 import { type McpContext, McpServer } from './mcp.ts';
 import { MemoryError, MemoryStore, type ProposeInput, renderMemory, searchMemories } from './memory-store.ts';
-import { type LlmRequest, type LlmResult, type LlmRunner, MASK } from './summarizer.ts';
 
 async function fixture() {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agentvan-mem-'));
@@ -216,74 +214,8 @@ test('search: name matches rank first, Turkish suffixes and letter differences a
   assert.deepEqual(searchMemories(records, 'olmayan'), []);
 });
 
-// --- extraction ---
-
-class FakeRunner implements LlmRunner {
-  readonly model = 'fake';
-  readonly requests: LlmRequest[] = [];
-  next: unknown = { proposals: [] };
-  async run(request: LlmRequest): Promise<LlmResult> {
-    this.requests.push(request);
-    return { content: this.next, costUsd: 0 };
-  }
-}
-
 const EPISODE: EpisodeContent = { title: 'Test setup', goal: 'Fix the tests', done: [], decisions: ['No mocks'], open: [], files: [] };
 const raw = (over: object = {}) => ({ name: 'Tests Use Real DB', scope: 'project', type: 'feedback', description: 'Tests run against a real database', body: 'No mocks.\n\n**Why:** a mock missed a bug', reason: 'Correction', quote: 'do not mock, use the real db', ...over });
-
-test('extraction validation: name becomes kebab-case, made-up quotes are dropped, invalid types and extras are removed', () => {
-  const messages = ['Please do not  Mock, use the real DB instead.'];
-  const out = normalizeProposals(
-    { proposals: [raw(), raw({ name: 'x2', quote: 'I never said this though' }), raw({ name: 'x3', type: 'episode' }), raw({ name: 'x4', body: 'api_key=abcdef123456' }), raw({ name: 'x5' })] },
-    messages,
-  );
-  assert.deepEqual(out.map((p) => p.name), ['tests-use-real-db', 'x2', 'x4']);
-  assert.equal(out[0]?.quote, 'do not mock, use the real db', 'case and whitespace differences are accepted');
-  assert.equal(out[1]?.quote, '', 'a quote not found in the messages does not count as evidence');
-  assert.equal(out[2]?.body, `api_key=${MASK}`);
-  assert.deepEqual(normalizeProposals({ proposals: 'not a list' }, messages), []);
-});
-
-test('extraction prompt: known records are included; over budget the newest messages are kept and this is stated', () => {
-  const messages = Array.from({ length: 30 }, (_, i) => `message ${i} ${'x'.repeat(1400)}`);
-  const prompt = buildExtractionPrompt(EPISODE, messages, { active: ['- a [user, global]: A'], pending: [], rejected: ['- r [feedback, project]: R'] });
-  assert.ok(prompt.includes('earliest messages are omitted'));
-  assert.ok(prompt.includes('message 29') && !prompt.includes('message 0 '));
-  assert.ok(prompt.includes('<existing_memories>\n- a [user, global]: A') && prompt.includes('<pending_review>\n(none)'));
-  assert.ok(prompt.includes('<previously_rejected>\n- r [feedback, project]: R'));
-});
-
-test('extraction: proposals are written to the queue; rejected ones and project proposals without a known project are skipped', async () => {
-  const f = await fixture();
-  const runner = new FakeRunner();
-  const extractor = new Extractor(runner, f.memory);
-  const input = { sessionId: 's1', agentKind: 'claude-code', project: f.project, episode: EPISODE, userMessages: ['do not mock, use the real db for this'] };
-
-  assert.equal(await extractor.extract({ ...input, userMessages: [] }), 0);
-  assert.equal(runner.requests.length, 0, 'no user messages, no model call');
-
-  runner.next = { proposals: [raw(), raw({ name: 'general-preference', scope: 'global', type: 'user' })] };
-  assert.equal(await extractor.extract(input), 2);
-  const inbox = f.memory.list().filter((r) => r.status === 'inbox');
-  assert.deepEqual(inbox.map((r) => [r.scope, r.name, r.source, r.proposal?.proposedBy]), [
-    ['global', 'general-preference', 'extracted', 'extractor'],
-    ['app', 'tests-use-real-db', 'extracted', 'extractor'],
-  ]);
-  assert.deepEqual(inbox[1]?.proposal?.evidence, [{ sessionId: 's1', quote: 'do not mock, use the real db' }]);
-
-  // On the second run the model sees the pending ones; the same proposal is not written again.
-  assert.equal(await extractor.extract(input), 0);
-  assert.ok(runner.requests[1]?.prompt.includes('<pending_review>\n- general-preference [user, global]'));
-
-  await f.memory.reject('projects/app/inbox/tests-use-real-db');
-  assert.equal(await extractor.extract(input), 0);
-  assert.ok(runner.requests[2]?.prompt.includes('<previously_rejected>\n- tests-use-real-db'));
-
-  // A session with no known project can only write global proposals.
-  runner.next = { proposals: [raw({ name: 'new-project-rule' })] };
-  assert.equal(await extractor.extract({ ...input, project: null }), 0);
-});
-
 // --- MCP ---
 
 async function mcpFixture(approvalPolicy: () => boolean | 'always' | 'confident' | 'auto' = () => true) {
@@ -459,21 +391,6 @@ test('store apply and proposeArchive: direct writes clear superseded inbox items
   assert.deepEqual(names(f.memory.list(), 'archive'), ['direct-rule']);
 });
 
-test('extraction with approval disabled writes directly to active memory while still skipping previously rejected names', async () => {
-  const f = await fixture();
-  const runner = new FakeRunner();
-  const extractor = new Extractor(runner, f.memory, () => false);
-  await f.memory.propose(proposal({ name: 'already-rejected' }));
-  await f.memory.reject('projects/app/inbox/already-rejected');
-
-  runner.next = { proposals: [raw(), raw({ name: 'already-rejected' })] };
-  const input = { sessionId: 's1', agentKind: 'claude-code', project: f.project, episode: EPISODE, userMessages: ['do not mock, use the real db'] };
-  assert.equal(await extractor.extract(input), 1);
-  assert.deepEqual(names(f.memory.list(), 'active'), ['tests-use-real-db']);
-  assert.deepEqual(names(f.memory.list(), 'inbox'), []);
-  assert.deepEqual(names(f.memory.list(), 'rejected'), ['already-rejected']);
-});
-
 test('MCP memory_delete and approval toggle: queued when approval is on, immediate add/edit/delete when approval is off', async () => {
   let requireApproval = true;
   const f = await mcpFixture(() => requireApproval);
@@ -521,83 +438,6 @@ test('MCP memory_delete and approval toggle: queued when approval is on, immedia
   assert.ok(deleted.text.includes('Archived "instant-rule" (project scope)'));
   assert.equal((await f.call('memory_get', { name: 'instant-rule' })).isError, true, 'archived entry is no longer active');
   assert.equal(f.memory.get('projects/app/archive/instant-rule')?.status, 'archive');
-});
-
-test('confident approval mode: extractor auto-applies high-confidence confirmed facts and queues risky/uncertain items', async () => {
-  const f = await fixture();
-  const runner = new FakeRunner();
-  const extractor = new Extractor(runner, f.memory, () => 'confident');
-  await f.memory.create('app', { name: 'existing-rule', type: 'project', description: 'Existing', body: 'Original.\n\n**Why:** init' });
-
-  runner.next = {
-    proposals: [
-      // 1. High-confidence global user fact confirmed by short Q&A reply ("var") -> auto-applies
-      raw({
-        name: 'apple-dev-account',
-        scope: 'global',
-        type: 'user',
-        description: 'User has a paid Apple Developer account',
-        body: 'User has a paid Apple Developer account.',
-        quote: 'var',
-        confidence: 'high',
-      }),
-      // 2. Medium-confidence project proposal -> queued
-      raw({
-        name: 'uncertain-pref',
-        scope: 'project',
-        type: 'feedback',
-        quote: 'do not mock, use the real db',
-        confidence: 'medium',
-      }),
-      // 3. Global behavioral feedback rule even with high confidence -> queued
-      raw({
-        name: 'global-behavior-rule',
-        scope: 'global',
-        type: 'feedback',
-        quote: 'do not mock, use the real db',
-        confidence: 'high',
-      }),
-    ],
-  };
-
-  const count = await extractor.extract({
-    sessionId: 's-qa',
-    agentKind: 'claude-code',
-    project: f.project,
-    episode: EPISODE,
-    userMessages: ['var', 'do not mock, use the real db please'],
-    conversationTurns: [
-      { assistant: 'Ücretli Apple Developer hesabın var mı?', user: 'var', sessionId: 's-qa' },
-      { user: 'do not mock, use the real db please', sessionId: 's-qa' },
-    ],
-  });
-  assert.equal(count, 3);
-  assert.ok(f.memory.get('global/active/apple-dev-account'), 'short Q&A confirmed global user fact auto-applies');
-  assert.ok(f.memory.get('projects/app/inbox/uncertain-pref'), 'medium confidence waits in inbox');
-  assert.ok(f.memory.get('global/inbox/global-behavior-rule'), 'global feedback rule waits in inbox');
-
-  // Updates to an existing active entry also wait in inbox even if confidence is high.
-  runner.next = {
-    proposals: [
-      raw({
-        name: 'existing-rule',
-        scope: 'project',
-        type: 'project',
-        description: 'Updated',
-        body: 'Changed.\n\n**Why:** new',
-        quote: 'do not mock, use the real db',
-        confidence: 'high',
-      }),
-    ],
-  };
-  await extractor.extract({
-    sessionId: 's-qa2',
-    agentKind: 'claude-code',
-    project: f.project,
-    episode: EPISODE,
-    userMessages: ['do not mock, use the real db please'],
-  });
-  assert.ok(f.memory.get('projects/app/inbox/existing-rule'), 'updates to existing active entry still queue for review');
 });
 
 test('confident approval mode: MCP memory_propose auto-applies confirmed low-risk entries and queues updates, deletes and global rules', async () => {

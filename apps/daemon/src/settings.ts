@@ -11,9 +11,6 @@ import {
   DEFAULT_LAUNCH_PERMISSION_MODE,
   DEFAULT_LAUNCH_PROFILE,
   DEFAULT_MEMORY_APPROVAL_MODE,
-  DEFAULT_MEMORY_AUTO_EXTRACT,
-  DEFAULT_SUMMARY_AUTO,
-  DEFAULT_SUMMARY_IDLE_MINUTES,
   DEFAULT_SUMMARY_MODEL,
   DEFAULT_SUMMARY_PROVIDER,
   LAUNCH_AGENTS,
@@ -25,11 +22,9 @@ import {
   EFFORT_CHOICES,
   type GeminiApiKeySource,
   MAX_ACTIVE_TAB_WINDOW_MINUTES,
-  MAX_SUMMARY_IDLE_MINUTES,
   MEMORY_APPROVAL_MODES,
   type MemoryApprovalMode,
   MIN_ACTIVE_TAB_WINDOW_MINUTES,
-  MIN_SUMMARY_IDLE_MINUTES,
   MODEL_CHOICES,
   SUMMARY_PROVIDERS,
   type SummaryProvider,
@@ -48,11 +43,8 @@ const KEY = {
   notifyDone: 'setting:notify_done',
   memoryRequireApproval: 'setting:memory_require_approval',
   memoryApprovalMode: 'setting:memory_approval_mode',
-  summaryAuto: 'setting:summary_auto',
   summaryProvider: 'setting:summary_provider',
   summaryModel: 'setting:summary_model',
-  summaryIdleMinutes: 'setting:summary_idle_minutes',
-  memoryAutoExtract: 'setting:memory_auto_extract',
   activeTabWindowMinutes: 'setting:active_tab_window_minutes',
   geminiApiKey: 'setting:gemini_api_key',
   launchSurface: 'setting:launch_surface',
@@ -77,7 +69,7 @@ const LAUNCH_CHOICES = {
 type LaunchKey = keyof typeof LAUNCH_CHOICES;
 const LAUNCH_KEYS = Object.keys(LAUNCH_CHOICES) as LaunchKey[];
 
-const FLAGS = ['notifyAttention', 'notifyDone', 'memoryRequireApproval', 'summaryAuto', 'memoryAutoExtract'] as const;
+const FLAGS = ['notifyAttention', 'notifyDone', 'memoryRequireApproval'] as const;
 
 export class SettingsError extends Error {}
 
@@ -95,14 +87,6 @@ export function isMemoryApprovalMode(value: unknown): value is MemoryApprovalMod
 }
 export function isSummaryModel(value: unknown): value is string {
   return typeof value === 'string' && value.trim().length <= 120 && !/[\r\n\0]/.test(value);
-}
-export function isSummaryIdleMinutes(value: unknown): value is number {
-  return (
-    typeof value === 'number' &&
-    Number.isInteger(value) &&
-    value >= MIN_SUMMARY_IDLE_MINUTES &&
-    value <= MAX_SUMMARY_IDLE_MINUTES
-  );
 }
 export function isActiveTabWindowMinutes(value: unknown): value is number {
   return (
@@ -141,10 +125,7 @@ export function maskApiKey(key: string): string {
 }
 
 export interface SettingsDefaults {
-  summaryAuto?: boolean;
   summaryModel?: string;
-  summaryIdleMinutes?: number;
-  memoryAutoExtract?: boolean;
 }
 
 export class Settings {
@@ -199,19 +180,12 @@ export class Settings {
     const effort = this.read(KEY.handoffEffort);
     const rawWindow = this.read(KEY.activeTabWindowMinutes);
     const parsedWindow = rawWindow !== null && /^\d+$/.test(rawWindow) ? Number(rawWindow) : null;
-    const rawIdle = this.read(KEY.summaryIdleMinutes);
-    const parsedIdle = rawIdle !== null && /^\d+$/.test(rawIdle) ? Number(rawIdle) : null;
     const rawProvider = this.read(KEY.summaryProvider);
     const rawSummaryModel = this.read(KEY.summaryModel);
-    const defaultSummaryAuto = this.defaults.summaryAuto ?? DEFAULT_SUMMARY_AUTO;
-    const defaultSummaryIdle = isSummaryIdleMinutes(this.defaults.summaryIdleMinutes)
-      ? this.defaults.summaryIdleMinutes
-      : DEFAULT_SUMMARY_IDLE_MINUTES;
     const defaultSummaryModel =
       typeof this.defaults.summaryModel === 'string' && isSummaryModel(this.defaults.summaryModel)
         ? this.defaults.summaryModel.trim()
         : DEFAULT_SUMMARY_MODEL;
-    const defaultAutoExtract = this.defaults.memoryAutoExtract ?? DEFAULT_MEMORY_AUTO_EXTRACT;
     const gemini = this.resolveGeminiApiKey();
     const rawApprovalMode = this.read(KEY.memoryApprovalMode);
     const legacyRequireApproval = this.flag('memoryRequireApproval', true);
@@ -228,11 +202,8 @@ export class Settings {
       notifyDone: this.flag('notifyDone', true),
       memoryRequireApproval: memoryApprovalMode !== 'auto',
       memoryApprovalMode,
-      summaryAuto: this.flag('summaryAuto', defaultSummaryAuto),
       summaryProvider: isSummaryProvider(rawProvider) ? rawProvider : DEFAULT_SUMMARY_PROVIDER,
       summaryModel: rawSummaryModel !== null && isSummaryModel(rawSummaryModel) ? rawSummaryModel.trim() : defaultSummaryModel,
-      summaryIdleMinutes: isSummaryIdleMinutes(parsedIdle) ? parsedIdle : defaultSummaryIdle,
-      memoryAutoExtract: this.flag('memoryAutoExtract', defaultAutoExtract),
       activeTabWindowMinutes: isActiveTabWindowMinutes(parsedWindow) ? parsedWindow : DEFAULT_ACTIVE_TAB_WINDOW_MINUTES,
       launchSurface: this.launch('launchSurface', 'chat'),
       launchAgent: this.launch('launchAgent', DEFAULT_LAUNCH_AGENT),
@@ -262,11 +233,6 @@ export class Settings {
     }
     if (change.summaryModel !== undefined && !isSummaryModel(change.summaryModel)) {
       throw new SettingsError('Invalid summary model.');
-    }
-    if (change.summaryIdleMinutes !== undefined && !isSummaryIdleMinutes(change.summaryIdleMinutes)) {
-      throw new SettingsError(
-        `summaryIdleMinutes must be a whole number between ${MIN_SUMMARY_IDLE_MINUTES} and ${MAX_SUMMARY_IDLE_MINUTES}.`,
-      );
     }
     if (change.activeTabWindowMinutes !== undefined && !isActiveTabWindowMinutes(change.activeTabWindowMinutes)) {
       throw new SettingsError(
@@ -302,9 +268,6 @@ export class Settings {
     }
     if (typeof change.summaryProvider === 'string') write.run(KEY.summaryProvider, change.summaryProvider);
     if (typeof change.summaryModel === 'string') write.run(KEY.summaryModel, change.summaryModel.trim());
-    if (typeof change.summaryIdleMinutes === 'number') {
-      write.run(KEY.summaryIdleMinutes, String(change.summaryIdleMinutes));
-    }
     if (typeof change.activeTabWindowMinutes === 'number') {
       write.run(KEY.activeTabWindowMinutes, String(change.activeTabWindowMinutes));
     }

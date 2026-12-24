@@ -171,7 +171,7 @@ Optional **Connected accounts** (**Settings → Integrations → Connected accou
 
 ## Chat
 
-Run `npm run desktop:preview` to try this checkout alongside a running installation. It opens Electron on local port 4787 with a separate `~/.agentvan-chat-preview` profile and tmux socket. Automatic summaries and extraction start disabled. Both installations still use the same local CLI accounts, native transcripts and project files.
+Run `npm run desktop:preview` to try this checkout alongside a running installation. It opens Electron on local port 4787 with a separate `~/.agentvan-chat-preview` profile and tmux socket. Both installations still use the same local CLI accounts, native transcripts and project files.
 
 In **Sessions**, choose **New session** to open the terminal launcher. In **Chats**, **+** opens a new chat. To change how an empty workspace opens, use **Settings → Agents → New session defaults → Open new sessions in**. Existing chats, terminals and outstanding approvals stay in place.
 
@@ -264,11 +264,11 @@ AgentVan prepares the draft locally from the first and latest requests, recent c
 
 The draft omits tool calls and outputs, clips long messages, and masks recognized secrets. Check for private text and filenames before sharing it with a different provider. The new agent receives the edited prompt and has its own session history and permissions.
 
-### Automatic Summaries
+### Session summaries
 
-AgentVan summarizes completed and idle sessions, saves the result under `~/.agentvan/memory/projects/<project>/episodes/`, and displays it above the transcript. The summary covers goals, decisions, completed work and open items. AgentVan excludes raw tool outputs and masks recognized secrets.
+When you request a summary, AgentVan saves the result under `~/.agentvan/memory/projects/<project>/episodes/`, and displays it above the transcript. The summary covers goals, decisions, completed work and open items. AgentVan excludes raw tool outputs and masks recognized secrets.
 
-In **Settings → Memory & Summaries**, choose Claude Code, Codex, Gemini CLI or Antigravity and a model. Set the idle delay (15 minutes by default) and choose whether to extract memory proposals. You can still request a summary manually when automatic summaries are off.
+In **Settings → Memory & Summaries**, choose Claude Code, Codex, Gemini CLI or Antigravity and a model. Summaries run on request and do not generate memory proposals.
 
 ### Find a past decision
 
@@ -292,7 +292,7 @@ The selected provider can receive short excerpts from user messages, related mem
 
 ### Memory Store & MCP
 
-1. Open the **Memory** tab in the sidebar (the badge shows pending proposals extracted from session summaries or proposed by agents).
+1. Open the **Memory** tab in the sidebar (the badge shows pending proposals).
 2. Inspect each proposal's rationale, verified user quote, and source session, then **Approve**, **Edit**, or **Reject** (rejected proposal names are not re-proposed).
 3. Use **New record** to add durable preferences or project rules directly, or toggle approval requirements in **Settings** if you prefer immediate agent writes/archival.
 4. Panel-launched sessions can search and read approved records in their project and global scopes—and propose additions, updates, or archives—via MCP tools. Every change in `~/.agentvan/memory` is recorded as a local Git commit and remains editable in any text editor. Details: [docs/02-memory-format.md](02-memory-format.md), [docs/05-memory-store.md](05-memory-store.md).
@@ -496,23 +496,16 @@ For phone access use the [separate mobile listener](#mobile-approvals). Keep por
 | `AGENTVAN_PORT` | `4777` | Local port the daemon listens on (`127.0.0.1` only) |
 | `AGENTVAN_HOME` | `~/.agentvan` | Directory for `agentvan.db`, `token`, `memory/`, and generated plugin configs |
 | `AGENTVAN_TMUX_SOCKET` | `agentvan` | Dedicated `tmux -L` socket name for panel terminals |
-| `AGENTVAN_SUMMARIES` | `on` | Initial default for automatic background session summaries; set to `off` to start with them disabled (manual summarizing stays available). Overridden by **Settings → Memory & Summaries** once saved |
-| `AGENTVAN_SUMMARY_MODEL` | `haiku` | Initial model for summaries and proposal extraction, and the Claude Code fallback when the Settings model is left blank. Overridden by the CLI/model chosen in **Settings** once saved |
-| `AGENTVAN_EXTRACTION` | `on` | Initial default for automatic memory proposal extraction from summaries; set to `off` to start with it disabled. Overridden by **Settings** once saved |
+| `AGENTVAN_SUMMARY_MODEL` | `haiku` | Initial model for summaries, and the Claude Code fallback when the Settings model is left blank. Overridden by the CLI/model chosen in **Settings** once saved |
 | `AGENTVAN_WEB_DIST` | `apps/web/dist` | Path to the built web panel assets served by the daemon |
-
-> **Settings take precedence:** `AGENTVAN_SUMMARIES`, `AGENTVAN_SUMMARY_MODEL`, and `AGENTVAN_EXTRACTION` only seed the defaults. As soon as a value is saved in the panel's Settings, it is stored in `agentvan.db` and wins over the environment variable on every restart.
 
 Summary defaults can also be set in `~/.agentvan/config.json` (environment variables take priority over this file, and saved Settings take priority over both):
 
 ```json
 {
-  "summaries": { "auto": true, "model": "haiku", "idleMinutes": 15, "minUserMessages": 2 },
-  "extraction": { "auto": true }
+  "summaries": { "model": "haiku" }
 }
 ```
-
-`idleMinutes` is the initial idle threshold before an open session is summarized (also adjustable in Settings); `minUserMessages` is the minimum number of user messages a session needs before it is summarized automatically (file-only).
 
 To attach to a panel terminal directly from an external shell: `tmux -L agentvan attach -t <terminal-id>`.
 
@@ -530,7 +523,7 @@ Overall roadmap and architectural overview: [PLAN.md](../PLAN.md).
 | [docs/02-memory-format.md](02-memory-format.md) | Markdown memory file format, directory layout, and built-in memory relation |
 | [docs/03-injection.md](03-injection.md) | Session-start digest budget, ranking, and prompt-time hint design |
 | [docs/04-session-summary.md](04-session-summary.md) | Rolling headless summarization pipeline and secret masking |
-| [docs/05-memory-store.md](05-memory-store.md) | Git-backed memory store, proposal extraction, approval queue, and MCP tools |
+| [docs/05-memory-store.md](05-memory-store.md) | Git-backed memory store, approval queue, and MCP tools |
 | [docs/06-lean-profile.md](06-lean-profile.md) | Startup context measurements and Full / Lean / Core load profiles |
 | [docs/07-resume-warning.md](07-resume-warning.md) | Prompt-cache expiration detection, handoff summaries, and `/compact` suggestions |
 | [docs/08-context-inspector.md](08-context-inspector.md) | Per-session context breakdown, growth chart, and cold-call detection |

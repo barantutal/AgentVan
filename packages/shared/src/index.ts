@@ -226,13 +226,8 @@ export const MAX_ACTIVE_TAB_WINDOW_MINUTES = 1440;
 
 export const SUMMARY_PROVIDERS = ['auto', 'claude-code', 'codex', 'gemini', 'antigravity'] as const;
 export type SummaryProvider = (typeof SUMMARY_PROVIDERS)[number];
-export const DEFAULT_SUMMARY_AUTO = true;
 export const DEFAULT_SUMMARY_PROVIDER: SummaryProvider = 'auto';
 export const DEFAULT_SUMMARY_MODEL = '';
-export const DEFAULT_SUMMARY_IDLE_MINUTES = 15;
-export const MIN_SUMMARY_IDLE_MINUTES = 1;
-export const MAX_SUMMARY_IDLE_MINUTES = 1440;
-export const DEFAULT_MEMORY_AUTO_EXTRACT = true;
 export const MEMORY_APPROVAL_MODES = ['always', 'confident', 'auto'] as const;
 export type MemoryApprovalMode = (typeof MEMORY_APPROVAL_MODES)[number];
 export const DEFAULT_MEMORY_APPROVAL_MODE: MemoryApprovalMode = 'always';
@@ -262,20 +257,14 @@ export interface SettingsDTO {
   notifyAttention: boolean;
   /** Notify when a session finishes its turn */
   notifyDone: boolean;
-  /** Require user approval in the review queue before applying agent or extracted memory changes (legacy mirror of memoryApprovalMode !== 'auto') */
+  /** Require user approval in the review queue before applying agent memory changes (legacy mirror of memoryApprovalMode !== 'auto') */
   memoryRequireApproval: boolean;
-  /** How agent and extracted memory writes are approved: 'always' (queue all), 'confident' (auto-apply clearly confirmed low-risk facts), 'auto' (apply all) */
+  /** How agent memory writes are approved: 'always' (queue all), 'confident' (auto-apply clearly confirmed low-risk facts), 'auto' (apply all) */
   memoryApprovalMode: MemoryApprovalMode;
-  /** Automatically summarize ended or idle sessions in the background */
-  summaryAuto: boolean;
-  /** Which CLI runs background summarization and memory extraction ('auto' picks the first installed CLI) */
+  /** Which CLI runs session summarization ('auto' picks the first installed CLI) */
   summaryProvider: SummaryProvider;
-  /** Model override for background summarization/extraction; '' uses the provider's fast default */
+  /** Model override for session summarization; '' uses the provider's fast default */
   summaryModel: string;
-  /** Summarize an open idle session after this many minutes of inactivity */
-  summaryIdleMinutes: number;
-  /** Automatically extract durable memory proposals after each session summary */
-  memoryAutoExtract: boolean;
   /** Include tabs active within this many minutes in the "Active tabs" filter (0 = working only) */
   activeTabWindowMinutes: number;
   /** Preferred UI for new sessions with a supported agent. */

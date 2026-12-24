@@ -641,7 +641,7 @@ export class MemoryStore {
     });
   }
 
-  /** The user writes active records directly from the panel; the review queue is for what agents and extraction write. */
+  /** The user writes active records directly from the panel. */
   create(scope: string, fields: MemoryFields): Promise<AgentVanMemoryDTO> {
     return this.serial(async () => {
       validateFields(fields, true);
@@ -666,7 +666,7 @@ export class MemoryStore {
   }
 
   /**
-   * Puts a proposal in the review queue (M6: agents and extraction cannot write to active memory).
+   * Puts a proposal in the review queue.
    * If an active record with the same name exists, the proposal is an update. A proposal
    * that was rejected before or is already pending is not written again.
    */
@@ -856,7 +856,7 @@ export class MemoryStore {
     return { record: this.read(record.scope, to, record.name) as AgentVanMemoryDTO, message: `${verb}: ${record.scope}/${record.name}` };
   }
 
-  /** A rejected proposal is kept, so extraction does not propose the same thing again. */
+  /** A rejected proposal is kept, so duplicate proposals can be skipped. */
   reject(id: string): Promise<AgentVanMemoryDTO> {
     return this.move(id, ['inbox'], 'rejected', 'reject');
   }

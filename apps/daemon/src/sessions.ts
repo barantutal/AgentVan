@@ -114,8 +114,6 @@ export class SessionService {
     return this.delegated.has(sessionId);
   }
 
-  /** Called when a session ends (for follow-up work such as summarization) */
-  onEnded: ((sessionId: string) => void) | null = null;
   /** Called after each live event has been applied, with the status before it (for notifications) */
   onEvent: ((prev: StatusState, row: SessionRow, event: AgentEvent) => void) | null = null;
 
@@ -238,7 +236,6 @@ export class SessionService {
     });
     this.store.saveSession(row);
 
-    if (env.event.kind === 'session.ended') this.onEnded?.(id);
     this.onEvent?.(prev, row, env.event);
     if (env.event.kind === 'turn.started') {
       const turnKey = env.turnId || env.at;
@@ -456,7 +453,6 @@ export class SessionService {
       row.attention = null;
       row.endedAt = at;
       this.store.saveSession(row);
-      this.onEnded?.(row.id);
     }
   }
 
