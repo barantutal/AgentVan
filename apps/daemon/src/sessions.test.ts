@@ -276,3 +276,127 @@ test('watchdog cannot apply idle observations to a later prompt or a pending per
   await watchdog.tick();
   assert.equal(store.getSession(id)?.status, 'waiting');
 });
+
+test('Claude Code tabs resist stray startup hooks and reclaim on real turns', (t) => {
+  const db = openDb(':memory:');
+  t.after(() => db.close());
+  const store = new Store(db);
+  const sessions = new SessionService(store);
+  const terminalId = 't11111111';
+  const time = (n: number) => new Date(Date.parse(AT) + n * 1000).toISOString();
+  const send = (id: string, n: number, ev: EventEnvelope['event']) => {
+    sessions.handleEvent({
+      session: { agentKind: 'claude-code', agentSessionId: id },
+      terminalId,
+      cwd: PROJECT,
+      transcriptPath: null,
+      at: time(n),
+      event: ev,
+      raw: null,
+    });
+  };
+
+  store.saveTerminal({
+    id: terminalId, agentKind: 'claude-code', currentSessionId: 'initial', cwd: PROJECT,
+    createdAt: AT, closedAt: null, profile: 'full', load: null,
+  });
+  sessions.registerLaunch({ sessionId: 'initial', terminalId, agentKind: 'claude-code', cwd: PROJECT, resumed: false });
+
+  // Before the initial session has sent any hook, a different startup ID can bind the tab.
+  send('main', 1, { kind: 'session.started', source: 'new' });
+  assert.equal(store.getTerminal(terminalId)?.currentSessionId, 'main');
+  send('main', 2, { kind: 'turn.started' });
+
+  // A fork switches the tab immediately, even before its first prompt.
+  send('forked', 3, { kind: 'session.started', source: 'fork' });
+  assert.equal(store.getTerminal(terminalId)?.currentSessionId, 'forked');
+
+  // A ghost `startup` (`new`) hook right after the fork must not hijack the tab.
+  send('ghost', 4, { kind: 'session.started', source: 'new' });
+  assert.equal(store.getTerminal(terminalId)?.currentSessionId, 'forked');
+  assert.equal(store.getSession('ghost')?.status, 'waiting');
+
+  // Same while the forked session is actively working.
+  send('forked', 5, { kind: 'turn.started' });
+  send('ghost-2', 6, { kind: 'session.started', source: 'new' });
+  assert.equal(store.getTerminal(terminalId)?.currentSessionId, 'forked');
+
+  // If a tab had already drifted onto a ghost session (e.g. persisted before this fix),
+  // a real `turn.started` from the live session reclaims it, while a bare `tool.finished` does not.
+  store.saveTerminal({ ...store.getTerminal(terminalId)!, currentSessionId: 'ghost' });
+  send('forked', 7, { kind: 'tool.finished', tool: 'Bash', ok: true });
+  assert.equal(store.getTerminal(terminalId)?.currentSessionId, 'ghost');
+  send('forked', 8, { kind: 'turn.started' });
+  assert.equal(store.getTerminal(terminalId)?.currentSessionId, 'forked');
+  assert.equal(store.getSession('forked')?.status, 'working');
+
+  // Explicit `/clear` switches the tab, and a late `turn.started` from the ended session cannot steal it back.
+  send('forked', 9, { kind: 'session.ended', reason: 'clear' });
+  send('cleared', 10, { kind: 'session.started', source: 'clear' });
+  assert.equal(store.getTerminal(terminalId)?.currentSessionId, 'cleared');
+  send('forked', 11, { kind: 'turn.started' });
+  assert.equal(store.getTerminal(terminalId)?.currentSessionId, 'cleared');
+
+  // Explicit `/resume` switches the tab, and after `session.ended` a fresh `new` session can bind.
+  send('resumed', 12, { kind: 'session.started', source: 'resume' });
+  assert.equal(store.getTerminal(terminalId)?.currentSessionId, 'resumed');
+  send('resumed', 13, { kind: 'session.ended', reason: 'exit' });
+  send('restarted', 14, { kind: 'session.started', source: 'new' });
+  assert.equal(store.getTerminal(terminalId)?.currentSessionId, 'restarted');
+});
+
+test('watchdog recovers a live working session from unknown after daemon restart', async (t) => {
+  const db = openDb(':memory:');
+  t.after(() => db.close());
+  const store = new Store(db);
+  const sessions = new SessionService(store);
+  const id = 'session';
+  const terminalId = 't11111111';
+  store.saveTerminal({
+    id: terminalId, agentKind: 'claude-code', currentSessionId: id, cwd: PROJECT,
+    createdAt: AT, closedAt: null, profile: 'full', load: null,
+  });
+  const env = { ...event(id, PROJECT), terminalId };
+  let screen = 'idle';
+  let onCapture = () => {};
+  const adapter = { inferBusy: (tail: string) => tail === 'busy' };
+  const watchdog = new Watchdog(
+    { async capturePane() { onCapture(); return screen; } },
+    store,
+    sessions,
+    new Map([['claude-code', adapter]]),
+  );
+
+  sessions.handleEvent(env);
+  assert.equal(store.getSession(id)?.status, 'working');
+  sessions.markStaleAfterRestart(new Set([terminalId]));
+  assert.equal(store.getSession(id)?.status, 'unknown');
+
+  // An idle pane leaves `unknown` untouched instead of guessing `waiting`.
+  await watchdog.tick();
+  await watchdog.tick();
+  assert.equal(store.getSession(id)?.status, 'unknown');
+
+  // If a hook arrives while capturePane is in flight, the watchdog must not overwrite it.
+  screen = 'busy';
+  onCapture = () => sessions.handleEvent({
+    ...env, at: '2026-11-01T10:00:05.000Z', event: { kind: 'turn.ended' },
+  });
+  await watchdog.tick();
+  assert.equal(store.getSession(id)?.status, 'waiting');
+
+  // Start another turn, simulate restart, then recover from a busy pane and detect a later Esc interrupt.
+  onCapture = () => {};
+  sessions.handleEvent({ ...env, at: '2026-11-01T10:00:10.000Z' });
+  sessions.markStaleAfterRestart(new Set([terminalId]));
+  assert.equal(store.getSession(id)?.status, 'unknown');
+
+  await watchdog.tick();
+  assert.equal(store.getSession(id)?.status, 'working');
+  assert.equal(store.getSession(id)?.turnStartedAt, '2026-11-01T10:00:10.000Z');
+
+  screen = 'idle';
+  await watchdog.tick();
+  await watchdog.tick();
+  assert.equal(store.getSession(id)?.status, 'waiting');
+});

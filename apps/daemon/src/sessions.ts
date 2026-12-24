@@ -201,14 +201,39 @@ export class SessionService {
         row.terminalId = env.terminalId;
         row.origin = 'panel';
         if (
-          (env.event.kind === 'session.started' && env.event.source !== 'compact') ||
-          // Late hooks from a previous Codex thread must not reclaim the tab.
-          (env.session.agentKind === 'codex' &&
-            (env.event.kind === 'turn.started' || (!terminal?.currentSessionId && env.event.kind !== 'session.ended'))) ||
-          env.session.agentKind === 'gemini' ||
-          env.session.agentKind === 'antigravity'
+          terminal &&
+          !terminal.closedAt &&
+          terminal.agentKind === env.session.agentKind &&
+          terminal.currentSessionId !== id
         ) {
-          if (terminal && terminal.currentSessionId !== id) {
+          const current = terminal.currentSessionId ? this.store.getSession(terminal.currentSessionId) : null;
+          let bind = false;
+          if (env.session.agentKind === 'claude-code') {
+            // Explicit switches (`clear`, `resume`, `fork`) take over immediately.
+            // A stray `startup` (`new`) hook must not hijack a tab with a live session;
+            // wait until it actually starts a turn.
+            const newStartAllowed =
+              !current || current.status === 'ended' || (!current.hookSeen && current.status === 'starting');
+            const isSessionSwitch =
+              env.event.kind === 'session.started' &&
+              env.event.source !== 'compact' &&
+              (env.event.source !== 'new' || newStartAllowed);
+            // A real turn from a non-ended session reclaims the tab if it drifted onto a ghost session.
+            const isReclaim =
+              row.status !== 'ended' &&
+              (env.event.kind === 'turn.started' ||
+                (!terminal.currentSessionId && env.event.kind !== 'session.ended'));
+            bind = isSessionSwitch || isReclaim;
+          } else {
+            bind =
+              (env.event.kind === 'session.started' && env.event.source !== 'compact') ||
+              // Late hooks from a previous Codex thread must not reclaim the tab.
+              (env.session.agentKind === 'codex' &&
+                (env.event.kind === 'turn.started' || (!terminal.currentSessionId && env.event.kind !== 'session.ended'))) ||
+              env.session.agentKind === 'gemini' ||
+              env.session.agentKind === 'antigravity';
+          }
+          if (bind) {
             this.store.saveTerminal({ ...terminal, currentSessionId: id });
           }
         }
@@ -405,6 +430,20 @@ export class SessionService {
     row.attention = next.attention;
     this.store.saveSession(row);
     this.onActivity?.({ type: 'resolve_pending', sessionId: row.id, at: nowIso() });
+  }
+
+  /** The watchdog saw the live pane still busy after a daemon restart left status `unknown`. */
+  recoverWorking(sessionId: string): boolean {
+    const row = this.store.getSession(sessionId);
+    if (!row || row.status !== 'unknown' || row.origin !== 'panel' || !row.terminalId) return false;
+    const terminal = this.store.getTerminal(row.terminalId);
+    if (!terminal || terminal.closedAt || terminal.currentSessionId !== sessionId) return false;
+    row.status = 'working';
+    row.unread = false;
+    row.attention = null;
+    row.turnStartedAt ??= row.lastEventAt ?? nowIso();
+    this.store.saveSession(row);
+    return true;
   }
 
   /** The watchdog saw the turn end without a hook (Esc interrupt). */
