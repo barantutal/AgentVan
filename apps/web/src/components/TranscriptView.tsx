@@ -1,10 +1,12 @@
 import { type SessionDTO, searchTerms, type TranscriptItem } from '@agentvan/shared';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { api } from '../api.ts';
-import { clockTime, effortText, formatContext, formatCost, relativeTime, sessionTitle, shortModel } from '../format.ts';
+import { clockTime, effortText, formatContext, formatCost, IS_MAC, relativeTime, sessionTitle, shortModel } from '../format.ts';
 import { type Find, useStore } from '../store.ts';
 import { EpisodeCard } from './EpisodeCard.tsx';
+import { FindBar, useConversationFind } from './FindBar.tsx';
 import { HighlightTerms } from './Highlight.tsx';
+import { Icon } from './Icon.tsx';
 import { Markdown } from './Markdown.tsx';
 import { ContinueInChat, SwitchAgent } from './SwitchAgent.tsx';
 
@@ -75,11 +77,20 @@ export function TranscriptView({ session, find }: { session: SessionDTO; find?: 
   const shouldAutoScroll = useRef(true);
 
   const targetId = latest ? undefined : find?.itemId;
-  const terms = useMemo(() => {
+  const globalTerms = useMemo(() => {
     if (!find) return [];
     const all = searchTerms(find.query);
     return find.summary ? all : all.filter((term) => term.length >= 2);
   }, [find]);
+  const transcriptFind = useConversationFind({
+    enabled: true,
+    containerRef: scrollRef,
+    resetKey: session.id,
+    initialQuery: find?.query,
+    contentDeps: [items],
+  });
+  const episodeTerms = transcriptFind.open ? transcriptFind.terms : find?.summary ? globalTerms : undefined;
+  const itemTerms = transcriptFind.open ? transcriptFind.terms : find?.summary ? [] : globalTerms;
 
   useEffect(() => {
     let cancelled = false;
@@ -153,6 +164,16 @@ export function TranscriptView({ session, find }: { session: SessionDTO; find?: 
               .join(' · ')}
           </p>
         </div>
+        <button
+          type="button"
+          aria-label="Find in transcript"
+          aria-pressed={transcriptFind.open}
+          title={`Find in transcript (${IS_MAC ? '⌘F' : 'Ctrl F'})`}
+          onClick={() => (transcriptFind.open ? transcriptFind.closeBar() : transcriptFind.openBar())}
+          className="shrink-0 rounded-md border border-border p-1.5 text-muted hover:bg-raised hover:text-text aria-pressed:bg-hover aria-pressed:text-accent"
+        >
+          <Icon name="search" size={15} />
+        </button>
         {session.agentKind === 'claude-code' && session.contextTokens != null && (
           <button
             type="button"
@@ -195,21 +216,32 @@ export function TranscriptView({ session, find }: { session: SessionDTO; find?: 
         )}
       </header>
 
+      <FindBar find={transcriptFind} label="Find in transcript" placeholder="Find in transcript…" />
+
       {!chat && maybeLive && !session.terminalId && (
         <p className="border-b border-border bg-raised px-4 py-2 text-xs text-attention">
           This session may still be open outside the panel. Continuing the same session in two places mixes up the transcript.
         </p>
       )}
-      {find && (
-        <p className="border-b border-border bg-raised px-4 py-1.5 text-xs text-muted">
-          Search: <span className="font-medium text-text">{find.query}</span>
-          {targetId && items && !items.some((i) => i.id === targetId) && ' · matching entry not found in this window'}
-        </p>
+      {find && !transcriptFind.open && (
+        <div className="flex items-center justify-between gap-2 border-b border-border bg-raised px-4 py-1.5 text-xs text-muted">
+          <p className="truncate">
+            Search: <span className="font-medium text-text">{find.query}</span>
+            {targetId && items && !items.some((i) => i.id === targetId) && ' · matching entry not found in this window'}
+          </p>
+          <button
+            type="button"
+            onClick={() => transcriptFind.openBar(find.query)}
+            className="shrink-0 text-accent hover:underline"
+          >
+            Step through ({IS_MAC ? '⌘F' : 'Ctrl F'})
+          </button>
+        </div>
       )}
 
       <div ref={scrollRef} className="min-h-0 flex-1 overflow-y-auto">
         <div className="mx-auto flex max-w-3xl flex-col gap-3 px-4 py-4">
-          <EpisodeCard key={session.id} session={session} terms={find?.summary ? terms : undefined} />
+          <EpisodeCard key={session.id} session={session} terms={episodeTerms} />
           {error && <p className="text-sm text-error">{error}</p>}
           {!items && !error && <p className="text-sm text-muted">Loading transcript…</p>}
           {items && window_.hasBefore && (
@@ -230,7 +262,7 @@ export function TranscriptView({ session, find }: { session: SessionDTO; find?: 
           )}
           {items?.length === 0 && <p className="text-sm text-muted">No messages to show in this session.</p>}
           {items?.map((item) => (
-            <Item key={`${item.kind}-${item.id}`} item={item} terms={find?.summary ? [] : terms} target={item.id === targetId} />
+            <Item key={`${item.kind}-${item.id}`} item={item} terms={itemTerms} target={!transcriptFind.open && item.id === targetId} />
           ))}
           {items && window_.hasAfter && (
             <div className="flex items-center justify-center gap-2">

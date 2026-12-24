@@ -25,7 +25,20 @@ export function ShortcutsDialog({ onClose }: { onClose(): void }) {
         { label: 'Cross-project search (projects, chats, memory, code)', keys: [`${mod} K`] },
         { label: 'Search code across projects', keys: [IS_MAC ? '⌘ ⇧ F' : 'Ctrl ⇧ F'] },
         { label: 'Toggle sidebar', keys: [IS_MAC ? '⌘ B' : 'Ctrl ⇧ B'] },
+        ...(desktop && IS_MAC ? [{ label: 'Open settings', keys: ['⌘ ,'] }] : []),
         { label: 'Keyboard shortcuts', keys: [`${mod} /`] },
+      ],
+    },
+    {
+      title: 'Chat & transcript',
+      items: [
+        { label: 'Find in current chat or transcript', keys: [`${mod} F`] },
+        { label: 'Next / previous search match (while finding)', keys: ['↵', '⇧ ↵'] },
+        { label: 'Open slash commands (AgentVan & agent)', keys: ['/'] },
+        { label: 'Reference a project file in chat', keys: ['@'] },
+        { label: 'Recall previous prompts (in an empty draft)', keys: ['↑'] },
+        { label: 'Insert newline without submitting', keys: ['Shift ↵'] },
+        { label: 'Close find bar, menus, or return from subagent', keys: ['Esc'] },
       ],
     },
     {
@@ -37,7 +50,7 @@ export function ShortcutsDialog({ onClose }: { onClose(): void }) {
       ],
     },
     {
-      title: 'Terminal & tmux tips',
+      title: 'Terminal & launcher tips',
       items: [
         { label: 'Select & copy text while tmux captures mouse', keys: [IS_MAC ? 'Option + Drag' : 'Alt + Drag'] },
         { label: 'Insert newline without submitting (Claude Code)', keys: ['Shift ↵'] },

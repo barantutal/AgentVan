@@ -11,7 +11,7 @@ export function Highlight({ text, ranges }: { text: string; ranges: Array<[numbe
   ranges.forEach(([start, end], i) => {
     if (start > cursor) parts.push(<Fragment key={`t${i}`}>{text.slice(cursor, start)}</Fragment>);
     parts.push(
-      <mark key={`m${i}`} className={MARK}>
+      <mark key={`m${i}`} data-find-match="" className={MARK}>
         {text.slice(start, end)}
       </mark>,
     );
