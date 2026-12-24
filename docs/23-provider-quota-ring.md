@@ -65,8 +65,13 @@ The local Antigravity sample included multiple model groups, `5h` and `weekly` w
 
 ## Acceptance checks
 
-- [ ] Synthetic daemon tests cover valid multi-group JSON, missing resets, empty output, invalid fractions, unsupported flags, timeouts and disallowed Antigravity command lookups. Existing Codex and Claude responses still pass.
-- [ ] Web tests cover 0%, 0.5%, 10%, just above 10%, 30%, just above 30%, 100%, tied windows, expired limits, partial results and all-gray states.
-- [ ] Clock tests verify one lookup per provider per cycle, no hidden or disconnected polling, stale expiry, reset handling, out-of-order results and no duplicate calls on rapid reopen.
+- [x] Synthetic daemon tests cover valid multi-group JSON, missing resets, empty output, invalid fractions, unsupported flags, timeouts and disallowed Antigravity command lookups. Existing Codex and Claude responses still pass.
+- [x] Web tests cover 0%, 0.5%, 10%, just above 10%, 30%, just above 30%, 100%, tied windows, expired limits, partial results and all-gray states.
+- [x] Clock tests verify one lookup per provider per cycle, no hidden or disconnected polling, stale expiry, reset handling, out-of-order results and no duplicate calls on rapid reopen.
 - [ ] In browser and desktop, check both themes, keyboard and screen reader output, narrow and short windows, collapsed sidebar and no layout shift. The small and large rings always agree.
 - [ ] Show the example once, close it, then change which provider is red. A tester can identify that provider from the small ring and reopen it to explain the percentage and reset.
+
+## Tested CLI versions and source limitations
+
+- **Antigravity (`agy` 1.6.4):** Verified `agy usage --json` schema (`command.name === "usage"`, `command.data.groups[].buckets[]` with `window`, `remaining_fraction`, optional `reset_time`). Older or incompatible `agy` versions that reject `--json` or emit non-JSON output fall back to gray.
+- **Codex (`codex-cli` 0.178.0) and Claude Code:** Reuses the existing daemon `providerInfo` usage probes (`account/rateLimits/read` and `get_usage`). Readings reflect local CLI accounts on this computer only and require the CLI to be installed and signed in.
