@@ -120,7 +120,7 @@ export function projectDirectory(raw: string): string {
 
 function validateModelOptions(agent: ChatAgent, model: unknown, effort: unknown, fast: unknown) {
   if (model !== undefined && (typeof model !== 'string' || (model !== '' && (agent === 'claude-code'
-    ? !MODEL_CHOICES.some(m => m.value === model)
+    ? !MODEL_CHOICES.some(m => m.value === model) && !/^claude-[a-zA-Z0-9._\-\[\]]{1,92}$/.test(model)
     : !/^[a-zA-Z0-9][a-zA-Z0-9._\-\[\]]{0,99}$/.test(model))))) throw new ChatError('Invalid model.');
   if (effort !== undefined && (typeof effort !== 'string' || (effort !== '' && (agent === 'claude-code'
     ? !EFFORT_CHOICES.some(e => e.value === effort)

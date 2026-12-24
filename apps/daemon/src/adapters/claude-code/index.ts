@@ -3,12 +3,14 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
+import type { AgentModelChoice } from '@agentvan/shared';
 import type { AgentAdapter, InstallContext, LaunchOptions, LaunchSpec } from '../types.ts';
 import { defaultBinDirs, findBin } from '../../util.ts';
 import { addUsageStatusLine } from './usage.ts';
 import { parseHook } from './hooks.ts';
 import { inspectTranscript } from './inspect.ts';
 import { listNativeMemory } from './memory.ts';
+import { CLAUDE_FALLBACK_MODELS, probeClaudeModels, readClaudeModelsCache, writeClaudeModelsCache } from './models.ts';
 import { writePlugin } from './plugin.ts';
 import { createLaunchOptions } from './launch-options.ts';
 import { CORE_TOOLS, HEAVY_TOOLS, loadArgs } from './profiles.ts';
@@ -18,6 +20,7 @@ import { foldLine, readItems } from './transcript.ts';
 const run = promisify(execFile);
 
 const SESSION_FILE = /^[^/]+\/[^/]+\.jsonl$/;
+const MODELS_TTL_MS = 5 * 60 * 1000;
 
 export function createClaudeCodeAdapter(opts: {
   projectsDir: string;
@@ -26,12 +29,42 @@ export function createClaudeCodeAdapter(opts: {
   mcpConfigPath: string;
   /** Directory holding the original versions of project settings files */
   backupDir: string;
+  /** Optional path to persist the last discovered Claude model catalog across restarts */
+  modelsCachePath?: string;
 }): AgentAdapter {
   let bin = 'claude';
+  let detected = false;
+  const initialDiskModels = readClaudeModelsCache(opts.modelsCachePath);
+  // Seed from disk with `at: 0` so the first request returns instantly while triggering one background refresh.
+  let cachedModels: { at: number; list: AgentModelChoice[] } | null = initialDiskModels
+    ? { at: 0, list: initialDiskModels }
+    : null;
+  let inFlightModels: Promise<AgentModelChoice[]> | null = null;
   const launchOptions = createLaunchOptions(
     () => bin,
     () => defaultPaths(opts.backupDir),
   );
+
+  async function refreshModels(adapter: AgentAdapter): Promise<AgentModelChoice[]> {
+    if (inFlightModels) return inFlightModels;
+    inFlightModels = (async () => {
+      if (!detected && !(await adapter.detect()).installed) return cachedModels?.list ?? [];
+      try {
+        const list = await probeClaudeModels(bin);
+        if (list.length > 0) {
+          cachedModels = { at: Date.now(), list };
+          writeClaudeModelsCache(opts.modelsCachePath, list);
+          return list;
+        }
+        return cachedModels?.list ?? CLAUDE_FALLBACK_MODELS;
+      } catch {
+        return cachedModels?.list ?? CLAUDE_FALLBACK_MODELS;
+      } finally {
+        inFlightModels = null;
+      }
+    })();
+    return inFlightModels;
+  }
 
   return {
     kind: 'claude-code',
@@ -54,13 +87,26 @@ export function createClaudeCodeAdapter(opts: {
         // fall back to PATH and standard dirs
       }
       found ??= findBin('claude', defaultBinDirs());
-      if (!found) return { installed: false };
+      if (!found) {
+        detected = false;
+        return { installed: false };
+      }
       bin = found;
+      detected = true;
       const version = await run(bin, ['--version']).then(
         (r) => r.stdout.trim(),
         () => undefined,
       );
       return { installed: true, bin, version };
+    },
+
+    async listModels() {
+      if (cachedModels && Date.now() - cachedModels.at < MODELS_TTL_MS) return cachedModels.list;
+      if (cachedModels && cachedModels.list.length > 0) {
+        void refreshModels(this);
+        return cachedModels.list;
+      }
+      return refreshModels(this);
     },
 
     async install(ctx: InstallContext) {

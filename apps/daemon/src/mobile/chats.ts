@@ -92,12 +92,14 @@ export function chatRoutes(api: FastifyInstance, chats: ChatService | undefined,
   api.get('/chats/options', async req => {
     const device = identify(req)!;
     const enabled = creatable(device).length ? chats?.available() ?? [] : [];
-    const [codex, antigravity] = await Promise.all([
+    const [claude, codex, antigravity] = await Promise.all([
+      enabled.includes('claude-code') ? adapters?.get('claude-code')?.listModels?.().catch(() => []) : [],
       enabled.includes('codex') ? adapters?.get('codex')?.listModels?.().catch(() => []) : [],
       enabled.includes('antigravity') ? adapters?.get('antigravity')?.listModels?.().catch(() => []) : [],
     ]);
+    const claudePrimary = (claude ?? []).filter(m => !m.legacy);
     const agents = enabled.map(agent => ({
-      agent, models: (agent === 'claude-code' ? MODEL_CHOICES : agent === 'antigravity' ? antigravity ?? [] : codex ?? []).map(({ value, label }) => ({ value, label })),
+      agent, models: (agent === 'claude-code' ? (claudePrimary.length ? claudePrimary : MODEL_CHOICES) : agent === 'antigravity' ? antigravity ?? [] : codex ?? []).map(({ value, label }) => ({ value, label })),
     }));
     const grants = creatable(identify(req));
     const projects = projectNames(grants).map((p, i) => ({ ...p, gitHandoff: grants[i]?.gitHandoff }));

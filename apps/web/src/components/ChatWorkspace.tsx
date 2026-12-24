@@ -1,7 +1,7 @@
 import { isShellTerminal, type ChatAgent, type ChatChanges, type ChatCommand, type ChatSummary } from '@agentvan/shared';
 import { useEffect, useState } from 'react';
 import { api, ApiError } from '../api.ts';
-import { agents, chatAgentLabel, useAgentModels } from '../chatModels.ts';
+import { agents, chatAgentLabel, defaultModelChoice, splitModelChoices, useAgentModels } from '../chatModels.ts';
 import { formatContext } from '../format.ts';
 import { useStore } from '../store.ts';
 import { Icon } from './Icon.tsx';
@@ -142,6 +142,8 @@ function Handoff({ chat, disabled, visible }: { chat: ChatSummary; disabled: boo
   const available = targets.includes(agent);
   const label = chatAgentLabel(agent);
   const models = useAgentModels(agent, visible && available);
+  const { primary: primaryModels, legacy: legacyModels } = splitModelChoices(models);
+  const defaultModel = defaultModelChoice(models);
   const [draft, setDraft] = useState<Awaited<ReturnType<typeof api.chatHandoff>>>();
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
@@ -187,8 +189,11 @@ function Handoff({ chat, disabled, visible }: { chat: ChatSummary; disabled: boo
       </select>
       <select aria-label="Handoff model" className="min-w-0 flex-1 rounded-md border border-border bg-panel p-2"
         disabled={busy || !!retry} value={model} onChange={e => setModel(e.target.value)}>
-        <option value="">Default model</option>
-        {models.map(m => <option key={m.value} value={m.value}>{m.label}</option>)}
+        <option value="">{defaultModel ? `Default (${defaultModel.label})` : 'Default model'}</option>
+        {primaryModels.map(m => <option key={m.value} value={m.value}>{m.label}</option>)}
+        {legacyModels.length > 0 && <optgroup label="Older versions">
+          {legacyModels.map(m => <option key={m.value} value={m.value}>{m.label}</option>)}
+        </optgroup>}
       </select>
     </div>}
     <p className="leading-relaxed text-muted">Start a separate session in this folder. Review the message below and remove sensitive details before sending.</p>

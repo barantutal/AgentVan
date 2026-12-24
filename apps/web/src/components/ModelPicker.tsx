@@ -1,6 +1,15 @@
 import type { AgentModelChoice, ChatAgent } from '@agentvan/shared';
 import { type KeyboardEvent, type RefObject, useRef, useState } from 'react';
-import { agents, chatEffort, effortChoices, effortLabel } from '../chatModels.ts';
+import {
+  agents,
+  chatEffort,
+  defaultModelChoice,
+  effortChoices,
+  effortLabel,
+  findModelChoice,
+  modelMatchesQuery,
+  splitModelChoices,
+} from '../chatModels.ts';
 import { AgentLogo } from './AgentLogo.tsx';
 import { Dropdown } from './Dropdown.tsx';
 import { Icon } from './Icon.tsx';
@@ -44,20 +53,25 @@ export function ModelPicker({
   footerNote?: string;
 }) {
   const [query, setQuery] = useState('');
+  const [showOlder, setShowOlder] = useState(false);
   const search = useRef<HTMLInputElement>(null);
   const { model, effort, fast } = value;
   const canSwitchAgent = Boolean(selectAgent && available && missing);
-  const current = models.find(m => m.value === model);
+  const current = findModelChoice(models, model);
+  const defaultChoice = defaultModelChoice(models);
   const efforts = effortChoices(agent, models, model);
   const canFast = !!current?.fast;
   const words = query.trim().toLowerCase();
-  const shown = models.filter(m => !words || m.label.toLowerCase().includes(words) || m.value.toLowerCase().includes(words));
-  const modelLabel = current?.label ?? (model || 'Default model');
+  const { primary, legacy } = splitModelChoices(models);
+  const shown = words ? models.filter(m => modelMatchesQuery(m, words)) : primary;
+  const modelLabel = model
+    ? (current?.label ?? model)
+    : (defaultChoice ? `Default (${defaultChoice.label})` : 'Default model');
   const mod = /Mac|iPhone|iPad/.test(navigator.platform) ? '⌘' : 'Ctrl ';
 
   function pick(next: string, close: () => void) {
     const options = effortChoices(agent, models, next);
-    change({ model: next, effort: chatEffort(options, effort), fast: fast && !!models.find(m => m.value === next)?.fast });
+    change({ model: next, effort: chatEffort(options, effort), fast: fast && !!findModelChoice(models, next)?.fast });
     setQuery('');
     if (!options.length) close();
   }
@@ -117,6 +131,7 @@ export function ModelPicker({
       menuClassName={(canSwitchAgent ? 'w-[560px]' : 'w-[512px]') + ' max-w-[calc(100vw-16px)] overflow-hidden! p-0!'}
       onOpenChange={opened => {
         setQuery('');
+        setShowOlder(opened && Boolean(current?.legacy));
         if (opened) search.current?.focus();
       }}
       trigger={<>
@@ -134,7 +149,7 @@ export function ModelPicker({
                 {(Object.keys(agents) as ChatAgent[]).map(kind => (
                   <button key={kind} type="button" role="menuitemradio" data-menu-item aria-checked={kind === agent}
                     aria-label={agents[kind]} title={available!(kind) ? agents[kind] : `${agents[kind]} ${missing!(kind)}`}
-                    disabled={!available!(kind)} onClick={() => { if (kind !== agent) selectAgent!(kind); setQuery(''); search.current?.focus(); }}
+                    disabled={!available!(kind)} onClick={() => { if (kind !== agent) selectAgent!(kind); setQuery(''); setShowOlder(false); search.current?.focus(); }}
                     className="group relative flex size-9 items-center justify-center rounded-lg hover:bg-hover focus-visible:bg-hover focus-visible:outline-none disabled:opacity-35">
                     <AgentLogo agent={kind} size={24} />
                     <span className="absolute -right-1.5 h-5 w-0.5 rounded-full bg-accent opacity-0 group-aria-checked:opacity-100" />
@@ -160,29 +175,60 @@ export function ModelPicker({
                 {!words && allowDefaultModel && (
                   <button type="button" role="menuitemradio" data-menu-item aria-checked={!model} className={row} onClick={() => pick('', close)}>
                     <span className="min-w-0 flex-1 truncate">Default model
-                      <span className="ml-2 text-[11.5px] text-faint">set in the CLI</span></span>
+                      <span className="ml-2 text-[11.5px] text-faint">
+                        {defaultChoice ? `${defaultChoice.label} · CLI default` : 'set in the CLI'}
+                      </span></span>
                     {!model && <Icon name="check" size={14} className="text-accent" />}
                   </button>
                 )}
-                {shown.map((m, index) => (
-                  <button key={m.value} type="button" role="menuitemradio" data-menu-item aria-checked={m.value === model}
-                    className={row} onClick={() => pick(m.value, close)}>
-                    <AgentLogo agent={agent} />
-                    <span className="min-w-0 flex-1 truncate" title={m.value}>{m.label}</span>
-                    {m.fast && <span title="Fast tier available"><Icon name="bolt" size={12} className="text-faint" /></span>}
-                    {m.value === model && <Icon name="check" size={14} className="text-accent" />}
-                    {index < 9 && <kbd className="shrink-0 rounded bg-raised px-1.5 py-0.5 font-sans text-[10.5px] tabular-nums text-faint">{mod}{index + 1}</kbd>}
-                  </button>
-                ))}
-                {!shown.length && <p className="px-2 py-3 text-xs leading-relaxed text-faint">
+                {shown.map((m, index) => {
+                  const selected = Boolean(model) && current?.value === m.value;
+                  return (
+                    <button key={m.value} type="button" role="menuitemradio" data-menu-item aria-checked={selected}
+                      className={row} onClick={() => pick(m.value, close)}>
+                      <AgentLogo agent={agent} />
+                      <span className="min-w-0 flex-1 truncate" title={m.resolvedModel ?? m.value}>{m.label}</span>
+                      {words && m.legacy && <span className="shrink-0 text-[10.5px] text-faint">older</span>}
+                      {m.fast && <span title="Fast tier available"><Icon name="bolt" size={12} className="text-faint" /></span>}
+                      {selected && <Icon name="check" size={14} className="text-accent" />}
+                      {index < 9 && <kbd className="shrink-0 rounded bg-raised px-1.5 py-0.5 font-sans text-[10.5px] tabular-nums text-faint">{mod}{index + 1}</kbd>}
+                    </button>
+                  );
+                })}
+                {!words && legacy.length > 0 && (
+                  <div className="mt-1 border-t border-border/60 pt-1">
+                    <button type="button" role="menuitem" data-menu-item aria-expanded={showOlder}
+                      onClick={() => setShowOlder(v => !v)}
+                      className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs text-muted hover:bg-hover hover:text-text focus-visible:bg-hover focus-visible:outline-none">
+                      <Icon name="chevron" size={11} className={`transition-transform ${showOlder ? 'rotate-90' : ''}`} />
+                      <span className="flex-1">Older versions</span>
+                      <span className="tabular-nums text-[11px] text-faint">{legacy.length}</span>
+                    </button>
+                    {showOlder && legacy.map(m => {
+                      const selected = Boolean(model) && current?.value === m.value;
+                      return (
+                        <button key={m.value} type="button" role="menuitemradio" data-menu-item aria-checked={selected}
+                          className={row} onClick={() => pick(m.value, close)}>
+                          <AgentLogo agent={agent} />
+                          <span className="min-w-0 flex-1 truncate" title={m.resolvedModel ?? m.value}>{m.label}</span>
+                          {selected && <Icon name="check" size={14} className="text-accent" />}
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+                {!shown.length && !legacy.length && <p className="px-2 py-3 text-xs leading-relaxed text-faint">
                   {words ? 'No matching models.' : `${agents[agent]} has not reported its models yet. The CLI default is used.`}
+                </p>}
+                {words && !shown.length && legacy.length > 0 && <p className="px-2 py-3 text-xs leading-relaxed text-faint">
+                  No matching models.
                 </p>}
               </div>
             </div>
             <div data-column role="group" aria-label="Reasoning effort" className="flex w-40 shrink-0 flex-col border-l border-border">
               <div className="flex items-baseline justify-between gap-2 px-3 pb-1 pt-3 text-xs">
                 <span className="text-muted">Reasoning</span>
-                <span className="truncate text-faint" title={modelLabel}>{current?.label ?? 'Default'}</span>
+                <span className="truncate text-faint" title={modelLabel}>{current?.label ?? defaultChoice?.label ?? 'Default'}</span>
               </div>
               <div className="min-h-0 flex-1 overflow-y-auto p-1.5">
                 {efforts.length > 0 && allowDefaultEffort && (

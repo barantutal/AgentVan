@@ -73,6 +73,7 @@ async function main() {
     pluginDir: config.pluginDir,
     mcpConfigPath,
     backupDir: path.join(config.home, 'settings-backups'),
+    modelsCachePath: path.join(config.home, 'claude-models.json'),
   });
   const codex = createCodexAdapter({ port: config.port });
   const gemini = createGeminiAdapter({
@@ -113,6 +114,7 @@ async function main() {
   await gemini.install({ port: config.port, pluginDir: config.pluginDir, mcpConfigPath });
   await antigravity.install({ port: config.port, pluginDir: config.pluginDir, mcpConfigPath });
   // Pre-warm dynamic model lists in the background so New Chat and New Session open immediately.
+  if (detected.installed) void claude.listModels?.().catch(() => {});
   if (detectedAntigravity.installed) void antigravity.listModels?.().catch(() => {});
   if (detectedCodex.installed) void codex.listModels?.().catch(() => {});
 
