@@ -18,6 +18,33 @@ Select an installed agent and a model when starting a chat. The daemon binds tha
 | Background tasks | Agent and Task calls | Codex child threads | Subagents and swarm workers |
 | Permission modes | Ask before edits, Read only, Accept edits | Also Supervised (default), Auto and one-turn Full access | Also Supervised (default), Auto (when advertised) and one-turn Full access |
 
+## Slash commands
+
+Type `/` at the start of a desktop or web chat message. Search by name or description, use ↑ and ↓ to navigate, then press Enter or Tab or click a result. Esc closes the menu. The badge identifies the source. AgentVan actions run locally. Provider commands go into the draft for review before sending, except for the immediate usage lookup.
+
+| AgentVan command | Action |
+| --- | --- |
+| `/model` | Open the model and reasoning picker |
+| `/permissions` | Choose permissions for the next message |
+| `/tools` | Choose a tool profile when permissions allow it |
+| `/new` | Open a new chat in the current folder using the default agent |
+| `/handoff` | Open the Handoff panel for an existing chat and review the draft before sending |
+
+The same commands work in Claude Code, Codex and Antigravity. During a turn, only `/new` is available among the AgentVan actions. Local commands are never queued or sent as prompts. Any text following a picker command stays in the draft.
+
+### Native Codex and Claude commands
+
+| Command | Behavior |
+| --- | --- |
+| `/goal <objective>` | Start work toward a completion condition. In an existing chat, send `/goal` to check it or `/goal clear` to remove it. Codex also accepts `/goal pause` and `/goal resume`. |
+| `/compact` | Summarize context in an existing native session. Claude also accepts instructions after the command. |
+| `/usage-limits` | Check the provider's usage windows and local reset times. This opens a panel without creating a turn or saving account information to chat history. Some accounts do not report limits. |
+| `/skill:<name> <request>` | Invoke a skill from the selected project's catalog. The daemon checks availability again on send. |
+
+Choose a folder to load skills. Reopen the menu to refresh them. Codex resolves enabled skills through `skills/list` and submits a structured skill input. Claude keeps restricted mode and the selected tool profile. It enables slash expansion only for supported command turns, checks the CLI's initialization response and exposes a subset of bundled skills. Full can also show custom skills when Claude reports them. Restricted mode can hide project customizations.
+
+Goals may use multiple provider turns and consume quota. Choose a permission mode other than one-turn Full access. Native turns run on the same connection while the goal is active. Use Stop to interrupt work immediately. In Codex this also requests a pause. Commands sent during work join the queue, except for usage lookups. Finish starting a chat from a handoff or switching to a new Codex thread before sending commands. Use attachments with skills or regular messages.
+
 ## Antigravity tool profiles
 
 New desktop and web Antigravity chats preselect **Full** tools with **Supervised** permissions and ask for confirmation before the first send. Read-only and phone-created chats use **Files**. Non-Full profiles start `agy acp` with `--include-default-customizations=false`; non-Full-access turns keep `--sandbox` enabled.

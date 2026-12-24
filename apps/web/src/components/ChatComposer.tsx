@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { type Ref, useEffect, useRef, useState } from 'react';
 import {
   CHAT_FILE_LIMIT, type ChatAgent, type ChatCheckout, type ChatPermission, type ChatToolProfile,
 } from '@agentvan/shared';
@@ -111,7 +111,8 @@ export function CheckoutPicker({ cwd, change, browse, disabled }: {
   </div>;
 }
 
-export function ChatTools({ value, change, disabled, readOnly, agent }: {
+export function ChatTools({ ref, value, change, disabled, readOnly, agent }: {
+  ref?: Ref<HTMLSelectElement>;
   agent: ChatAgent;
   value: ChatToolProfile; change: (profile: ChatToolProfile) => void; disabled: boolean; readOnly: boolean;
 }) {
@@ -121,7 +122,7 @@ export function ChatTools({ value, change, disabled, readOnly, agent }: {
     <Icon name="terminal" size={14} />
     <span className="capitalize">{codex && value === 'files' ? 'Local' : value}</span>
     <Icon name="chevron" size={11} className="rotate-90" />
-    <select aria-label={label + ' tool profile'} className={select} disabled={disabled || readOnly} value={value}
+    <select ref={ref} aria-label={label + ' tool profile'} className={select} disabled={disabled || readOnly} value={value}
       onChange={e => change(e.target.value as ChatToolProfile)}>
       <option value="files">{codex ? 'Local · Files and shell' : 'Files · Files and questions'}</option>
       <option value="core">Core · Files, shell and web search</option>
@@ -134,7 +135,8 @@ export function ChatTools({ value, change, disabled, readOnly, agent }: {
 export const modes = { supervised: 'Supervised', ask: 'Ask before edits', 'deny-edits': 'Read only',
   'accept-edits': 'Accept edits', auto: 'Auto', full: 'Full access' };
 
-export function PermissionPicker({ value, change, disabled, supervisedCapable }: {
+export function PermissionPicker({ ref, value, change, disabled, supervisedCapable }: {
+  ref?: Ref<HTMLSelectElement>;
   value: ChatPermission; change: (mode: ChatPermission) => void; disabled: boolean; supervisedCapable: boolean;
 }) {
 
@@ -144,7 +146,7 @@ export function PermissionPicker({ value, change, disabled, supervisedCapable }:
     <Icon name="shield" size={14} className="shrink-0" />
     <span>{modes[value]}</span>
     <Icon name="chevron" size={11} className="rotate-90" />
-    <select aria-label="Permissions" className={select} disabled={disabled} value={value}
+    <select ref={ref} aria-label="Permissions" className={select} disabled={disabled} value={value}
       onChange={e => change(e.target.value as ChatPermission)}>
       {supervisedCapable && <option value="supervised">{modes.supervised}</option>}
       <option value="ask">{modes.ask}</option>

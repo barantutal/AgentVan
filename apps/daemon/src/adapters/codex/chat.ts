@@ -2,7 +2,8 @@ import type { ChatImage } from '../../chat/attachments.ts';
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { createInterface } from 'node:readline';
-import { codexAgentsEnabled, type ChatFileChange, type ChatRequest, type ChatSummary } from '@agentvan/shared';
+import { codexAgentsEnabled, nativeChatCommand, type ChatFileChange, type ChatRequest, type ChatSummary } from '@agentvan/shared';
+import { codexSkills } from '../../chat/nativeCommands.ts';
 import type { ChatEvent, ChatProvider } from '../../chat/service.ts';
 import { chatQuestions } from '../../chat/questions.ts';
 import { codexSubagents, commandTool } from './subagents.ts';
@@ -33,13 +34,14 @@ function turnFailure(error?: { codexErrorInfo?: unknown; message?: unknown }) {
   }
 }
 
-function toolProfile(chat: ChatSummary) {
+type ToolSettings = Pick<ChatSummary, 'permission' | 'codexProfile'>;
+function toolProfile(chat: ToolSettings) {
   return chat.permission === 'deny-edits' ? undefined : chat.codexProfile;
 }
 
 // App Server is started afresh for each turn. Keep discovery separate from sandbox
 // and review policy, including when resuming a thread that used a different profile.
-export function codexChatArgs(chat: ChatSummary) {
+export function codexChatArgs(chat: ToolSettings) {
   const profile = toolProfile(chat);
   const agents = codexAgentsEnabled(profile);
   const external = profile === 'full' ? '--enable' : '--disable';
@@ -68,6 +70,12 @@ function patch(raw: unknown): ChatFileChange[] | undefined {
 
 // One App Server connection handles one local turn. Protocol IDs never come from browser actions.
 export function codexProtocol(chat: ChatSummary, text: string, send: Send, emit: (event: ChatEvent) => void, images: ChatImage[] = []) {
+  const command = nativeChatCommand('codex', text);
+  const goal = command?.kind === 'goal' ? command.args : undefined;
+  const goalRun = !!goal && goal !== 'clear' && goal !== 'pause';
+  let goalCheck = 0;
+  let goalState: string | undefined;
+  let resetTier = false;
   const fork = !chat.sessionId && chat.source?.mode === 'fork' ? chat.source.id : undefined;
   const full = chat.permission === 'full';
   const externalTools = toolProfile(chat) === 'full';
@@ -94,6 +102,23 @@ export function codexProtocol(chat: ChatSummary, text: string, send: Send, emit:
   const call = (id: string, method: string, params: object) => send({ id, method, params });
   const reply = (id: RpcId, result: object) => send({ id, result });
   const input = (value: string) => [{ type: 'text', text: value, text_elements: [] }];
+  function startPrompt(parts: object[]) {
+    const pictures = images.map(({ mime, data }) => ({ type: 'image', url: 'data:' + mime + ';base64,' + data }));
+    call('turn', 'turn/start', { threadId, input: [...parts, ...pictures], clientUserMessageId: chat.turnId,
+      effort: chat.effort || (chat.sessionId ? defaultEffort : undefined),
+      ...(resetTier ? { serviceTier: null } : {}) });
+  }
+  function reportGoal(value: any) {
+    if (value && (value.threadId !== threadId || typeof value.objective !== 'string' ||
+        !['active', 'paused', 'complete', 'blocked', 'budgetLimited', 'usageLimited'].includes(value.status))) {
+      return finish('Codex returned an unexpected goal.');
+    }
+    const status = value?.status ?? 'none';
+    if (status !== goalState) emit({ type: 'text', separate: true, text: value
+      ? 'Goal ' + status + ' · ' + value.objective.slice(0, 2000) : 'No active goal.' });
+    goalState = status;
+    if (!turnId && (!goalRun || status !== 'active')) finish();
+  }
   function finish(error?: string) {
     if (ended) return;
     ended = true;
@@ -174,11 +199,29 @@ export function codexProtocol(chat: ChatSummary, text: string, send: Send, emit:
       threadId = actual;
       subagents = codexSubagents(actual, emit);
       emit({ type: 'session', id: actual });
-      const pictures = images.map(({ mime, data }) => ({ type: 'image', url: 'data:' + mime + ';base64,' + data }));
-      const turnEffort = chat.effort || (chat.sessionId ? defaultEffort : undefined);
-      call('turn', 'turn/start', { threadId, input: [...input(text), ...pictures], clientUserMessageId: chat.turnId,
-        effort: turnEffort,
-        ...(!chat.fast && result.serviceTier === 'priority' ? { serviceTier: null } : {}) });
+      resetTier = !chat.fast && result.serviceTier === 'priority';
+      if (command?.kind === 'compact') return call('compact', 'thread/compact/start', { threadId });
+      if (command?.kind === 'skill') return call('skills', 'skills/list', { cwds: [chat.cwd], forceReload: true });
+      if (goal !== undefined) {
+        if (!goal) return call('goal', 'thread/goal/get', { threadId });
+        if (goal === 'clear') return call('clear', 'thread/goal/clear', { threadId, origin: 'user' });
+        // Setting an active goal starts native turns. A second turn/start would race them.
+        return call('goal', 'thread/goal/set', { threadId, origin: 'user', status: goal === 'pause' ? 'paused' : 'active',
+          ...(goal === 'pause' || goal === 'resume' ? {} : { objective: goal }) });
+      }
+      startPrompt(input(text));
+    } else if (id === 'skills' && command?.kind === 'skill') {
+      const skill = codexSkills(result, chat.cwd).get(command.name);
+      if (!skill) return finish('That skill is unavailable in this project or profile. Reopen the command menu.');
+      startPrompt([...input('$' + command.name + (command.args ? ' ' + command.args : '')),
+        { type: 'skill', name: command.name, path: skill.path }]);
+    } else if (id === 'clear') {
+      emit({ type: 'text', text: result.cleared ? 'Goal cleared.' : 'No active goal.' });
+      finish();
+    } else if (id === 'goal' || id === 'goal-check-' + goalCheck) {
+      if (!stopped) reportGoal(result.goal);
+    } else if (id === 'pause-on-stop' && !turnId) {
+      finish();
     } else if (id === 'turn') {
       if (!result.turn?.id || (turnId && result.turn.id !== turnId)) return finish('Unexpected Codex turn.');
       turnId = result.turn.id;
@@ -261,11 +304,25 @@ export function codexProtocol(chat: ChatSummary, text: string, send: Send, emit:
       if (turnId && !stopped) subagents?.notification(method, p);
       return;
     }
-    if (method === 'turn/started') {
+    if (method === 'thread/goal/updated' && goalRun && goalState && !stopped) {
+      reportGoal(p.goal);
+    } else if (method === 'turn/started') {
       if (turnId && turnId !== p.turn.id) return finish('Unexpected Codex turn.');
       turnId = p.turn.id;
     } else if (method === 'turn/completed' && turnId && p.turn.id === turnId) {
-      if (p.turn.status === 'completed' || (stopped && p.turn.status === 'interrupted')) finish();
+      if (p.turn.status === 'completed' && !stopped && goalRun) {
+        // Keep the same connection, permission callbacks and Stop control across native turns.
+        turnId = undefined;
+        terminalError = undefined;
+        for (const key of pending.keys()) cancel(key);
+        changes.clear();
+        accepted.clear();
+        mcpCalls.clear();
+        call('goal-check-' + ++goalCheck, 'thread/goal/get', { threadId });
+      } else if (p.turn.status === 'completed' || (stopped && p.turn.status === 'interrupted')) {
+        if (command?.kind === 'compact' && !stopped) emit({ type: 'text', text: 'Context compacted.' });
+        finish();
+      }
       else finish(turnFailure(p.turn.error) ?? terminalError ??
         'Codex did not complete the turn. Check the project before continuing.');
     } else if (method === 'serverRequest/resolved' && p.requestId != null) {
@@ -362,8 +419,9 @@ export function codexProtocol(chat: ChatSummary, text: string, send: Send, emit:
       steer?.done(false);
       stopped = true;
       pending.clear();
+      if (goalRun && threadId) call('pause-on-stop', 'thread/goal/set', { threadId, status: 'paused', origin: 'user' });
       if (turnId) call('interrupt', 'turn/interrupt', { threadId, turnId });
-      else finish();
+      else if (!goalRun || !threadId) finish();
     },
   };
 }

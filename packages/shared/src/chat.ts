@@ -188,6 +188,20 @@ export interface ChatSlashCommand {
   hint?: string;
 }
 
+export type NativeChatCommand =
+  | { kind: 'goal' | 'compact' | 'usage-limits'; args: string }
+  | { kind: 'skill'; name: string; args: string };
+
+/** Only explicit leading tokens have command semantics. ACP owns its own syntax. */
+export function nativeChatCommand(agent: ChatAgent, text: string): NativeChatCommand | undefined {
+  if (agent === 'antigravity') return;
+  const token = /^\/(\S+)/.exec(text)?.[1];
+  if (!token) return;
+  const args = text.slice(token.length + 1).trim();
+  if (token === 'goal' || token === 'compact' || token === 'usage-limits') return { kind: token, args };
+  if (token.startsWith('skill:')) return { kind: 'skill', name: token.slice(6), args };
+}
+
 export interface ChatSubagentTranscript {
   childId: string;
   role?: string;

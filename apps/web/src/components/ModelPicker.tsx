@@ -1,5 +1,5 @@
 import type { AgentModelChoice, ChatAgent } from '@agentvan/shared';
-import { type KeyboardEvent, useRef, useState } from 'react';
+import { type KeyboardEvent, type RefObject, useRef, useState } from 'react';
 import { agents, chatEffort, effortChoices, effortLabel } from '../chatModels.ts';
 import { AgentLogo } from './AgentLogo.tsx';
 import { Dropdown } from './Dropdown.tsx';
@@ -12,6 +12,7 @@ const segment = 'flex items-center gap-1 rounded-md px-2 py-1 text-xs text-muted
 
 /** Agent, model, reasoning effort and speed for a new or existing chat, in one menu. */
 export function ModelPicker({
+  triggerRef,
   agent,
   models,
   value,
@@ -25,6 +26,7 @@ export function ModelPicker({
   allowDefaultEffort = true,
   footerNote,
 }: {
+  triggerRef?: RefObject<HTMLButtonElement | null>;
   agent: ChatAgent;
   /** Models of the selected agent, one entry per family */
   models: readonly AgentModelChoice[];
@@ -109,6 +111,7 @@ export function ModelPicker({
   }
   return (
     <Dropdown
+      triggerRef={triggerRef}
       label={canSwitchAgent ? 'Agent and model' : 'Model and reasoning'}
       triggerClassName="flex min-w-0 items-center gap-1.5 rounded-lg border border-border bg-panel px-2 py-1.5 text-xs hover:bg-raised aria-expanded:border-accent/70 aria-expanded:bg-raised"
       menuClassName={(canSwitchAgent ? 'w-[560px]' : 'w-[512px]') + ' max-w-[calc(100vw-16px)] overflow-hidden! p-0!'}

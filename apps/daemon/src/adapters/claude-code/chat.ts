@@ -1,7 +1,8 @@
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { createInterface } from 'node:readline';
-import type { ChatRequest, ChatSummary, ChatToolProfile } from '@agentvan/shared';
+import { nativeChatCommand, type ChatRequest, type ChatSummary, type ChatToolProfile } from '@agentvan/shared';
+import { claudeCommands } from '../../chat/nativeCommands.ts';
 import type { ChatImage } from '../../chat/attachments.ts';
 import type { ChatEvent, ChatProvider } from '../../chat/service.ts';
 import { chatQuestions } from '../../chat/questions.ts';
@@ -17,7 +18,7 @@ function profile(chat: Context): ChatToolProfile {
   return chat.permission === 'deny-edits' ? 'files' : chat.claudeProfile ?? 'files';
 }
 
-export function chatToolArgs(chat: Context): string[] {
+export function chatToolArgs(chat: Context, enableCommand = false): string[] {
   const selected = profile(chat);
   const browser = selected === 'lean' || selected === 'full';
   const tools = ['Read', 'Glob', 'Grep', 'AskUserQuestion'];
@@ -27,7 +28,7 @@ export function chatToolArgs(chat: Context): string[] {
   // --tools controls visibility. Force a prompt even for normally allowed shell commands.
   const ask = [...core, ...agents, 'mcp__claude-in-chrome', 'mcp__*'];
   return [
-    '--restricted', '--disable-slash-commands',
+    '--restricted', ...(enableCommand ? [] : ['--disable-slash-commands']),
     ...(selected === 'full' ? [] : ['--safe-mode', '--strict-mcp-config']),
     browser ? '--chrome' : '--no-chrome',
     '--tools', tools.join(','),
@@ -65,12 +66,13 @@ export function chatRequest(id: string, tool: string, raw: unknown, chat?: Conte
 export function claudeChatArgs(
   chat: Pick<ChatSummary, 'id' | 'cwd' | 'claudeProfile' | 'permission' | 'model' | 'effort' | 'source'>,
   resume: boolean,
+  text = '',
 ): string[] {
   const fork = !resume && chat.source?.mode === 'fork' ? chat.source.id : undefined;
   return [
     '-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose',
     '--include-partial-messages', '--permission-prompt-tool', 'stdio', '--permission-mode', 'default',
-    ...chatToolArgs(chat),
+    ...chatToolArgs(chat, !!nativeChatCommand('claude-code', text)),
     ...(chat.model ? ['--model', chat.model] : []),
     ...(chat.effort ? ['--effort', chat.effort] : []),
     ...(fork ? ['--resume', fork, '--fork-session'] : []),
@@ -108,6 +110,8 @@ export function claudeProtocol(
   let result = false;
   let ended = false;
   let streamed = false;
+  const command = nativeChatCommand('claude-code', text);
+  let hasOutput = false;
   const edits = new Map<string, string>();
   const pending = new Set<string>();
   const subagents = new Map<string, TrackedSubagent>();
@@ -148,10 +152,17 @@ export function claudeProtocol(
       if (reply.subtype !== 'success') return end('Claude rejected the control request. Check your CLI version and login.');
       if (reply.request_id === init && !started && !stopping) {
         started = true;
+        let prompt = text;
+        if (command) {
+          const name = command.kind === 'skill' ? 'skill:' + command.name : command.kind;
+          const commands = claudeCommands(reply.response?.commands, profile(chat) === 'full');
+          if (!commands.some(c => c.name === name)) return end('This command is unavailable in the selected Claude profile.');
+          if (command.kind === 'skill') prompt = '/' + command.name + (command.args ? ' ' + command.args : '');
+        }
         const content = images.length ? [
           ...images.map(({ mime, data }) => ({ type: 'image', source: { type: 'base64', media_type: mime, data } })),
-          { type: 'text', text },
-        ] : text;
+          { type: 'text', text: prompt },
+        ] : prompt;
         send({ type: 'user', session_id: chat.id, message: { role: 'user', content }, parent_tool_use_id: null });
       } else if (reply.request_id === stop && stopping) {
         acknowledged = true;
@@ -164,7 +175,15 @@ export function claudeProtocol(
         if (acknowledged) end();
       } else if (msg.is_error || msg.subtype !== 'success') {
         end('Claude could not complete this turn. Check sign-in, model access and session availability.');
-      } else end();
+      } else {
+        if (command && !hasOutput && typeof msg.result === 'string' && msg.result) {
+          emit({ type: 'text', text: msg.result.slice(0, 64000) });
+          hasOutput = true;
+        }
+        if (command?.kind === 'goal' && msg.queued_turn_count > 0) { result = false; return; }
+        if (command?.kind === 'compact' && !hasOutput) emit({ type: 'text', text: 'Context compacted.' });
+        end();
+      }
     } else if (stopping) return;
     else if (msg.type === 'system') {
       const childId = typeof msg.task_id === 'string' && msg.task_id.trim() ? msg.task_id.trim() : undefined;
@@ -234,6 +253,7 @@ export function claudeProtocol(
         });
       } else {
         streamed = true;
+        hasOutput = true;
         emit({ type: 'text', text: String(msg.event.delta.text) });
       }
     } else if (msg.type === 'assistant' && Array.isArray(msg.message?.content)) {
@@ -289,7 +309,10 @@ export function claudeProtocol(
       }
 
       for (const block of msg.message.content) {
-        if (block.type === 'text' && !streamed) emit({ type: 'text', text: String(block.text) });
+        if (block.type === 'text' && !streamed) {
+          hasOutput = true;
+          emit({ type: 'text', text: String(block.text) });
+        }
         if (block.type === 'tool_use' && block.name !== 'AskUserQuestion') {
           if (agents.includes(block.name) && typeof block.id === 'string' && block.id) {
             const input = block.input && typeof block.input === 'object' ? (block.input as Record<string, unknown>) : undefined;
@@ -420,7 +443,7 @@ export function claudeChat(bin: string): ChatProvider {
     for (const key of Object.keys(env)) {
       if (/^(AGENTVAN_|CLAUDECODE$|CLAUDE_CODE_SESSION_ID|ANTHROPIC_)/.test(key)) delete env[key];
     }
-    const child = spawn(bin, claudeChatArgs(chat, resume), { env, cwd: chat.cwd, stdio: ['pipe', 'pipe', 'ignore'] });
+    const child = spawn(bin, claudeChatArgs(chat, resume, text), { env, cwd: chat.cwd, stdio: ['pipe', 'pipe', 'ignore'] });
     let closed = false;
     const send = (data: object) => {
       if (!closed) child.stdin.write(JSON.stringify(data) + '\n');

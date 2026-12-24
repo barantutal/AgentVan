@@ -2,7 +2,9 @@ import { chatCheckouts, chatFiles, ReviewError } from './chat/changes.ts';
 import { HandoffGitError, receiveGit } from './chat/handoffGit.ts';
 import type { ChatAgent, HandoffGit } from '@agentvan/shared';
 import type { ActivityService } from './activity.ts';
-import { ChatError, type ChatService } from './chat/service.ts';
+import { ChatError, projectDirectory, type ChatService } from './chat/service.ts';
+import { providerInfo, type InfoAgent } from './chat/providerInfo.ts';
+import { homedir } from 'node:os';
 import { sessionSource } from './chat/source.ts';
 import type { ChatArchiveRequest, ChatCommand, ChatPreferenceRequest, SessionChatPreview } from '@agentvan/shared';
 import type { Devices } from './mobile/devices.ts';
@@ -82,6 +84,7 @@ const COOKIE = 'agentvan_token';
 const TERMINAL_ID = /^t[0-9a-f]{8}$/;
 
 export interface ServerDeps {
+  chatBins?: Partial<Record<InfoAgent, string>>;
   activity?: ActivityService;
   chats?: ChatService;
   accounts: IntegrationAccounts;
@@ -315,6 +318,24 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
     try { return await deps.orchestration.action(req.params.id, req.body); }
     catch (err) { return reply.code(409).send({ error: (err as Error).message }); }
   });
+
+  app.post<{ Body: { agent: InfoAgent; action: 'commands' | 'usage'; cwd?: string; full?: boolean } }>(
+    '/api/chat-provider-info', async (req, reply) => {
+      reply.header('cache-control', 'no-store');
+      const { agent, action, cwd, full } = req.body ?? {};
+      if ((agent !== 'codex' && agent !== 'claude-code') || (action !== 'commands' && action !== 'usage'))
+        return reply.code(400).send({ error: 'Unsupported lookup.' });
+      const bin = deps.chatBins?.[agent];
+      if (!bin) return reply.code(503).send({ error: 'Provider unavailable.' });
+      try {
+        const usage = action === 'usage';
+        const project = usage ? homedir() : projectDirectory(cwd ?? '');
+        return await providerInfo(bin, agent, project, !usage && full === true, usage);
+      } catch (error) {
+        if (error instanceof ChatError) return reply.code(400).send({ error: error.message });
+        return reply.code(503).send({ error: 'Provider lookup failed. Check your CLI version and sign-in.' });
+      }
+    });
 
   app.get<{ Querystring: { agent?: string } }>('/api/chat-commands', async (req) => {
     const agent = req.query.agent;

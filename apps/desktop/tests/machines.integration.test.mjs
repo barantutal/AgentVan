@@ -28,7 +28,7 @@ test('a desktop pairs with the host, respects grants, starts a chat and loses ac
     },
   }, () => {});
   const app = await phoneServer({
-    config: { webDist: home }, sessions: {}, chats, adapters: new Map(),
+    config: { home, webDist: home }, sessions: {}, chats, adapters: new Map(),
     store: { listTerminals: () => [], latestCodexUsage: () => undefined },
   }, devices, { list: () => [] });
   t.after(async () => {
