@@ -695,6 +695,10 @@ export class ChatService {
     if (this.live.get(live.chat.id) !== live) return;
     if (event.type === 'usage') {
       addUsage(live.chat, now(), event.tokens, event.costUsd);
+      if (typeof event.costUsd === 'number' && Number.isFinite(event.costUsd) && event.costUsd >= 0) {
+        live.chat.costUsd = (live.chat.costUsd ?? 0) + event.costUsd;
+        live.flush ??= setTimeout(() => this.publish(live), 50);
+      }
       return;
     }
     if (event.type === 'end') return this.finish(live, event.error);

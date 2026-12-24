@@ -6,7 +6,7 @@ import { collectChatSubagents } from '../chatSubagents.ts';
 import { chatDefaults, chatToolProfile } from '../newSession.ts';
 import { agents, chatAgentLabel, chatEffort, effortChoices, effortLabel, useAgentModels } from '../chatModels.ts';
 import { EarlierMessages, OriginalSession, SourceEditor, type SessionDraft } from './SessionChat.tsx';
-import { IS_MAC, sessionTitle } from '../format.ts';
+import { chatCostUsd, formatContext, formatCost, IS_MAC, sessionTitle } from '../format.ts';
 import { newChatPane, type Find, useStore } from '../store.ts';
 import { AttachButton, CheckoutPicker, ChatTools, DraftFiles, PermissionPicker, useAttachments } from './ChatComposer.tsx';
 import { ChatSubagentBar, SubagentContextView } from './ChatSubagents.tsx';
@@ -433,6 +433,8 @@ export function ChatView({
   const [activeSubagentId, setActiveSubagentId] = useState<string | null>(null);
   useEffect(() => { setActiveSubagentId(null); }, [id]);
   const chat = data?.chat;
+  const session = useStore(s => chat?.sessionId ? s.sessions[chat.sessionId] : undefined);
+  const costUsd = chatCostUsd(chat, session);
   const subagents = useMemo(() => collectChatSubagents(data?.turns ?? []), [data?.turns]);
   const activeSubagent = activeSubagentId
     ? subagents.find(s => s.id === activeSubagentId || s.childId === activeSubagentId)
@@ -714,6 +716,47 @@ export function ChatView({
             <Icon name="terminal" size={15} /> Open in terminal
           </button>}
           {id && <div className="ml-auto flex shrink-0 items-center gap-1 text-xs font-medium">
+            {chat && (session?.contextTokens != null || costUsd != null) && (
+              <div className="mr-1.5 flex shrink-0 items-center gap-2.5 text-xs font-normal text-muted">
+                {session?.contextTokens != null && (
+                  chat.agent === 'claude-code' && session.hasTranscript ? (
+                    <button
+                      type="button"
+                      onClick={() => useStore.getState().activate({ kind: 'session', id: session.id, view: 'context' })}
+                      title={
+                        session.contextEstimated
+                          ? 'Estimated context size after compaction; the next model call measures it. Click to see the breakdown.'
+                          : 'Context size at the last model call. Click to see the breakdown.'
+                      }
+                      className="flex items-center gap-1.5 rounded-lg border border-border bg-raised px-2 py-1 text-text hover:border-hover hover:bg-hover"
+                    >
+                      <span className="font-mono">{formatContext(session)}</span>
+                      <span className="hidden text-faint @min-[480px]/chat:inline">tokens</span>
+                    </button>
+                  ) : (
+                    <span
+                      title={
+                        session.contextEstimated
+                          ? 'Estimated context size after compaction; the next model call measures it.'
+                          : 'Context size at the last model call'
+                      }
+                      className="flex items-center gap-1.5 rounded-lg border border-border bg-raised px-2 py-1 text-muted"
+                    >
+                      <span className="font-mono">{formatContext(session)}</span>
+                      <span className="hidden text-faint @min-[480px]/chat:inline">tokens</span>
+                    </span>
+                  )
+                )}
+                {costUsd != null && (
+                  <span
+                    title="Reported cost for this chat"
+                    className="hidden tabular-nums @min-[600px]/chat:inline"
+                  >
+                    {formatCost(costUsd)}
+                  </span>
+                )}
+              </div>
+            )}
             {chat?.source && <OriginalSession id={chat.source.id} />}
             {chat?.from && <button aria-label="Original chat" title="Original chat" onClick={() => open(chat.from!.id)}
               className="rounded-md p-2 hover:bg-hover"><Icon name="switch" size={15} /></button>}

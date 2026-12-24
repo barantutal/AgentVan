@@ -337,6 +337,8 @@ export function ContextInspector({ session }: { session: SessionDTO }) {
   const activate = useStore((s) => s.activate);
   const openConfig = useStore((s) => s.openConfig);
   const liveTerminal = useStore((s) => (session.terminalId ? s.terminals[session.terminalId] : undefined));
+  const linkedChat = useStore((s) => Object.values(s.chats).find((c) => c.sessionId === session.id));
+  const stashedChat = useStore((s) => (s.stash?.kind === 'chat' ? s.stash : undefined));
   const [report, setReport] = useState<ContextReport | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -358,6 +360,7 @@ export function ContextInspector({ session }: { session: SessionDTO }) {
   }, [session.id, session.contextTokens]);
 
   const estimated = report ? report.current.items.some((i) => i.tokens !== null) : false;
+  const costUsd = report ? (report.totalCostUsd ?? linkedChat?.costUsd ?? null) : null;
 
   return (
     <section className="flex min-h-0 flex-1 flex-col">
@@ -394,7 +397,7 @@ export function ContextInspector({ session }: { session: SessionDTO }) {
             onClick={() => activate({ kind: 'session', id: session.id })}
             className="shrink-0 rounded-md border border-border px-3 py-1.5 text-xs text-muted hover:bg-raised hover:text-text"
           >
-            Back to transcript
+            {stashedChat ? 'View transcript' : 'Back to transcript'}
           </button>
         )}
       </header>
@@ -424,7 +427,7 @@ export function ContextInspector({ session }: { session: SessionDTO }) {
                 />
                 <Tile
                   label="Cost"
-                  value={report.totalCostUsd !== null ? formatCost(report.totalCostUsd) : '—'}
+                  value={costUsd !== null ? formatCost(costUsd) : '—'}
                   sub="At API prices, Claude Code's estimate"
                 />
               </div>
