@@ -191,8 +191,15 @@ export function createCodexAdapter(opts: { sessionsDir?: string; port: number })
       if (!payload || typeof payload !== 'object') return [];
       const p = payload as Record<string, unknown>;
       if (typeof p.session_id !== 'string' || !/^[0-9a-f-]{36}$/i.test(p.session_id)) return [];
-      const terminalId = headers['x-agentvan-terminal'];
-      if (!terminalId || !/^t[0-9a-f]{8}$/.test(terminalId)) return [];
+      const rawTerminal = headers['x-agentvan-terminal']?.trim();
+      const external = headers['x-agentvan-external'] === '1';
+      let terminalId: string | null = null;
+      if (rawTerminal) {
+        if (!/^t[0-9a-f]{8}$/.test(rawTerminal)) return [];
+        terminalId = rawTerminal;
+      } else if (!external) {
+        return [];
+      }
       let event: AgentEvent;
       switch (p.hook_event_name) {
         case 'SessionStart': {

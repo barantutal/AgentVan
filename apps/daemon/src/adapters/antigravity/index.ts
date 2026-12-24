@@ -11,7 +11,7 @@ import { recordMessage, tokenSum } from '../../daily-usage.ts';
 import { googlePermissionHook } from '../../mobile/approvals.ts';
 import { googleMatcher } from '../../mobile/google.ts';
 import { readNewLines } from '../../tail.ts';
-import { defaultBinDirs, findBin } from '../../util.ts';
+import { defaultBinDirs, findBin, shellQuote } from '../../util.ts';
 import { emptySummary, type AgentAdapter, type InstallContext, type LaunchSpec, type TranscriptSummary } from '../types.ts';
 
 const run = promisify(execFile);
@@ -202,6 +202,7 @@ export function foldLine(summary: TranscriptSummary, line: string): TranscriptIt
     summary.lastIsInterrupt = false;
     summary.firstPrompt ??= clip(clipped, 300);
     summary.lastPrompt = clip(clipped, 300);
+    if (at && Number.isFinite(Date.parse(at))) summary.turn = { at, state: 'started' };
     return [{ kind: 'user', id, at, text: clipped }];
   }
 
@@ -228,18 +229,39 @@ export function foldLine(summary: TranscriptSummary, line: string): TranscriptIt
       summary.lastAssistantText = clip(clipped, 300);
       out.push({ kind: 'assistant', id, at, text: clipped, model: summary.model ?? undefined });
     }
+    let hasToolCalls = false;
+    let questionTool: { name: string; summary: string } | null = null;
     if (Array.isArray(obj.tool_calls)) {
       for (const [index, rawCall] of obj.tool_calls.entries()) {
         if (!rawCall || typeof rawCall !== 'object') continue;
         const call = rawCall as Record<string, unknown>;
         if (typeof call.name !== 'string' || !call.name) continue;
+        hasToolCalls = true;
+        const toolArgSummary = clip(summarizeToolArgs(call.args), 1000);
+        if (call.name === 'ask_question' || call.name === 'AskUserQuestion') {
+          questionTool ??= { name: call.name, summary: clip(toolArgSummary, 300) };
+        }
         out.push({
           kind: 'tool',
           id: `${id}:tool:${index}`,
           at,
           name: call.name,
-          summary: clip(summarizeToolArgs(call.args), 1000),
+          summary: toolArgSummary,
         });
+      }
+    }
+    if (at && Number.isFinite(Date.parse(at))) {
+      if (questionTool) {
+        summary.turn = {
+          at,
+          state: 'needs_input',
+          tool: questionTool.name,
+          ...(questionTool.summary ? { message: questionTool.summary } : {}),
+        };
+      } else if (hasToolCalls) {
+        summary.turn = { at, state: 'started' };
+      } else if (content) {
+        summary.turn = { at, state: 'completed' };
       }
     }
     return out;
@@ -310,7 +332,11 @@ export function readSummaryMeta(dbPath: string, conversationId: string): { cwd: 
  * Hooks are guarded by `AGENTVAN_TERMINAL_ID` so Antigravity sessions outside AgentVan pay
  * virtually no overhead and never emit events to the daemon.
  */
-export function writeAntigravityPlugin(pluginDir: string, port: number): void {
+export function writeAntigravityPlugin(
+  pluginDir: string,
+  port: number,
+  opts: { externalWrapperPath?: string } = {},
+): void {
   const scriptsDir = path.join(pluginDir, 'scripts');
   const bridgePath = path.join(scriptsDir, 'mcp-bridge.sh');
 
@@ -343,12 +369,15 @@ export function writeAntigravityPlugin(pluginDir: string, port: number): void {
     '',
   ].join('\n');
 
+  const externalFallback = opts.externalWrapperPath
+    ? `else ${shellQuote(opts.externalWrapperPath)} antigravity; fi`
+    : `else printf '{}'; fi`;
   const hookCommand =
     `if [ -n "\${AGENTVAN_TERMINAL_ID:-}" ]; then ` +
     `curl -s -o /dev/null -m 2 -X POST -H 'content-type: application/json' ` +
     `-H "X-AgentVan-Terminal: \${AGENTVAN_TERMINAL_ID}" --data-binary @- ` +
-    `"http://127.0.0.1:\${AGENTVAN_PORT:-${port}}/hooks/antigravity" || true; ` +
-    `fi; printf '{}'`;
+    `"http://127.0.0.1:\${AGENTVAN_PORT:-${port}}/hooks/antigravity" || true; printf '{}'; ` +
+    externalFallback;
 
   const handler = { type: 'command', command: hookCommand, timeout: 5 };
   const hooksConfig = {
@@ -388,6 +417,8 @@ export interface AntigravityAdapterOptions {
   summariesDbPath?: string;
   /** Override Antigravity plugin install directory (default: ~/.gemini/config/plugins/agentvan) */
   pluginDir?: string;
+  /** Optional hook wrapper path when external Antigravity session hooks are opted in */
+  externalWrapperPath?: () => string | undefined;
   /** Optional disk cache path for `agy models` so New Chat / New Session open instantly after restart */
   modelsCachePath?: string;
 }
@@ -442,7 +473,7 @@ export function createAntigravityAdapter(opts: AntigravityAdapterOptions): Agent
   let inFlightModels: Promise<AgentModelChoice[]> | null = null;
 
   function ensurePlugin(ctx: InstallContext): void {
-    writeAntigravityPlugin(pluginDir, ctx.port);
+    writeAntigravityPlugin(pluginDir, ctx.port, { externalWrapperPath: opts.externalWrapperPath?.() });
     pluginWritten = true;
   }
 
@@ -544,8 +575,15 @@ export function createAntigravityAdapter(opts: AntigravityAdapterOptions): Agent
       if (!payload || typeof payload !== 'object') return [];
       const p = payload as Record<string, unknown>;
       if (typeof p.conversationId !== 'string' || !UUID_RE.test(p.conversationId)) return [];
-      const terminalId = headers['x-agentvan-terminal'];
-      if (!terminalId || !TERMINAL_ID.test(terminalId)) return [];
+      const rawTerminal = headers['x-agentvan-terminal']?.trim();
+      const external = headers['x-agentvan-external'] === '1';
+      let terminalId: string | null = null;
+      if (rawTerminal) {
+        if (!TERMINAL_ID.test(rawTerminal)) return [];
+        terminalId = rawTerminal;
+      } else if (!external) {
+        return [];
+      }
 
       const transcriptPath = typeof p.transcriptPath === 'string' && p.transcriptPath ? p.transcriptPath : null;
       const cwd =

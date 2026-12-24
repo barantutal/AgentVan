@@ -479,6 +479,7 @@ export function claudeChat(bin: string): ChatProvider {
     for (const key of Object.keys(env)) {
       if (/^(AGENTVAN_|CLAUDECODE$|CLAUDE_CODE_SESSION_ID|ANTHROPIC_)/.test(key)) delete env[key];
     }
+    env.AGENTVAN_MANAGED = '1';
     const child = spawn(bin, claudeChatArgs(chat, resume, text), { env, cwd: chat.cwd, stdio: ['pipe', 'pipe', 'ignore'] });
     let closed = false;
     const send = (data: object) => {

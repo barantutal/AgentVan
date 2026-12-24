@@ -18,6 +18,8 @@ import { loadConfig } from './config.ts';
 import { openDb } from './db.ts';
 import fs from 'node:fs';
 import { EpisodeService } from './episodes.ts';
+import { ExternalHooksManager } from './external-hooks.ts';
+import { ExternalProcessMonitor } from './external-monitor.ts';
 import { Indexer } from './indexer.ts';
 import { IntegrationAccounts } from './integrations/accounts.ts';
 import { McpServer } from './mcp.ts';
@@ -43,6 +45,7 @@ import { findBin } from './util.ts';
 import { Watchdog } from './watchdog.ts';
 
 const RECONCILE_MS = 3000;
+const EXTERNAL_MONITOR_MS = 5000;
 const SWEEP_MS = 60_000;
 
 async function main() {
@@ -56,13 +59,16 @@ async function main() {
 
   const db = openDb(config.dbPath);
   const store = new Store(db);
-  const sessions = new SessionService(store);
-  const activity = new ActivityService(db);
-  activity.prune();
-  activity.bindSessions(sessions);
   const settings = new Settings(db, process.env, undefined, {
     summaryModel: config.summaries.model === 'haiku' ? '' : config.summaries.model,
   });
+  const sessions = new SessionService(store, {
+    externalMonitoringEnabled: () => settings.get().monitorExternalSessions,
+    internalDataDir: config.home,
+  });
+  const activity = new ActivityService(db);
+  activity.prune();
+  activity.bindSessions(sessions);
 
   const mcpConfigPath = path.join(config.home, 'mcp-memory.json');
   const devices = new Devices(config.home);
@@ -89,10 +95,22 @@ async function main() {
       ),
     ],
   });
+  const installedClis = new Map<string, boolean>();
+  const externalHooks = new ExternalHooksManager({
+    home: config.home,
+    port: config.port,
+    db,
+    enabled: () => settings.get().monitorExternalSessions,
+    isCliInstalled: (agent) => installedClis.get(agent) === true,
+  });
+  externalHooks.ensureRuntimeFiles();
+
   const antigravity = createAntigravityAdapter({
     port: config.port,
     // Side-by-side preview and test profiles must not replace the installed CLI plugin.
     pluginDir: process.env.AGENTVAN_ANTIGRAVITY_PLUGIN_DIR || undefined,
+    externalWrapperPath: () =>
+      externalHooks.isAntigravityExternalEnabled() ? externalHooks.wrapperPath : undefined,
     modelsCachePath: path.join(config.home, 'antigravity-models.json'),
   });
   const adapters = new Map<string, AgentAdapter>([
@@ -107,6 +125,10 @@ async function main() {
     antigravity.detect(),
     claude.detect(),
   ]);
+  installedClis.set('claude-code', detected.installed);
+  installedClis.set('codex', detectedCodex.installed);
+  installedClis.set('gemini', detectedGemini.installed);
+  installedClis.set('antigravity', detectedAntigravity.installed);
   if (!detected.installed && !detectedCodex.installed && !detectedGemini.installed && !detectedAntigravity.installed) {
     console.warn('Warning: no supported coding agent CLI (claude, codex, gemini, agy) was found.');
   }
@@ -210,6 +232,7 @@ async function main() {
     mcp,
     settings,
     notifier,
+    externalHooks,
   });
 
   try {
@@ -248,6 +271,15 @@ async function main() {
     // If the watch couldn't be set up, changes show on the next panel refresh.
   }
   const watchdog = new Watchdog(tmux, store, sessions, adapters);
+  const externalMonitor = new ExternalProcessMonitor(store, sessions, {
+    tmuxSocket: config.tmuxSocket,
+    enabled: () => settings.get().monitorExternalSessions,
+  });
+  sessions.setExternalProcessChecker((id) => externalMonitor.isAlive(id));
+  void externalMonitor.tick().catch(() => {});
+  const externalMonitorTimer = setInterval(() => {
+    void externalMonitor.tick().catch(() => {});
+  }, EXTERNAL_MONITOR_MS);
   const reconcileTimer = setInterval(() => {
     void terminals
       .reconcile()
@@ -279,7 +311,9 @@ async function main() {
     if (stopping) return;
     stopping = true;
     clearInterval(reconcileTimer);
+    clearInterval(externalMonitorTimer);
     clearInterval(sweepTimer);
+    externalHooks.clearPortFile();
     for (const i of indexers) i.stop();
     chats.close();
     offChatActivity();

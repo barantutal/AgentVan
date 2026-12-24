@@ -28,7 +28,7 @@ export function command(bin: string, args: string[], opts: CommandOptions = {}):
   opts.signal?.throwIfAborted();
   return new Promise((resolve, reject) => {
     const supervised = !!opts.signal && process.platform !== 'win32';
-    const env = { ...(opts.env ?? cleanEnv()) };
+    const env: NodeJS.ProcessEnv = { ...(opts.env ?? cleanEnv()), AGENTVAN_MANAGED: '1' };
     for (const name of ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_COMMON_DIR', 'GIT_OBJECT_DIRECTORY', 'GIT_ALTERNATE_OBJECT_DIRECTORIES']) delete env[name];
     const child = supervised
       ? spawn(process.execPath, ['-e', supervisedCommand, '--', bin, ...args], {

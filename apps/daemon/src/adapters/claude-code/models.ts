@@ -98,6 +98,7 @@ export function probeClaudeModels(bin: string, baseEnv: NodeJS.ProcessEnv = proc
   for (const key of Object.keys(env)) {
     if (/^(AGENTVAN_|CLAUDECODE$|CLAUDE_CODE_SESSION_ID)/.test(key)) delete env[key];
   }
+  env.AGENTVAN_MANAGED = '1';
 
   const args = [
     '-p',

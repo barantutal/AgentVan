@@ -149,6 +149,7 @@ export function foldMessage(summary: TranscriptSummary, msg: Record<string, unkn
       summary.lastIsInterrupt = false;
       summary.firstPrompt ??= clip(clipped, 300);
       summary.lastPrompt = clip(clipped, 300);
+      if (at && Number.isFinite(Date.parse(at))) summary.turn = { at, state: 'started' };
       out.push({ kind: 'user', id, at, text: clipped });
     }
     return out;
@@ -164,11 +165,19 @@ export function foldMessage(summary: TranscriptSummary, msg: Record<string, unkn
       summary.lastAssistantText = clip(clipped, 300);
       out.push({ kind: 'assistant', id, at, text: clipped, model: summary.model ?? undefined });
     }
+    let awaitingTool: string | undefined;
+    let runningTool = false;
+    let hasTools = false;
     if (Array.isArray(msg.toolCalls)) {
       for (const [index, rawCall] of msg.toolCalls.entries()) {
         if (!rawCall || typeof rawCall !== 'object') continue;
         const call = rawCall as Record<string, unknown>;
         if (typeof call.name !== 'string' || !call.name) continue;
+        hasTools = true;
+        if (call.status === 'awaiting_approval') awaitingTool ??= call.name;
+        else if (call.status === 'executing' || call.status === 'scheduled' || call.status === 'validating') {
+          runningTool = true;
+        }
         const callId = stableId(`${id}:tool:${index}:${call.name}`, call.id);
         let argSummary = '';
         if (typeof call.args === 'string') argSummary = call.args;
@@ -181,6 +190,13 @@ export function foldMessage(summary: TranscriptSummary, msg: Record<string, unkn
         }
         out.push({ kind: 'tool', id: callId, at, name: call.name, summary: clip(argSummary, 1000) });
       }
+    }
+    const turnAt = at && Number.isFinite(Date.parse(at)) ? at : summary.lastActivityAt;
+    if (turnAt && Number.isFinite(Date.parse(turnAt))) {
+      if (awaitingTool) summary.turn = { at: turnAt, state: 'needs_input', tool: awaitingTool };
+      else if (runningTool) summary.turn = { at: turnAt, state: 'started' };
+      else if (text) summary.turn = { at: turnAt, state: 'completed' };
+      else if (hasTools) summary.turn = { at: turnAt, state: 'started' };
     }
     return out;
   }
@@ -463,8 +479,15 @@ export function createGeminiAdapter(opts: GeminiAdapterOptions): AgentAdapter {
       if (!payload || typeof payload !== 'object') return [];
       const p = payload as Record<string, unknown>;
       if (typeof p.session_id !== 'string' || !UUID_RE.test(p.session_id)) return [];
-      const terminalId = headers['x-agentvan-terminal'];
-      if (!terminalId || !TERMINAL_ID.test(terminalId)) return [];
+      const rawTerminal = headers['x-agentvan-terminal']?.trim();
+      const external = headers['x-agentvan-external'] === '1';
+      let terminalId: string | null = null;
+      if (rawTerminal) {
+        if (!TERMINAL_ID.test(rawTerminal)) return [];
+        terminalId = rawTerminal;
+      } else if (!external) {
+        return [];
+      }
 
       let event: AgentEvent;
       switch (p.hook_event_name) {

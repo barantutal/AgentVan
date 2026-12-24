@@ -1,11 +1,21 @@
+import path from 'node:path';
 import { classifyLimitError, type AgentEvent, type AgentKind, type EventEnvelope, isShellTerminal } from '@agentvan/shared';
 import type { TranscriptSummary } from './adapters/types.ts';
 import { applyInterrupt, applyUserAnswered, reduceStatus, type StatusState } from './status.ts';
 import type { SessionRow, Store } from './store.ts';
 import { clipJson, nowIso } from './util.ts';
 
-/** An external session without hooks that stays silent longer than this counts as ended. */
+/** An external session without hooks or a confirmed live process that stays silent longer than this counts as ended. */
 const EXTERNAL_IDLE_MS = 10 * 60 * 1000;
+
+export interface SessionServiceOptions {
+  /** Whether live monitoring of external sessions is enabled (defaults to true). */
+  externalMonitoringEnabled?: () => boolean;
+  /** Returns true when an external session currently matches a running OS process. */
+  isExternalProcessAlive?: (sessionId: string) => boolean;
+  /** AgentVan's own data directory; transcripts launched from inside it (e.g. summarizer) are internal. */
+  internalDataDir?: string;
+}
 
 export type TurnResult = 'done' | 'failed' | 'stopped';
 
@@ -117,7 +127,29 @@ export class SessionService {
   /** Called after each live event has been applied, with the status before it (for notifications) */
   onEvent: ((prev: StatusState, row: SessionRow, event: AgentEvent) => void) | null = null;
 
-  constructor(private readonly store: Store) {}
+  private readonly externalMonitoringEnabled: () => boolean;
+  private isExternalProcessAliveFn: (sessionId: string) => boolean;
+  private readonly internalDataPrefix: string | null;
+
+  constructor(private readonly store: Store, opts: SessionServiceOptions = {}) {
+    this.externalMonitoringEnabled = opts.externalMonitoringEnabled ?? (() => true);
+    this.isExternalProcessAliveFn = opts.isExternalProcessAlive ?? (() => false);
+    this.internalDataPrefix = opts.internalDataDir ? path.resolve(opts.internalDataDir) : null;
+  }
+
+  /** Connects the OS process monitor after construction when needed. */
+  setExternalProcessChecker(fn: (sessionId: string) => boolean): void {
+    this.isExternalProcessAliveFn = fn;
+  }
+
+  private isInternalTranscript(row: SessionRow): boolean {
+    if (this.store.ownsChat(row.id) || row.summary?.codexSubagent) return true;
+    if (!this.internalDataPrefix) return false;
+    const cwd = row.cwd ?? row.summary?.cwd ?? row.projectCwd;
+    if (!cwd) return false;
+    const resolved = path.resolve(cwd);
+    return resolved === this.internalDataPrefix || resolved.startsWith(this.internalDataPrefix + path.sep);
+  }
 
   /** Only a user launch starts the Active window. A restored tmux tab keeps its previous activity. */
   registerLaunch(o: { sessionId: string; terminalId: string; agentKind: AgentKind; cwd: string; resumed: boolean; restoreCreatedAt?: string }): void {
@@ -154,6 +186,9 @@ export class SessionService {
 
   handleEvent(env: EventEnvelope): void {
     const id = env.session.agentSessionId;
+    if (!env.terminalId) {
+      if (!this.externalMonitoringEnabled() || this.store.ownsChat(id)) return;
+    }
     if ((env.session.agentKind === 'codex' || env.session.agentKind === 'gemini' || env.session.agentKind === 'antigravity') && env.terminalId) {
       const terminal = this.store.getTerminal(env.terminalId);
       if (!terminal || terminal.closedAt || terminal.agentKind !== env.session.agentKind) return;
@@ -359,11 +394,25 @@ export class SessionService {
     row.cwd ??= o.summary.cwd;
 
     if (!row.hookSeen && row.origin === 'external') {
-      // No live event source: status is guessed from the last activity alone.
+      const internal = this.isInternalTranscript(row);
       const last = Date.parse(o.summary.lastActivityAt ?? o.fileModifiedAt);
-      row.status = Date.now() - last < EXTERNAL_IDLE_MS ? 'unknown' : 'ended';
-      if (row.status === 'ended') row.endedAt ??= o.summary.lastActivityAt ?? o.fileModifiedAt;
-      else row.endedAt = null;
+      const recent = Number.isFinite(last) && Date.now() - last < EXTERNAL_IDLE_MS;
+      const alive = !internal && this.isExternalProcessAliveFn(row.id);
+
+      if (internal || !this.externalMonitoringEnabled()) {
+        row.status = !internal && recent ? 'unknown' : 'ended';
+        row.attention = null;
+        row.turnStartedAt = undefined;
+        if (row.status === 'ended') row.endedAt ??= o.summary.lastActivityAt ?? o.fileModifiedAt;
+        else row.endedAt = null;
+      } else if (!recent && !alive) {
+        row.status = 'ended';
+        row.attention = null;
+        row.turnStartedAt = undefined;
+        row.endedAt ??= o.summary.lastActivityAt ?? o.fileModifiedAt;
+      } else {
+        this.applyExternalTranscriptStatus(row, prev, previous, o.summary, o.silent === true);
+      }
     } else if (row.agentKind === 'codex' && o.summary.turn) {
       this.reconcileCodexTurn(row, o.summary.turn);
     } else if (
@@ -381,6 +430,23 @@ export class SessionService {
     }
 
     this.store.saveSession(row, { silent: o.silent });
+    if (!o.silent && row.origin === 'external' && !row.hookSeen && !this.isInternalTranscript(row) && prev.status !== row.status) {
+      if (row.status === 'needs_permission' && row.attention) {
+        this.onEvent?.(prev, row, {
+          kind: 'attention.needed',
+          reason: row.attention.reason,
+          tool: row.attention.tool,
+          message: row.attention.message,
+        });
+      } else if (row.status === 'waiting' && row.unread) {
+        this.onEvent?.(prev, row, {
+          kind: 'turn.ended',
+          lastMessage: row.summary?.lastAssistantText ?? undefined,
+        });
+      } else if (row.status === 'error') {
+        this.onEvent?.(prev, row, { kind: 'turn.failed' });
+      }
+    }
     if (!o.silent && prev.status !== row.status) {
       const at = o.summary.turn?.at ?? o.summary.lastInterruptAt ?? nowIso();
       if (row.status === 'working' && row.agentKind === 'codex' && o.summary.turn?.state === 'started') {
@@ -402,12 +468,76 @@ export class SessionService {
     }
   }
 
+  private applyExternalTranscriptStatus(
+    row: SessionRow,
+    prev: StatusState,
+    previousSummary: TranscriptSummary | null,
+    summary: TranscriptSummary,
+    silent: boolean,
+  ): void {
+    const turn = summary.turn;
+    row.endedAt = null;
+    if (!turn) {
+      row.status = 'unknown';
+      row.attention = null;
+      row.turnStartedAt = undefined;
+      return;
+    }
+    switch (turn.state) {
+      case 'started':
+        row.status = 'working';
+        row.unread = false;
+        row.attention = null;
+        row.turnStartedAt = turn.at;
+        row.lastError = null;
+        break;
+      case 'needs_input':
+        row.status = 'needs_permission';
+        row.attention = {
+          reason: 'question',
+          tool: turn.tool,
+          message: turn.message,
+          since: turn.at,
+        };
+        row.turnStartedAt ??= turn.at;
+        break;
+      case 'completed': {
+        const progressed =
+          !silent &&
+          (prev.status === 'working' ||
+            prev.status === 'needs_permission' ||
+            (previousSummary?.turn?.at !== undefined && previousSummary.turn.at !== turn.at));
+        row.status = 'waiting';
+        if (progressed) row.unread = true;
+        row.attention = null;
+        row.turnStartedAt = undefined;
+        row.lastError = null;
+        break;
+      }
+      case 'aborted':
+        row.status = 'waiting';
+        row.unread = false;
+        row.attention = null;
+        row.turnStartedAt = undefined;
+        break;
+      case 'failed':
+        row.status = 'error';
+        if (!silent && prev.status !== 'error') row.unread = true;
+        row.attention = null;
+        row.turnStartedAt = undefined;
+        break;
+    }
+  }
+
   /** Recover missing hooks from explicit rollout boundaries, never from intermediate agent messages. */
   private reconcileCodexTurn(row: SessionRow, turn: NonNullable<TranscriptSummary['turn']>) {
-    if (row.origin !== 'panel' || !row.hookSeen || !row.terminalId || row.status === 'ended' ||
+    if (!row.hookSeen || row.status === 'ended' ||
         (row.lastEventAt && Date.parse(turn.at) <= Date.parse(row.lastEventAt))) return;
-    const terminal = this.store.getTerminal(row.terminalId);
-    if (!terminal || terminal.closedAt || terminal.currentSessionId !== row.id) return;
+    if (row.origin === 'panel') {
+      if (!row.terminalId) return;
+      const terminal = this.store.getTerminal(row.terminalId);
+      if (!terminal || terminal.closedAt || terminal.currentSessionId !== row.id) return;
+    }
 
     const current = this.codexTurns.get(row.id)?.current;
     if (turn.state === 'started') {
@@ -416,7 +546,7 @@ export class SessionService {
       row.status = 'working';
       row.turnStartedAt = turn.at;
       row.unread = false;
-    } else {
+    } else if (turn.state !== 'needs_input') {
       if (turn.id && current && turn.id !== current) return;
       // Stop usually arrives first. Do not mark an already seen answer unread a second time.
       if (row.status === 'waiting' || row.status === 'error') return;
@@ -537,14 +667,64 @@ export class SessionService {
     }
   }
 
-  /** Marks external sessions without hooks that have been silent for long as ended. */
+  /** Confirms an external session has a live OS process and updates its host app label. */
+  markExternalAlive(sessionId: string, host: string | null): void {
+    if (!this.externalMonitoringEnabled()) return;
+    const row = this.store.getSession(sessionId);
+    if (!row || row.origin !== 'external' || row.terminalId || this.isInternalTranscript(row)) return;
+    if (row.status === 'ended') {
+      const turn = row.summary?.turn;
+      row.status = turn?.state === 'completed' || turn?.state === 'aborted' ? 'waiting' : 'unknown';
+      row.unread = false;
+      row.attention = null;
+      row.turnStartedAt = undefined;
+      row.endedAt = null;
+      this.store.saveSession(row);
+    }
+    this.store.setExternalHost(sessionId, host);
+  }
+
+  /** Marks an external session ended once its OS process is no longer running. */
+  markExternalEnded(sessionId: string): void {
+    const row = this.store.getSession(sessionId);
+    if (!row || row.origin !== 'external' || row.terminalId || row.status === 'ended') return;
+    this.codexTurns.delete(sessionId);
+    this.delegated.delete(sessionId);
+    this.turnStarts.delete(sessionId);
+    row.status = 'ended';
+    row.attention = null;
+    row.turnStartedAt = undefined;
+    row.endedAt = nowIso();
+    this.store.saveSession(row);
+  }
+
+  /** Applies toggling external monitoring on/off immediately to live external rows. */
+  setExternalMonitoringEnabled(enabled: boolean): void {
+    if (enabled) return;
+    const at = nowIso();
+    for (const row of this.store.listSessions()) {
+      if (row.origin !== 'external' || row.terminalId || row.status === 'ended') continue;
+      row.status = 'ended';
+      row.attention = null;
+      row.turnStartedAt = undefined;
+      row.endedAt ??= at;
+      this.store.saveSession(row);
+    }
+  }
+
+  /** Marks external sessions without hooks or a confirmed live process that have been silent for long as ended. */
   sweepExternal(): void {
     const cutoff = Date.now() - EXTERNAL_IDLE_MS;
     for (const row of this.store.listSessions()) {
-      if (row.status !== 'unknown' || row.terminalId) continue;
+      if (row.origin !== 'external' || row.terminalId || row.status === 'ended') continue;
+      if (this.isExternalProcessAliveFn(row.id)) continue;
+      // Hooked sessions wait for SessionEnd or ExternalProcessMonitor; only sweep unhooked sessions on idle timeout.
+      if (row.hookSeen) continue;
       const last = Date.parse(row.summary?.lastActivityAt ?? row.lastEventAt ?? row.createdAt);
       if (last < cutoff) {
         row.status = 'ended';
+        row.attention = null;
+        row.turnStartedAt = undefined;
         row.endedAt ??= row.summary?.lastActivityAt ?? nowIso();
         this.store.saveSession(row);
       }

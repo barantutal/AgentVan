@@ -345,7 +345,7 @@ function runProcess(
   return new Promise((resolve, reject) => {
     const child = spawn(bin, args, {
       cwd: opts.cwd,
-      env: opts.env ?? cleanEnv(),
+      env: { ...(opts.env ?? cleanEnv()), AGENTVAN_MANAGED: '1' },
       stdio: ['pipe', 'pipe', 'pipe'],
     });
     let stdout = '';

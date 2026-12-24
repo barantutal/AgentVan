@@ -361,7 +361,7 @@ Phase 0 and Phase 1 were implemented and validated end to end with real sessions
 
 Deviations from the design:
 
-- **Sessions outside the panel have no live status.** For now the plugin is passed with `--plugin-dir` only to sessions the panel starts; that way nothing is added to the user's Claude Code installation. Sessions outside the panel are listed from their transcripts and show as `unknown` if there was activity in the last ten minutes, otherwise `ended`. Live status requires installing the plugin permanently; that is a separate user decision.
+- **External session monitoring uses two layers.** Out of the box (without touching any user CLI configuration), AgentVan infers live `working`, `needs_permission` (questions), `waiting` and `error` status from watched transcripts and tracks OS process liveness and host app hints (`ExternalProcessMonitor`). For instant permission prompts, errors and exit signals, users can opt into per-agent external hooks from **Settings → Agents → External session monitoring**, which installs a non-blocking wrapper (`~/.agentvan/hooks/external-hook.sh`) with automatic config backups and skips AgentVan-managed terminals, chats and orchestrator runs.
 - **The `messages` table only feeds search.** User prompts, agent text and tool call summaries are stored with a trigram index (`apps/daemon/src/search.ts`); there are no model or token fields. The transcript view is still read from the file.
 - **Subagent sessions are not indexed.** `parentSessionId` is not used yet.
 

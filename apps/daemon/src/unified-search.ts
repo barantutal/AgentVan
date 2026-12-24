@@ -20,7 +20,7 @@ import type { EpisodeService } from './episodes.ts';
 import type { MemoryStore } from './memory-store.ts';
 import type { ProjectCatalog, ProjectCatalogEntry } from './projects.ts';
 import { makeSnippet, type SearchIndex } from './search.ts';
-import { type Store, toSessionDTO } from './store.ts';
+import { type Store } from './store.ts';
 
 const AGENTVAN_MEMORY_PREFIX = 'agentvan:';
 const NATIVE_MEMORY_TTL_MS = 15_000;
@@ -220,7 +220,7 @@ export class UnifiedSearchService {
     const allSessions = this.deps.store
       .listSessions()
       .filter((r) => !removed.has(r.id))
-      .map(toSessionDTO);
+      .map((r) => this.deps.store.toDTO(r));
     const sessionMap = new Map(allSessions.map((s) => [s.id, s]));
     const scopedSessionIds = projectFilter
       ? new Set(allSessions.filter((s) => matchesFilter(s.projectCwd ?? s.cwd)).map((s) => s.id))

@@ -71,6 +71,7 @@ interface Record_ {
   message?: {
     id?: string;
     model?: string;
+    stop_reason?: string | null;
     content?: string | Block[];
     usage?: { input_tokens?: number; output_tokens?: number; cache_read_input_tokens?: number; cache_creation_input_tokens?: number };
   };
@@ -215,6 +216,24 @@ function applyCompaction(summary: TranscriptSummary, meta: Record_['compactMetad
   }
 }
 
+const QUESTION_TOOLS = new Set(['AskUserQuestion', 'ExitPlanMode']);
+
+function hasToolResult(rec: Record_): boolean {
+  const content = rec.message?.content;
+  return Array.isArray(content) && content.some((b) => b.type === 'tool_result');
+}
+
+function setTurn(
+  summary: TranscriptSummary,
+  at: string | null | undefined,
+  state: NonNullable<TranscriptSummary['turn']>['state'],
+  extra?: { tool?: string; message?: string },
+): void {
+  const ts = typeof at === 'string' && Number.isFinite(Date.parse(at)) ? at : summary.lastActivityAt;
+  if (!ts) return;
+  summary.turn = { at: ts, state, ...(extra?.tool ? { tool: extra.tool } : {}), ...(extra?.message ? { message: extra.message } : {}) };
+}
+
 /**
  * Folds a single line into the summary and returns the line's displayable items.
  * Mutates the summary in place.
@@ -236,6 +255,7 @@ export function foldLine(summary: TranscriptSummary, line: string): TranscriptIt
       if (isInterrupt(rec)) {
         summary.lastIsInterrupt = true;
         summary.lastInterruptAt = rec.timestamp ?? summary.lastActivityAt;
+        if (!rec.isSidechain) setTurn(summary, rec.timestamp, 'aborted');
         break;
       }
       summary.lastIsInterrupt = false;
@@ -244,6 +264,9 @@ export function foldLine(summary: TranscriptSummary, line: string): TranscriptIt
         summary.firstPrompt ??= clip(text, 300);
         summary.lastPrompt = clip(text, 300);
         summary.messageCount += 1;
+        if (!rec.isSidechain) setTurn(summary, rec.timestamp, 'started');
+      } else if (!rec.isSidechain && hasToolResult(rec)) {
+        setTurn(summary, rec.timestamp, 'started');
       }
       break;
     }
@@ -270,6 +293,25 @@ export function foldLine(summary: TranscriptSummary, line: string): TranscriptIt
         summary.lastAssistantText = clip(text, 300);
         summary.messageCount += 1;
       }
+      if (!rec.isSidechain) {
+        const blocks = Array.isArray(rec.message?.content) ? rec.message.content : [];
+        const toolBlocks = blocks.filter((b) => b.type === 'tool_use' && typeof b.name === 'string' && b.name);
+        const questionTool = toolBlocks.find((b) => b.name && QUESTION_TOOLS.has(b.name));
+        const stopReason = rec.message?.stop_reason;
+        if (questionTool?.name) {
+          const detail = questionTool.name === 'ExitPlanMode' ? 'Plan ready for review' : toolSummary(questionTool.name, questionTool.input);
+          setTurn(summary, rec.timestamp, 'needs_input', { tool: questionTool.name, message: detail || undefined });
+        } else if (toolBlocks.length > 0 || stopReason === 'tool_use') {
+          setTurn(summary, rec.timestamp, 'started');
+        } else if (
+          stopReason === 'end_turn' ||
+          stopReason === 'max_tokens' ||
+          stopReason === 'stop_sequence' ||
+          (stopReason === undefined && Boolean(text))
+        ) {
+          setTurn(summary, rec.timestamp, 'completed');
+        }
+      }
       break;
     }
     case 'ai-title':
@@ -290,10 +332,14 @@ export function foldLine(summary: TranscriptSummary, line: string): TranscriptIt
       if (!isMainThread(rec.querySource)) return [];
       const effort = rec.params?.output_config?.effort;
       summary.effort = typeof effort === 'string' && effort ? effort : null;
+      setTurn(summary, rec.timestamp, 'started');
       return [];
     }
     case 'system':
       if (rec.subtype === 'compact_boundary') applyCompaction(summary, rec.compactMetadata);
+      else if (rec.subtype === 'turn_duration' && !rec.isSidechain && summary.turn?.state !== 'aborted') {
+        setTurn(summary, rec.timestamp, 'completed');
+      }
       break;
     default:
       break;

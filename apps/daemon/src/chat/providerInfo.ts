@@ -24,6 +24,7 @@ export function providerInfo(bin: string, agent: InfoAgent, cwd: string, full: b
   for (const name of Object.keys(env)) {
     if (/^(AGENTVAN_|CLAUDECODE$|CLAUDE_CODE_SESSION_ID|ANTHROPIC_|CODEX_(THREAD|SESSION|TOOL_CALL)_ID|OPENAI_API_KEY)/.test(name)) delete env[name];
   }
+  env.AGENTVAN_MANAGED = '1';
   const task = new Promise<Info>((resolve, reject) => {
     const child = spawn(bin, args, { cwd, env, stdio: ['pipe', 'pipe', 'ignore'] });
     const lines = createInterface({ input: child.stdout });

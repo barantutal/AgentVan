@@ -876,6 +876,7 @@ export function antigravityChat(bin: string): ChatProvider {
         delete env[key];
       }
     }
+    env.AGENTVAN_MANAGED = '1';
     const child = spawn(bin, antigravityChatArgs(chat), {
       cwd: chat.cwd,
       env,

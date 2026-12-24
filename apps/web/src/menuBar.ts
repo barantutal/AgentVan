@@ -1,9 +1,9 @@
-import { DEFAULT_LAUNCH_PROFILE, isShellTerminal, type ChatSummary, type DailyUsage, type LaunchAgent, type LaunchRequest,
+import { DEFAULT_LAUNCH_PROFILE, isLiveExternalSession, isShellTerminal, type ChatSummary, type DailyUsage, type LaunchAgent, type LaunchRequest,
   type OrchestrationRunSummary, type SessionDTO, type SettingsDTO, type TerminalDTO } from '@agentvan/shared';
 import { projectLabels } from './format.ts';
 import { agents } from './chatModels.ts';
 
-type Target = { kind: 'terminal' | 'chat' | 'orchestration'; id: string };
+type Target = { kind: 'terminal' | 'chat' | 'orchestration' | 'session'; id: string };
 type MenuRow = Target & { waiting: boolean; label: string };
 type LaunchTarget = { kind: 'launch'; agent: LaunchAgent; project?: string };
 type Details = { today: string; projects: { id: string; label: string }[]; installed?: LaunchAgent[] };
@@ -101,8 +101,15 @@ export function quickLaunchRequest(agentKind: LaunchAgent, cwd: string, settings
 // command arguments and absolute paths out of the native menu.
 export function menuBarRows(state: Activity, now = Date.now()): MenuRow[] {
   const items: Array<Target & { waiting: boolean; agent: string; cwd: string; detail: string; start?: string | number }> = [];
+  const linkedChatIds = new Set<string>();
+  for (const chat of Object.values(state.chats)) {
+    linkedChatIds.add(chat.id);
+    if (chat.sessionId) linkedChatIds.add(chat.sessionId);
+  }
+  const openTerminalSessions = new Set<string>();
   for (const terminal of Object.values(state.terminals)) {
     if (terminal.closedAt || isShellTerminal(terminal) || !terminal.currentSessionId) continue;
+    openTerminalSessions.add(terminal.currentSessionId);
     const session = state.sessions[terminal.currentSessionId];
     if (!session) continue;
     const waiting = session.status === 'needs_permission';
@@ -112,6 +119,24 @@ export function menuBarRows(state: Activity, now = Date.now()): MenuRow[] {
       : session.status === 'starting' ? 'Starting' : 'Terminal';
     items.push({ kind: 'terminal', id: terminal.id, waiting, agent: terminal.agentKind, cwd: terminal.cwd, detail,
       start: waiting ? session.attention?.since : session.turnStartedAt ?? terminal.createdAt });
+  }
+  for (const session of Object.values(state.sessions)) {
+    if (!isLiveExternalSession(session) || linkedChatIds.has(session.id) || openTerminalSessions.has(session.id)) continue;
+    const waiting = session.status === 'needs_permission';
+    if (!waiting && session.status !== 'working') continue;
+    const host = session.externalHost || 'External';
+    const detail = waiting
+      ? `${session.attention?.reason === 'question' ? 'Question' : session.attention?.tool || 'Permission'} · ${host}`
+      : host;
+    items.push({
+      kind: 'session',
+      id: session.id,
+      waiting,
+      agent: session.agentKind,
+      cwd: session.projectCwd ?? session.cwd ?? '',
+      detail,
+      start: waiting ? session.attention?.since : session.turnStartedAt ?? session.lastActivityAt ?? undefined,
+    });
   }
   for (const chat of Object.values(state.chats)) {
     const waiting = chat.status === 'approval';
