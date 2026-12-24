@@ -21,7 +21,7 @@ import { ProjectDirectory } from './ProjectDirectory.tsx';
 import { PromptTemplates } from './PromptTemplates.tsx';
 import { ModelPicker, type ModelChoice } from './ModelPicker.tsx';
 import { ChatQuestions, type QuestionDraft } from './ChatQuestions.tsx';
-import { Item } from './TranscriptView.tsx';
+import { Item, TranscriptProject } from './TranscriptView.tsx';
 import { chatContextBanner, quoteText, selectionOrMessage } from '../chatTools.ts';
 import { typedAppCommand, type AppCommand } from '../chatCommands.ts';
 import { useChatShortcuts } from './ChatShortcuts.tsx';
@@ -937,7 +937,8 @@ export function ChatView({
           </div>
         )}
         {id || origin ? (
-          <div ref={findScopeRef} className="flex min-h-0 flex-1 flex-col">
+          <TranscriptProject value={chat?.cwd ?? origin?.preview.cwd}>
+            <div ref={findScopeRef} className="flex min-h-0 flex-1 flex-col">
           {activeSubagent && chat ? (
             <SubagentContextView
               chatId={chat.id}
@@ -996,7 +997,8 @@ export function ChatView({
             </div>
           </div>
           )}
-          </div>
+            </div>
+          </TranscriptProject>
         ) : (
           <div className={column + ' flex flex-1 flex-col justify-end pb-5 pt-8'}>
             <div className="mb-3 flex items-center gap-2 text-sm font-semibold text-accent"><AgentLogo agent={agent} size={22} /> {label}</div>

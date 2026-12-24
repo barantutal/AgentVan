@@ -1,4 +1,5 @@
-import { Fragment, type ReactNode } from 'react';
+import { Fragment, type ReactNode, useState } from 'react';
+import { markdownFileLink, type FileReference } from '../markdownFileLink.ts';
 import { HighlightTerms } from './Highlight.tsx';
 
 /**
@@ -131,11 +132,34 @@ export function parseBlocks(source: string): Block[] {
 }
 
 const INLINE =
-  /(`[^`\n]+`|\*\*[^*\n]+?\*\*|__[^_\n]+?__|\*[^*\s][^*\n]*?\*|\[\[[^\]\n]+\]\]|\[[^\]\n]+\]\([^)\s]+\))/g;
+  /(`[^`\n]+`|\*\*[^*\n]+?\*\*|__[^_\n]+?__|\*[^*\s][^*\n]*?\*|\[\[[^\]\n]+\]\]|\[[^\]\n]+\]\((?:[^()\s]|\([^()\s]*\))+\))/g;
 
 interface InlineOptions {
   terms: string[];
   wikiLink?: (name: string) => ReactNode;
+  openFile?: (file: FileReference) => Promise<boolean>;
+}
+
+function FileLink({ file, children, open }: {
+  file: FileReference;
+  children: ReactNode;
+  open: (file: FileReference) => Promise<boolean>;
+}) {
+  const [unavailable, setUnavailable] = useState(false);
+  const reference = file.line ? `${file.path}:${file.line}` : file.path;
+  return (
+    <>
+      <button
+        type="button"
+        title={reference}
+        onClick={async () => setUnavailable(!(await open(file)))}
+        className="cursor-pointer text-left text-accent underline decoration-accent/40 underline-offset-2 hover:decoration-accent"
+      >
+        {children}
+      </button>
+      {unavailable && <span role="status" className="text-muted"> (Preview unavailable: <code>{reference}</code>)</span>}
+    </>
+  );
 }
 
 function Inline({ text, options }: { text: string; options: InlineOptions }): ReactNode {
@@ -164,7 +188,15 @@ function Inline({ text, options }: { text: string; options: InlineOptions }): Re
       const close = part.indexOf('](');
       const label = part.slice(1, close);
       const href = part.slice(close + 2, -1);
-      if (!/^https?:\/\//.test(href)) return <Inline key={i} text={label} options={options} />;
+      if (!/^https?:\/\//i.test(href)) {
+        const file = options.openFile && markdownFileLink(href);
+        if (!file || !options.openFile) return <Inline key={i} text={label} options={options} />;
+        return (
+          <FileLink key={`${i}:${href}`} file={file} open={options.openFile}>
+            <Inline text={label} options={options} />
+          </FileLink>
+        );
+      }
       return (
         <a
           key={i}
@@ -189,12 +221,9 @@ export function Markdown({
   text,
   terms = [],
   wikiLink,
-}: {
-  text: string;
-  terms?: string[];
-  wikiLink?: (name: string) => ReactNode;
-}) {
-  const options: InlineOptions = { terms, wikiLink };
+  openFile,
+}: { text: string } & Partial<InlineOptions>) {
+  const options: InlineOptions = { terms, wikiLink, openFile };
   const blocks = parseBlocks(text);
 
   return (
