@@ -26,6 +26,13 @@ import { activeAgentTabs } from './sessionSwitching.ts';
 import { newChatAgent } from './newSession.ts';
 import { notificationState, showNotification } from './notifications.ts';
 import { launchProjects, menuBarRows, quickLaunchRequest, todayLabel, type MenuBarBridge } from './menuBar.ts';
+import {
+  normalizeProjectKey,
+  readProjectModes,
+  resolveProjectMode,
+  writeProjectMode,
+  type WorkspaceMode,
+} from './liveRoutes.ts';
 
 /** Search match to highlight in a transcript, chat, or memory view */
 export interface Find {
@@ -58,7 +65,9 @@ export type Pane =
   /** Multi-CLI orchestration board; empty id opens the new-run setup */
   | { kind: 'orchestration'; id: string; cwd?: string; goal?: string }
   /** Read-only file preview opened from cross-project code search */
-  | { kind: 'code'; id: string; projectPath: string; relPath: string; line?: number; query?: string };
+  | { kind: 'code'; id: string; projectPath: string; relPath: string; line?: number; query?: string }
+  /** Optional Live Routes ("Canlı Rotalar") overview opened from a chat while keeping the chat mounted */
+  | { kind: 'routes'; id: string; project?: string };
 
 export type AgentTabFilter = 'all' | 'active' | 'pinned' | 'hidden';
 export type TabFilter = AgentTabFilter | 'terminals';
@@ -108,7 +117,9 @@ interface State {
   indexing: IndexingState;
   /** Summary status by session id */
   episodes: Record<string, EpisodeInfoDTO>;
-  mode: 'tabs' | 'grid';
+  mode: WorkspaceMode;
+  projectModes: Record<string, WorkspaceMode>;
+  routesProject: string | null;
   sidebarOpen: boolean;
   tabFilter: TabFilter;
   /** Most recently chosen agent-session filter, restored when returning from the Terminals view */
@@ -158,7 +169,9 @@ interface State {
   sleepBusy: boolean;
   sleepError: string | null;
 
-  setMode(mode: 'tabs' | 'grid'): void;
+  setMode(mode: WorkspaceMode, projectKey?: string): void;
+  setRoutesProject(projectKey: string | null): void;
+  openRoutes(projectKey?: string): void;
   setSidebarOpen(open: boolean): void;
   toggleSidebar(): void;
   setTabFilter(filter: TabFilter): void;
@@ -235,9 +248,10 @@ const HIDDEN_TABS_KEY = 'agentvan.hiddenTabs';
 const TAB_GROUPS_KEY = 'agentvan.tabGroups';
 const PINNED_TABS_KEY = 'agentvan.pinnedTabs';
 
-const savedMode = (): 'tabs' | 'grid' => {
+const savedMode = (): WorkspaceMode => {
   try {
-    return localStorage.getItem(MODE_KEY) === 'grid' ? 'grid' : 'tabs';
+    const raw = localStorage.getItem(MODE_KEY);
+    return raw === 'grid' ? 'grid' : 'tabs';
   } catch {
     return 'tabs';
   }
@@ -365,6 +379,8 @@ export const useStore = create<State>((set, get) => ({
   indexing: { done: 0, total: 0, running: false },
   episodes: {},
   mode: savedMode(),
+  projectModes: readProjectModes(),
+  routesProject: null,
   sidebarOpen: savedSidebarOpen(),
   tabFilter: initialTabFilter,
   lastAgentTabFilter: initialTabFilter === 'terminals' ? 'all' : initialTabFilter,
@@ -395,13 +411,60 @@ export const useStore = create<State>((set, get) => ({
   sleepBusy: false,
   sleepError: null,
 
-  setMode(mode) {
+  setMode(mode, projectKey) {
     try {
-      localStorage.setItem(MODE_KEY, mode);
+      // Keep the default startup view on tabs/grid; Routes stays opt-in per project.
+      if (mode !== 'routes') localStorage.setItem(MODE_KEY, mode);
     } catch {
       // if the preference can't be stored, it only lasts for this session
     }
-    set({ mode });
+    set((state) => {
+      const key = normalizeProjectKey(projectKey ?? state.routesProject);
+      const projectModes = key ? writeProjectMode(state.projectModes, key, mode) : state.projectModes;
+      return {
+        mode,
+        projectModes,
+        ...(mode === 'routes' && key ? { routesProject: key } : {}),
+      };
+    });
+  },
+  setRoutesProject(routesProject) {
+    set((state) => ({
+      routesProject,
+      active:
+        state.active?.kind === 'routes'
+          ? { ...state.active, id: routesProject ?? '', project: routesProject ?? undefined }
+          : state.active,
+    }));
+  },
+  openRoutes(projectKey) {
+    const state = get();
+    const activeChat = state.active?.kind === 'chat' ? state.chats[state.active.id] : undefined;
+    const activeTerm = state.active?.kind === 'terminal' ? state.terminals[state.active.id] : undefined;
+    const resolved = normalizeProjectKey(projectKey ?? activeChat?.checkoutRoot ?? activeChat?.cwd ?? activeTerm?.cwd ?? state.routesProject) || null;
+    const projectModes = resolved ? writeProjectMode(state.projectModes, resolved, 'routes') : state.projectModes;
+    if (state.active?.kind === 'chat') {
+      set({
+        active: { kind: 'routes', id: resolved ?? '', project: resolved ?? undefined },
+        stash: state.active,
+        routesProject: resolved,
+        projectModes,
+      });
+      return;
+    }
+    if (state.active?.kind === 'routes') {
+      set({
+        active: { kind: 'routes', id: resolved ?? '', project: resolved ?? undefined },
+        routesProject: resolved,
+        projectModes,
+      });
+      return;
+    }
+    set({
+      mode: 'routes',
+      routesProject: resolved,
+      projectModes,
+    });
   },
   setSidebarOpen(sidebarOpen) {
     try {
@@ -510,7 +573,7 @@ export const useStore = create<State>((set, get) => ({
   },
   activate(active) {
     const state = get();
-    if (state.active?.kind === 'chat' && (active?.kind === 'memory' || active?.kind === 'session' || active?.kind === 'code')) {
+    if (state.active?.kind === 'chat' && (active?.kind === 'memory' || active?.kind === 'session' || active?.kind === 'code' || active?.kind === 'routes')) {
       set({ active, stash: state.active });
       return;
     }
@@ -536,6 +599,7 @@ export const useStore = create<State>((set, get) => ({
         return;
       }
       if (terminal && !isShellTerminal(terminal)) {
+        const nextMode = state.mode === 'routes' ? 'tabs' : state.mode;
         const group = selectedTabGroup(state);
         const outsideGroup = group && (!group.terminalIds.includes(active.id) || state.hiddenTabs.includes(active.id));
         const outsideFilter = !group && (
@@ -547,6 +611,7 @@ export const useStore = create<State>((set, get) => ({
           persistTabFilter(tabFilter);
           set({
             active,
+            mode: nextMode,
             tabFilter,
             lastAgentTabFilter: tabFilter,
             selectedTabGroupId: null,
@@ -554,7 +619,7 @@ export const useStore = create<State>((set, get) => ({
           });
           return;
         }
-        set({ active, lastAgentTerminalId: terminal.id });
+        set({ active, mode: nextMode, lastAgentTerminalId: terminal.id });
         return;
       }
     }
@@ -658,7 +723,10 @@ export const useStore = create<State>((set, get) => ({
     const first = preferred ? ({ kind: 'terminal', id: preferred.id } as const) : firstVisibleTerminalPane(nextState);
     // The terminal left behind may have closed or belong to another view.
     const back = previousView !== 'terminals' && stash?.kind !== 'chat' && isCompatibleStash(stash, nextState) ? stash : null;
-    set({ tabFilter: nextFilter, active: back ?? first, stash: null });
+    const nextActive = back ?? first;
+    const nextProject = nextActive?.kind === 'terminal' ? state.terminals[nextActive.id]?.cwd : undefined;
+    const nextMode = nextProject ? resolveProjectMode(state.projectModes, nextProject, state.mode) : state.mode;
+    set({ tabFilter: nextFilter, active: nextActive, stash: null, mode: nextMode, ...(nextProject && nextMode === 'routes' ? { routesProject: normalizeProjectKey(nextProject) } : {}) });
   },
   openOrchestrator(preset = {}) {
     const { active, stash } = get();

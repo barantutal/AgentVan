@@ -1,6 +1,8 @@
 import { ChatView, SessionChat } from './components/ChatView.tsx';
 import { CodePreviewView } from './components/CodePreviewView.tsx';
 import { GlobalSearch } from './components/GlobalSearch.tsx';
+import { LiveRoutesView } from './components/LiveRoutesView.tsx';
+import { normalizeProjectKey } from './liveRoutes.ts';
 import { DEFAULT_ACTIVE_TAB_WINDOW_MINUTES, isActiveTab, isShellTerminal, needsAttention, type TerminalDTO } from '@agentvan/shared';
 import { type DragEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Icon } from './components/Icon.tsx';
@@ -303,6 +305,11 @@ function Workspace() {
   const openNewShell = useStore((s) => s.openShellLauncher);
   const mode = useStore((s) => s.mode);
   const setMode = useStore((s) => s.setMode);
+  const routesProject = useStore((s) => s.routesProject);
+  const setRoutesProject = useStore((s) => s.setRoutesProject);
+  const chats = useStore((s) => s.chats);
+  const orchestrationRuns = useStore((s) => s.orchestrationRuns);
+  const openOrchestrator = useStore((s) => s.openOrchestrator);
   const activate = useStore((s) => s.activate);
   const openLauncher = useStore((s) => s.openLauncher);
 
@@ -422,12 +429,38 @@ function Workspace() {
     }
   };
 
-  const toggleGridMode = () => {
-    const next = mode === 'grid' ? 'tabs' : 'grid';
-    setMode(next);
+  const currentProjectKey = useMemo(() => {
+    if ((mode === 'routes' || active?.kind === 'routes') && routesProject) return routesProject;
+    if (activeTerminal) return normalizeProjectKey(activeTerminal.cwd);
+    if (active?.kind === 'routes' && active.project) return normalizeProjectKey(active.project);
+    if (routesProject) return routesProject;
+    return undefined;
+  }, [mode, activeTerminal, active, routesProject]);
+
+  const routesAttentionCount = useMemo(() => {
+    let count = 0;
+    for (const c of Object.values(chats)) {
+      if (c.status === 'approval') count += 1;
+    }
+    for (const t of agentTerminals) {
+      const s = currentSession(t, sessions);
+      if (s && needsAttention(s)) count += 1;
+    }
+    for (const r of Object.values(orchestrationRuns)) {
+      if (r.pendingDecision !== null) count += 1;
+    }
+    return count;
+  }, [chats, agentTerminals, sessions, orchestrationRuns]);
+
+  const selectWorkspaceMode = (next: 'tabs' | 'grid' | 'routes') => {
+    setMode(next, currentProjectKey);
     if (next === 'grid' && active && active.kind !== 'terminal') {
       const first = visibleTabs[0];
       if (first) activate({ kind: 'terminal', id: first.id });
+    }
+    if (next === 'tabs' && active?.kind === 'routes') {
+      const first = visibleTabs[0];
+      activate(first ? { kind: 'terminal', id: first.id } : null);
     }
   };
 
@@ -480,6 +513,7 @@ function Workspace() {
             : 'No active sessions';
 
   const gridTerminals = pinned ? visibleTabs.filter((t) => t.id !== pinned.id) : visibleTabs;
+  const showRoutes = mode === 'routes' && !isTerminalsTab && !activeSession && activeMemory === null && !activeOrchestration && !activeCode && active?.kind !== 'config';
   const showGrid = mode === 'grid' && visibleTabs.length > 0 && !activeSession && activeMemory === null && !activeOrchestration && !activeCode;
 
   const clearDrag = () => {
@@ -546,6 +580,33 @@ function Workspace() {
     clearDrag();
   };
 
+  const openRouteTerminal = useCallback(
+    (terminalId: string) => {
+      const target = useStore.getState().terminals[terminalId];
+      setMode('tabs', target?.cwd);
+      activate({ kind: 'terminal', id: terminalId });
+    },
+    [setMode, activate],
+  );
+  const openRouteChat = useCallback(
+    (chatId: string) => {
+      activate({ kind: 'chat', id: chatId });
+    },
+    [activate],
+  );
+  const openRouteSession = useCallback(
+    (sessionId: string) => {
+      activate({ kind: 'session', id: sessionId });
+    },
+    [activate],
+  );
+  const openRouteOrchestration = useCallback(
+    (runId: string) => {
+      openOrchestrator({ id: runId });
+    },
+    [openOrchestrator],
+  );
+
   const stash = useStore(s => s.stash);
   const inspector = activeOrchestration ? (
     <OrchestrationPanel
@@ -553,6 +614,15 @@ function Workspace() {
       runId={activeOrchestration.id || undefined}
       initialCwd={activeOrchestration.cwd}
       initialGoal={activeOrchestration.goal}
+    />
+  ) : active?.kind === 'routes' ? (
+    <LiveRoutesView
+      preferredProject={routesProject ?? active.project ?? null}
+      onSelectProject={setRoutesProject}
+      onOpenTerminal={openRouteTerminal}
+      onOpenChat={openRouteChat}
+      onOpenSession={openRouteSession}
+      onOpenOrchestration={openRouteOrchestration}
     />
   ) : activeCode ? (
     <CodePreviewView
@@ -612,7 +682,12 @@ function Workspace() {
             onEditGroup={(groupId) => setGroupEditor({ groupId })}
           />
         )}
-        {showGrid ? (
+        {showRoutes ? (
+          <div className="flex min-w-0 flex-1 items-center gap-2 px-1">
+            <Icon name="routes" size={15} className="shrink-0 text-accent" />
+            <span className="truncate text-[13px] font-semibold text-text">Live Routes</span>
+          </div>
+        ) : showGrid ? (
           <GridSummary
             terminals={visibleTabs}
             isShell={isTerminalsTab}
@@ -709,20 +784,63 @@ function Workspace() {
             visible={isTerminalsTab ? shownTabs : visibleTabs}
             activeId={activeTerminal?.id}
           />
-          <button
-            type="button"
-            aria-label={mode === 'grid' ? 'Switch to tab view' : 'Switch to grid view'}
-            aria-pressed={mode === 'grid'}
-            title={mode === 'grid' ? 'Tab view' : 'Grid view'}
-            onClick={toggleGridMode}
-            className={`flex size-8 items-center justify-center rounded-[8px] transition-colors ${
-              mode === 'grid'
-                ? 'bg-hover text-accent'
-                : 'text-muted hover:bg-raised hover:text-text'
-            }`}
+          <div
+            role="group"
+            aria-label="Workspace view"
+            className="flex items-center rounded-[9px] border border-border bg-bg p-0.5"
           >
-            <Icon name={mode === 'grid' ? 'tabs' : 'grid'} size={15} />
-          </button>
+            <button
+              type="button"
+              aria-label="Tab view"
+              aria-pressed={mode === 'tabs'}
+              title="Tab view"
+              onClick={() => selectWorkspaceMode('tabs')}
+              className={`flex size-7 items-center justify-center rounded-[7px] transition-colors ${
+                mode === 'tabs'
+                  ? 'bg-raised text-accent'
+                  : 'text-muted hover:bg-raised/70 hover:text-text'
+              }`}
+            >
+              <Icon name="tabs" size={14} />
+            </button>
+            <button
+              type="button"
+              aria-label="Grid view"
+              aria-pressed={mode === 'grid'}
+              title="Grid view"
+              onClick={() => selectWorkspaceMode('grid')}
+              className={`flex size-7 items-center justify-center rounded-[7px] transition-colors ${
+                mode === 'grid'
+                  ? 'bg-raised text-accent'
+                  : 'text-muted hover:bg-raised/70 hover:text-text'
+              }`}
+            >
+              <Icon name="grid" size={14} />
+            </button>
+            {!isTerminalsTab && (
+              <button
+                type="button"
+                aria-label="Live Routes view"
+                aria-pressed={mode === 'routes'}
+                title={`Live Routes (${IS_MAC ? '⌘⇧O' : 'Ctrl ⇧ O'})`}
+                onClick={() => selectWorkspaceMode('routes')}
+                className={`relative flex h-7 items-center gap-1 rounded-[7px] px-2 text-xs font-medium transition-colors ${
+                  mode === 'routes'
+                    ? 'bg-raised text-text'
+                    : 'text-muted hover:bg-raised/70 hover:text-text'
+                }`}
+              >
+                <Icon name="routes" size={14} className={mode === 'routes' ? 'text-accent' : undefined} />
+                <span className="hidden sm:inline">Routes</span>
+                {routesAttentionCount > 0 && mode !== 'routes' && (
+                  <span
+                    aria-hidden
+                    className="size-1.5 rounded-full bg-attention"
+                  />
+                )}
+              </button>
+            )}
+          </div>
           <button
             type="button"
             aria-label={panel.open ? 'Hide right panel' : 'Show right panel'}
@@ -741,7 +859,17 @@ function Workspace() {
       </div>
 
       <div className="@container/workspace relative flex min-h-0 flex-1">
-        <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
+        {showRoutes && (
+          <LiveRoutesView
+            preferredProject={routesProject ?? currentProjectKey ?? null}
+            onSelectProject={setRoutesProject}
+            onOpenTerminal={openRouteTerminal}
+            onOpenChat={openRouteChat}
+            onOpenSession={openRouteSession}
+            onOpenOrchestration={openRouteOrchestration}
+          />
+        )}
+        <div className={showRoutes ? 'hidden' : 'flex min-w-0 flex-1 flex-col overflow-hidden'}>
           {inspector ?? (pinned && (showGrid ? gridTerminals.length === 0 : activeTerminal?.id === pinned.id) ? (
             <div className="m-auto p-4 text-center">
               <p className="text-sm text-muted">This terminal is open in the right panel.</p>
@@ -762,7 +890,7 @@ function Workspace() {
                   key={terminal.id}
                   terminal={terminal}
                   shellTitle={shellTitles.get(terminal.id)}
-                  focused={activeTerminal?.id === terminal.id}
+                  focused={!showRoutes && activeTerminal?.id === terminal.id}
                   tile
                 />
               ))}
@@ -775,7 +903,7 @@ function Workspace() {
                 key={activeTerminal.id}
                 terminal={activeTerminal}
                 shellTitle={shellTitles.get(activeTerminal.id)}
-                focused
+                focused={!showRoutes}
                 tile={false}
               />
             </div>
@@ -856,8 +984,9 @@ export function App() {
       const session = currentSession(t, s.sessions);
       return session ? needsAttention(session) : false;
     }).length;
+    const chatWaiting = Object.values(s.chats).filter((c) => c.status === 'approval').length;
     const orchWaiting = Object.values(s.orchestrationRuns).filter((r) => r.pendingDecision !== null).length;
-    return termWaiting + orchWaiting;
+    return termWaiting + chatWaiting + orchWaiting;
   });
 
   useEffect(() => connect(), []);
@@ -888,6 +1017,24 @@ export function App() {
         e.stopPropagation();
         if (e.repeat) return;
         useStore.getState().openGlobalSearch({ tab: 'code' });
+        return;
+      }
+      if (key === 'o' && e.shiftKey) {
+        e.preventDefault();
+        e.stopPropagation();
+        if (e.repeat) return;
+        const state = useStore.getState();
+        if (state.launcher || state.settingsTab || state.shortcutsOpen || document.querySelector('dialog[open]')) return;
+        if (state.active?.kind === 'routes') {
+          if (state.stash?.kind === 'chat') state.activate(state.stash);
+          else state.setMode('tabs');
+        } else if (state.active?.kind === 'chat') {
+          state.openRoutes();
+        } else if (state.mode === 'routes') {
+          state.setMode('tabs');
+        } else {
+          state.openRoutes();
+        }
         return;
       }
       if (key === 'b' && ((e.metaKey && !e.ctrlKey && !e.shiftKey) || (!IS_MAC && e.ctrlKey && e.shiftKey && !e.metaKey))) {

@@ -15,6 +15,7 @@ import { countUnsavedDrafts, retainPhoneDrafts, syncPhoneDrafts } from '../src/c
 import { Conversation } from './Conversation.tsx';
 import { SessionStats } from './SessionStats.tsx';
 import { NewTask } from './NewTask.tsx';
+import { buildPhoneRoutes, PhoneRoutesRail, type PhoneRouteItem } from './PhoneRoutes.tsx';
 import './style.css';
 
 const fragment = new URLSearchParams(location.hash.slice(1));
@@ -22,11 +23,11 @@ if (isIOS) document.documentElement.classList.add('ios');
 if (location.hash) history.replaceState(null, '', '/');
 const labels: Record<string, string> = {
   working: 'Working',
-  waiting: 'Ready',
-  needs_permission: 'On desktop',
+  waiting: 'Done',
+  needs_permission: 'Awaiting approval',
   starting: 'Starting',
   error: 'Error',
-  ended: 'Ended',
+  ended: 'Stopped',
   unknown: 'Unknown',
 };
 const appleBrowser = /iPhone|iPad/.test(navigator.userAgent) && !matchMedia('(display-mode: standalone)').matches;
@@ -204,6 +205,7 @@ function App() {
   const [data, setData] = useState<PhoneState>();
   const [paired, setPaired] = useState<boolean>();
   const [offline, setOffline] = useState(false);
+  const [lastSyncedAt, setLastSyncedAt] = useState<number>();
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<string | { text: string; tone: 'success' | 'error' }>('');
   const [query, setQuery] = useState('');
@@ -260,6 +262,7 @@ function App() {
       setData(result);
       setPaired(true);
       setOffline(false);
+      setLastSyncedAt(Date.now());
       if (!document.hidden && allowed.length) {
         void outbox.dispatch(allowed, async item => {
           await api('/api/chat/' + encodeURIComponent(item.chat), 'POST', {
@@ -385,6 +388,18 @@ function App() {
   const pinned = results.filter(c => !c.archived && pins.has(c.id));
   const archived = results.filter(c => c.archived);
   const decisions = chats.filter((c) => c.action === 'decide');
+  const liveRouteItems = buildPhoneRoutes(pending, chats, data?.sessions ?? []);
+  const openPhoneRoute = (item: PhoneRouteItem) => {
+    feedback?.('selection');
+    setNotice('');
+    window.scrollTo(0, 0);
+    if (item.kind === 'approval') select({ request: item.targetId });
+    else if (item.kind === 'chat') select({ chat: item.targetId });
+    else select({ session: item.targetId });
+  };
+  const lastSyncLabel = lastSyncedAt
+    ? new Date(lastSyncedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+    : '';
   const activityScopeKey = data
     ? [
         data.sharedChatFolders ?? 0,
@@ -501,7 +516,9 @@ function App() {
       )}
       {offline && (
         <aside className={chat ? 'offline-banner' : undefined}>
-          {chat ? 'Reconnecting… · Check Tailscale' : 'Reconnecting automatically. Check Tailscale and wake your computer.'}
+          {chat
+            ? `Offline${lastSyncLabel ? ` · Last updated ${lastSyncLabel}` : ''} · Approvals paused until reconnected.`
+            : `Offline${lastSyncLabel ? ` · Last updated ${lastSyncLabel}` : ''}. Reconnecting automatically; approvals are disabled while offline.`}
           <button onClick={() => retryStatus.current()}>Retry now</button>
         </aside>
       )}
@@ -590,7 +607,11 @@ function App() {
               </p>
             </>
           ) : !session ? (
-            <p>This request or session is no longer active.</p>
+            <aside role="status">
+              {'request' in selection
+                ? 'This approval request was already resolved on another device or expired.'
+                : 'This request or session is no longer active.'}
+            </aside>
           ) : (
             <>
               <small>
@@ -773,6 +794,9 @@ function App() {
               </section>}
               {tab === 'Chats' && data.canCreateChat === false && chats.length > 0 &&
                 <p>New chats require an available agent, Allow Continue and Allow new chats for a shared folder on desktop.</p>}
+              {liveRouteItems.length > 0 && (
+                <PhoneRoutesRail items={liveRouteItems} onOpen={openPhoneRoute} />
+              )}
               {pending.length + decisions.length > 0 && (
                 <section className="needs">
                   <small>Needs you · {pending.length + decisions.length}</small>

@@ -38,12 +38,19 @@
 | | |
 | --- | --- |
 | **Multi-agent workspace** | Run Claude Code, Codex, Gemini CLI and Antigravity CLI side by side in persistent `tmux` terminals, or switch to structured project chats. |
+| **Live Routes** | Switch to an optional route map (`⌘⇧O` / `Ctrl+Shift+O`) that unites open terminals and chats per project, spotlights pending approvals and lets you review diffs and decide in one place. |
 | **[macOS menu bar](docs/guide.md#macos-menu-bar)** | Start agents in recent projects, see elapsed time and pending approvals, and track daily tokens and reported costs with the window closed. |
 | **Worktrees & orchestration** | Coordinate parallel agents across isolated Git worktrees, search past sessions and review diffs before applying changes. |
 | **Context & local memory** | Inspect token growth and cache rewrites per turn, and approve agent-proposed project rules stored locally on your machine. |
 | **Private mobile companion** | Reply to shared chats, approve commands and review Git diffs from iPhone, iPad or a mobile browser over Tailscale. |
 | **[Desktop machines](docs/guide.md#desktop-machines)** | Pair another computer over Tailscale, search shared chats and start or continue work on its host from the desktop app. |
 | **[Cross-machine handoff](docs/guide.md#cross-machine-handoff)** | From desktop or the [native mobile apps](docs/20-mobile-apps.md#hand-off-a-chat-from-your-phone), continue a chat on another computer with an editable message and optional reviewed Git changes. Choose the destination folder, agent and model. |
+
+<p align="center">
+  <img src="docs/assets/live-routes.png" width="960" alt="AgentVan Live Routes showing four parallel coding agents across Claude Code, Codex, Gemini CLI and Antigravity with an inline command approval">
+  <br>
+  <sub><strong>Live Routes</strong> — Track parallel chats and terminals across projects, inspect read-only Git diffs and approve commands from a single focused view.</sub>
+</p>
 
 <details>
 <summary><strong>More desktop views</strong> — Orchestrator, Context Inspector &amp; Memory</summary>
