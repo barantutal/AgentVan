@@ -13,10 +13,10 @@ const thread = { thread: { id: 'native' }, cwd: chat.cwd, sandbox: { type: 'read
 const params = { threadId: 'native', turnId: 'turn' };
 const changes = [{ path: '/example/file', kind: { type: 'update', move_path: null }, diff: '-old\n+new' }];
 const approval = { id: 9, method: 'item/fileChange/requestApproval', params: { ...params, itemId: 'diff' } };
-function fixture(custom: Partial<ChatSummary> = {}) {
+function fixture(custom: Partial<ChatSummary> = {}, prompt = 'prompt') {
   const events: ChatEvent[] = [];
   const sent: any[] = [];
-  const rpc = codexProtocol({ ...chat, ...custom }, 'prompt', msg => sent.push(msg), e => events.push(e));
+  const rpc = codexProtocol({ ...chat, ...custom }, prompt, msg => sent.push(msg), e => events.push(e));
   rpc.start();
   const receive = rpc.receive;
   receive({ id: 'init', result: {} });
@@ -24,13 +24,81 @@ function fixture(custom: Partial<ChatSummary> = {}) {
     receive({ id: 'account', result: { account: { type: 'chatgpt' } } });
     receive({ id: 'config', result: { config: { mcp_servers: { local: {} } } } });
     receive({ id: 'thread', result: thread });
-    receive({ id: 'turn', result: { turn: { id: 'turn' } } });
+    if (sent.at(-1).method === 'turn/start') receive({ id: 'turn', result: { turn: { id: 'turn' } } });
   }
   function notify(method: string, extra: object) {
     receive({ method, params: { ...params, ...extra } });
   }
   return { rpc, receive, sent, events, begin, notify };
 }
+
+test('Codex compaction waits for native completion and never submits a literal prompt', () => {
+  const { begin, sent, receive, notify, events } = fixture({ sessionId: 'native' }, '/compact');
+  begin();
+  assert.equal(sent.at(-1).method, 'thread/compact/start');
+  receive({ id: 'compact', result: {} });
+  assert.equal(events.at(-1)?.type, 'session');
+  notify('turn/started', { turn: { id: 'compact-turn' } });
+  notify('turn/completed', { turn: { id: 'compact-turn', status: 'completed' } });
+  assert.equal(events.at(-2)?.type, 'text');
+  assert.equal(events.at(-1)?.type, 'end');
+  assert.ok(!sent.some(m => m.method === 'turn/start'));
+});
+
+test('Codex goals use native continuation across turns and stop when the goal completes', () => {
+  const { begin, sent, receive, notify, events } = fixture({}, '/goal pass tests');
+  begin();
+  const goal = { threadId: 'native', objective: 'pass tests', status: 'active' };
+  assert.deepEqual(sent.at(-1), { id: 'goal', method: 'thread/goal/set', params: { ...goal, origin: 'user' } });
+  receive({ id: 'goal', result: { goal } });
+  for (const id of ['first', 'second']) {
+    notify('turn/started', { turn: { id } });
+    assert.ok(!events.some(e => e.type === 'end'));
+    notify('turn/completed', { turn: { id, status: 'completed' } });
+    assert.equal(sent.at(-1).method, 'thread/goal/get');
+    receive({ id: sent.at(-1).id, result: { goal: { ...goal, status: id === 'first' ? 'active' : 'complete' } } });
+  }
+  assert.ok(!sent.some(m => m.method === 'turn/start'));
+  assert.equal(events.filter(e => e.type === 'end').length, 1);
+  assert.ok(events.some(e => e.type === 'text' && e.text.includes('complete')));
+});
+
+test('Codex goal controls operate only on the bound thread and Stop pauses continuation', () => {
+  for (const [suffix, method] of [['', 'get'], [' clear', 'clear'], [' pause', 'set'], [' resume', 'set']]) {
+    const { begin, sent, rpc, notify } = fixture({ sessionId: 'native' }, '/goal' + suffix);
+    begin();
+    assert.equal(sent.at(-1).method, 'thread/goal/' + method);
+    assert.equal(sent.at(-1).params.threadId, 'native');
+    if (suffix === ' resume') {
+      assert.equal(sent.at(-1).params.status, 'active');
+      notify('turn/started', { turn: { id: 'now' } });
+      rpc.interrupt();
+      assert.equal(sent.at(-2).params.status, 'paused');
+      assert.equal(sent.at(-1).method, 'turn/interrupt');
+    }
+  }
+});
+
+test('Codex skill invocation resolves only the enabled path in the confirmed project', () => {
+  for (const enabled of [false, true]) {
+    const { begin, sent, receive, events } = fixture({}, '/skill:pdf check the file');
+    begin();
+    assert.equal(sent.at(-1).method, 'skills/list');
+    const skill = { name: 'pdf', path: '/skills/pdf/SKILL.md', enabled };
+    receive({ id: 'skills', result: { data: [
+      { cwd: '/other', skills: [{ ...skill, enabled: true, path: '/wrong' }] },
+      { cwd: chat.cwd, skills: [skill] },
+    ] } });
+    if (enabled) assert.deepEqual(sent.at(-1).params.input, [
+      { type: 'text', text: '$pdf check the file', text_elements: [] },
+      { type: 'skill', name: 'pdf', path: skill.path },
+    ]);
+    else {
+      assert.ok(!sent.some(m => m.method === 'turn/start'));
+      assert.equal(events.at(-1)?.type, 'end');
+    }
+  }
+});
 
 test('Codex distinguishes depleted workspace credits from a usage limit without copying diagnostics', () => {
   for (const [message, expected] of [

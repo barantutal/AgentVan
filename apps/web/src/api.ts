@@ -6,6 +6,7 @@ import type {
   HandoffGit,
   HostResources,
   ChatAgent,
+  UsageWindow,
   DirectiveMode,
   OrchestrationResource,
   OrchestrationRun,
@@ -86,6 +87,10 @@ export const api = {
   chatCheckouts: (cwd: string) => request<ChatCheckout[]>('/api/chat-checkouts', { method: 'POST', body: { cwd } }),
   chatFiles: (cwd: string) => request<string[]>('/api/chat-files', { method: 'POST', body: { cwd } }),
   chatCommands: (agent: string) => request<ChatSlashCommand[]>('/api/chat-commands?agent=' + encodeURIComponent(agent)),
+  providerCommands: (agent: ChatAgent, cwd: string, full: boolean) =>
+    request<{ commands: ChatSlashCommand[] }>('/api/chat-provider-info', { method: 'POST', body: { action: 'commands', agent, cwd, full } }),
+  providerLimits: (agent: ChatAgent) =>
+    request<{ windows: UsageWindow[] }>('/api/chat-provider-info', { method: 'POST', body: { action: 'usage', agent } }),
   chatSubagent: (id: string, childId: string) => request<ChatSubagentTranscript>(
     '/api/chats/' + encodeURIComponent(id) + '/subagent/' + encodeURIComponent(childId)),
   chat: (body: ChatCommand) => request<ChatSummary>('/api/chats', { method: 'POST', body }),

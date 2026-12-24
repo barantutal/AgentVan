@@ -33,6 +33,24 @@ function fixture(t: TestContext) {
   return { db, calls, provider, create, service, subscribe };
 }
 
+test('provider commands reject misplaced controls and preserve the original Codex thread', t => {
+  const { calls, service, create } = fixture(t);
+  for (const agent of ['codex', 'claude-code'] as const) {
+    for (const text of ['/compact', '/usage-limits', '/goal', '/skill:../other']) {
+      assert.throws(() => service.command({ ...create, agent, text }), ChatError);
+    }
+  }
+  assert.throws(() => service.command({ ...create, text: '/goal fix tests', agent: 'codex', permission: 'full', confirmFull: true }), ChatError);
+  const chat = service.command({ ...create, agent: 'codex' });
+  calls[0]!.emit({ type: 'session', id: randomUUID() });
+  calls[0]!.emit({ type: 'end' });
+  const send = { action: 'send', id: chat.id, previous: chat.turnId, text: '/compact', turnId: randomUUID() } as const;
+  assert.throws(() => service.command({ ...send, codexProfile: 'full' }), ChatError);
+  service.command(send);
+  assert.equal(calls[1]!.text, '/compact');
+  assert.equal(calls[1]!.sessionId, chat.sessionId);
+});
+
 test('archiving preserves history, refreshes subscribers and restores on a new message', t => {
   const { db, calls, service, create, subscribe } = fixture(t);
   const { id, turnId } = service.command(create);
@@ -1001,6 +1019,7 @@ test('Antigravity slash commands propagate on frames and subagent transcripts st
 
   calls[0]!.emit({ type: 'commands', commands: [{ name: 'custom-skill', description: 'Run custom skill' }] });
   assert.deepEqual(frames.at(-1)?.commands, [{ name: 'custom-skill', description: 'Run custom skill' }]);
+  assert.ok(!service.commandsFor(undefined, 'antigravity').some(c => c.name === 'custom-skill'));
 
   const childId = randomUUID();
   const otherId = randomUUID();

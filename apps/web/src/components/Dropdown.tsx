@@ -1,4 +1,4 @@
-import { type KeyboardEvent, type ReactNode, useEffect, useId, useRef, useState } from 'react';
+import { type KeyboardEvent, type ReactNode, type RefObject, useEffect, useId, useRef, useState } from 'react';
 import { Icon } from './Icon.tsx';
 
 // A trigger button with a menu shown in the top layer (popover API), so it also floats above modal dialogs.
@@ -11,6 +11,7 @@ const MARGIN = 8;
 export function Dropdown({
   label,
   trigger,
+  triggerRef: externalTrigger,
   triggerClassName,
   menuClassName = '',
   matchWidth = false,
@@ -21,6 +22,7 @@ export function Dropdown({
   /** Accessible name of the trigger and menu */
   label: string;
   trigger: ReactNode;
+  triggerRef?: RefObject<HTMLButtonElement | null>;
   triggerClassName: string;
   menuClassName?: string;
   /** The menu is at least as wide as the trigger */
@@ -31,7 +33,8 @@ export function Dropdown({
   children: (close: () => void) => ReactNode;
 }) {
   const id = useId();
-  const triggerRef = useRef<HTMLButtonElement>(null);
+  const ownTrigger = useRef<HTMLButtonElement>(null);
+  const triggerRef = externalTrigger ?? ownTrigger;
   const menuRef = useRef<HTMLDivElement>(null);
   const [open, setOpen] = useState(false);
   const close = () => menuRef.current?.hidePopover();
@@ -60,7 +63,7 @@ export function Dropdown({
     };
     menu.addEventListener('toggle', onToggle);
     return () => menu.removeEventListener('toggle', onToggle);
-  }, [matchWidth]);
+  }, [matchWidth, triggerRef]);
 
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return;

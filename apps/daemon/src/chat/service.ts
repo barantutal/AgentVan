@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { EventEmitter } from 'node:events';
 import {
-  canArchiveChat, codexAgentsEnabled, phoneChatRestriction, phoneChatText, type ChatArchiveRequest,
+  canArchiveChat, codexAgentsEnabled, nativeChatCommand, phoneChatRestriction, phoneChatText, type ChatArchiveRequest,
   EFFORT_CHOICES, MODEL_CHOICES, type ChatAgent, type ChatChanges, type ChatFileInfo, type ChatPreferenceRequest, type ChatCommand, type ChatFrame, type ChatRequest,
   type ChatSlashCommand, type ChatStatus, type ChatSubagent, type ChatSubagentStatus, type ChatSubagentTranscript, type ChatSummary, type ChatTurn, type TranscriptItem,
 } from '@agentvan/shared';
@@ -109,7 +109,7 @@ const now = () => new Date().toISOString();
 const lost = 'Connection to the agent was lost. Check the working tree before sending a follow-up.';
 const stale = 'This turn has changed. Check the latest conversation before trying again.';
 
-function projectDirectory(raw: string): string {
+export function projectDirectory(raw: string): string {
   if (typeof raw !== 'string' || !path.isAbsolute(expandHome(raw))) throw new ChatError('Choose a project folder.');
   try {
     const cwd = fs.realpathSync(expandHome(raw));
@@ -152,7 +152,6 @@ export class ChatService {
   // Only live queue entries can auto-run. Never serialize device credentials or callbacks.
   private phoneQueue = new WeakMap<object, PhoneInput>();
   private chatCommands = new Map<string, ChatSlashCommand[]>();
-  private agentCommands = new Map<ChatAgent, ChatSlashCommand[]>();
   private recentSubagents = new Map<string, { items: TranscriptItem[]; model?: string; tokens?: number }>();
 
   constructor(
@@ -180,11 +179,8 @@ export class ChatService {
       const own = this.chatCommands.get(chatId);
       if (own?.length) return own;
     }
-    if (agent) {
-      const cached = this.agentCommands.get(agent);
-      if (cached?.length) return cached;
-      if (agent === 'antigravity') return DEFAULT_ANTIGRAVITY_COMMANDS;
-    }
+    // ACP updates can contain project-specific commands. Never share them with another chat.
+    if (agent === 'antigravity') return DEFAULT_ANTIGRAVITY_COMMANDS;
     return [];
   }
 
@@ -792,7 +788,6 @@ export class ChatService {
     }
     if (event.type === 'commands') {
       this.chatCommands.set(live.chat.id, event.commands);
-      this.agentCommands.set(live.chat.agent, event.commands);
       this.publish(live);
       return;
     }
@@ -923,6 +918,7 @@ export class ChatService {
       if (!live || live.turn.id !== cmd.turnId || live.chat.status === 'stopping' || live.queue.some(p => !background(p.request)) ||
           !live.runtime?.steer || live.steering || !uuid.test(cmd.messageId) || typeof cmd.text !== 'string' ||
           !cmd.text.trim() || cmd.text.length > 64000) throw new ChatError(stale);
+      if (nativeChatCommand(live.chat.agent, cmd.text)) throw new ChatError('Queue provider commands instead of steering.');
       const existing = live.turn.items.find(i => i.id === cmd.messageId);
       if (existing?.kind === 'user' && existing.text === cmd.text) return live.chat;
       if (existing || live.turn.queued?.some(m => m.id === cmd.messageId)) throw new ChatError(stale);
@@ -984,6 +980,7 @@ export class ChatService {
             this.db.prepare('SELECT id FROM chat_turns WHERE id = ?').get(cmd.messageId)) {
           throw new ChatError('Queue up to 10 unique text messages of at most 64,000 characters each.');
         }
+        if (nativeChatCommand(live.chat.agent, cmd.text)?.kind === 'usage-limits') throw new ChatError('Open usage limits from the chat menu.');
         messages.push({ id: cmd.messageId, text: cmd.text });
       }
       live.turn.queued = messages;
@@ -1184,6 +1181,24 @@ export class ChatService {
     // Codex persists a disabled multi_agent_version across resume and fork.
     // Retain the original session and profile until the new thread is confirmed.
     const restartingCodex = cmd.action === 'send' && codexAgentsEnabled(codexProfile) && !codexAgentsEnabled(chat.codexProfile);
+    const native = nativeChatCommand(agent, cmd.text);
+    if (native) {
+      if (phoneGrant || portable || (cmd.action === 'create' && (cmd.source || cmd.from)))
+        throw new ChatError('Send provider commands directly in a desktop or web chat.');
+      if (native.kind === 'usage-limits') throw new ChatError('Open usage limits from the chat menu.');
+      if (restartingCodex) throw new ChatError('Send a message to start the new Codex thread before using commands.');
+      if (files.info.length && native.kind !== 'skill') throw new ChatError('Remove attachments before using this command.');
+      if (native.kind === 'compact' && (!previous || (agent === 'codex' && native.args)))
+        throw new ChatError('Use /compact in an existing chat. Codex does not accept extra instructions.');
+      if (native.kind === 'skill' && !/^[\w][\w.:-]{0,127}$/.test(native.name)) throw new ChatError('Choose a skill from the menu.');
+      if (native.kind === 'goal') {
+        if (agent === 'claude-code' && ['pause', 'resume'].includes(native.args))
+          throw new ChatError('Goal pause and resume are available only in Codex.');
+        if (!previous && (!native.args || ['clear', 'pause', 'resume'].includes(native.args)))
+          throw new ChatError('Enter an objective after /goal to start a new chat.');
+        if (chat.permission === 'full') throw new ChatError('Choose a permission mode other than one-turn Full access for goals.');
+      }
+    }
     const context = restartingCodex ? this.excerpts(chat.id, '') : '';
     if (!restartingCodex) chat.codexProfile = codexProfile;
     const user: TranscriptItem = { kind: 'user', id: cmd.turnId, text: cmd.text, at: now() };

@@ -212,6 +212,7 @@ async function main() {
     }
   });
   const app = await buildServer({
+    chatBins: { codex: detectedCodex.bin, 'claude-code': detected.bin },
     activity,
     chats,
     devices,

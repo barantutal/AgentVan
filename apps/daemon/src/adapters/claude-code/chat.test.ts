@@ -8,6 +8,35 @@ import type { ChatEvent } from '../../chat/service.ts';
 import { chatRequest, chatToolArgs, claudeChatArgs, claudeProtocol } from './chat.ts';
 import { readClaudeSubagentTranscript } from './subagents.ts';
 
+test('Claude dispatches verified native commands without enabling slash expansion for normal messages', () => {
+  const base = { id: 'chat', cwd: '/project', model: '' };
+  for (const text of ['hello', '/clear', '/unknown']) assert.ok(claudeChatArgs(base, true, text).includes('--disable-slash-commands'));
+  for (const [text, expected] of [['/compact keep tasks', '/compact keep tasks'], ['/goal pass tests', '/goal pass tests'],
+    ['/skill:verify check', '/verify check'], ['/skill:clear', null], ['/skill:absent', null]] as const) {
+    const args = claudeChatArgs(base, true, text);
+    assert.ok(!args.includes('--disable-slash-commands') && args.includes('--restricted') && args.includes('--safe-mode'));
+    const sent: any[] = [], events: ChatEvent[] = [];
+    const rpc = claudeProtocol(base, text, m => sent.push(m), e => events.push(e));
+    rpc.start();
+    rpc.receive({ type: 'control_response', response: { subtype: 'success', request_id: sent[0].request_id,
+      response: { commands: ['compact', 'goal', 'verify', 'clear'].map(name => ({ name, builtin: true })) } } });
+    if (expected === null) {
+      assert.equal(sent.length, 1);
+      assert.equal(events[0]?.type, 'end');
+      continue;
+    }
+    assert.equal(sent[1].message.content, expected);
+    rpc.receive({ type: 'result', session_id: base.id, subtype: 'success', result: 'Native response',
+      queued_turn_count: text.startsWith('/goal') ? 1 : 0 });
+    assert.deepEqual(events[0], { type: 'text', text: 'Native response' });
+    if (text.startsWith('/goal')) {
+      assert.equal(events.length, 1);
+      rpc.receive({ type: 'result', session_id: base.id, subtype: 'success', queued_turn_count: 0 });
+    }
+    assert.equal(events.at(-1)?.type, 'end');
+  }
+});
+
 test('Claude Chat keeps legacy chats and read-only launches restricted to files', () => {
   const cwd = '/project';
   for (const claudeProfile of [undefined, 'files', 'core', 'lean', 'full'] as const) {

@@ -1,4 +1,4 @@
-import { codexAgentsEnabled, phoneChatRestriction, searchTerms, type AgentModelChoice, type ChatSlashCommand, type ChatSubagentTranscript, type ChatToolProfile, type SessionChatPreview, type ChatAgent, type ChatAnswer, type ChatCommand, type ChatPermission, type ChatFrame, type ChatRequest, type ChatSummary, type ChatTurn } from '@agentvan/shared';
+import { codexAgentsEnabled, nativeChatCommand, phoneChatRestriction, searchTerms, type AgentModelChoice, type ChatSlashCommand, type ChatSubagentTranscript, type ChatToolProfile, type SessionChatPreview, type ChatAgent, type ChatAnswer, type ChatCommand, type ChatPermission, type ChatFrame, type ChatRequest, type ChatSummary, type ChatTurn } from '@agentvan/shared';
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { api, ApiError, wsUrl } from '../api.ts';
 import { activityLabel, chatStatusLabel, groupActivity, toolTitle } from '../chatActivity.ts';
@@ -20,7 +20,9 @@ import { ModelPicker, type ModelChoice } from './ModelPicker.tsx';
 import { ChatQuestions, type QuestionDraft } from './ChatQuestions.tsx';
 import { Item } from './TranscriptView.tsx';
 import { quoteText, selectionOrMessage } from '../chatTools.ts';
+import { typedAppCommand, type AppCommand } from '../chatCommands.ts';
 import { useChatShortcuts } from './ChatShortcuts.tsx';
+import { UsageLimits } from './ProviderCommands.tsx';
 import { ContinueOnPhone } from './MobilePanel.tsx';
 
 
@@ -28,6 +30,13 @@ const column = 'mx-auto w-full max-w-[clamp(48rem,76cqi,76rem)] px-3 @min-[560px
 const button = 'rounded-lg border border-border bg-panel px-3 py-2 text-xs font-medium hover:bg-raised disabled:opacity-50';
 const primary = 'rounded-lg bg-accent px-3 py-2 text-xs font-semibold text-accent-text hover:opacity-90 disabled:opacity-50';
 const open = (id: string) => useStore.getState().activate(id ? { kind: 'chat', id } : newChatPane());
+
+function openSelect(select: HTMLSelectElement | null) {
+  if (!select || select.disabled) return;
+  select.focus();
+  // Browsers without native picker support still allow keyboard selection.
+  try { select.showPicker?.(); } catch { /* Focus stays on the select. */ }
+}
 
 interface Conversation { chat: ChatSummary; turns: ChatTurn[]; pending?: ChatRequest; pendingCount?: number; commands?: ChatSlashCommand[] }
 function useConversation(id: string) {
@@ -450,18 +459,7 @@ export function ChatView({
   const closeSidebar = () => useStore.getState().setSidebarOpen(false);
   const locked = busy || picking || !!retry || draft.reading || summarizing;
   const agent: ChatAgent = chat?.agent ?? selected;
-  const [defaultCommands, setDefaultCommands] = useState<ChatSlashCommand[]>([]);
-  useEffect(() => {
-    if (data?.commands?.length || agent !== 'antigravity') {
-      if (agent !== 'antigravity') setDefaultCommands([]);
-      return;
-    }
-    let live = true;
-    void api.chatCommands(agent).then(list => { if (live) setDefaultCommands(list); }, () => {});
-    return () => { live = false; };
-  }, [agent, data?.commands?.length]);
-  const slashCommands = data?.commands?.length ? data.commands : defaultCommands;
-  const shortcuts = useChatShortcuts(chat?.cwd ?? cwd.trim(), data?.turns, input, text, setText, locked, slashCommands);
+  const [limits, setLimits] = useState<{ agent: ChatAgent; key: string }>();
   const quote = useRef<(source: string) => void>(() => {});
   quote.current = source => {
     if (locked) return;
@@ -517,9 +515,69 @@ export function ChatView({
   const running = chat && ['working', 'approval', 'stopping'].includes(chat.status);
   const disabled = busy || (id ? !online : !connected);
   const canDirect = !!running && chat.status !== 'stopping' && !disabled && !locked && !!text.trim() && !draft.files.length;
-  const steerable = supervisedCapable && (!pending || (pending.tool === 'AskUserQuestion' && pending.blocking === false));
+  const steerable = supervisedCapable && !nativeChatCommand(agent, text) &&
+    (!pending || (pending.tool === 'AskUserQuestion' && pending.blocking === false));
   const ready = !!(id || override || project.data) && available(agent) && !missingSession && !disabled && !running && !locked && !!(id || cwd.trim());
   const canSend = (input: string) => ready && (!!input.trim() || !!draft.files.length) && input.length <= 64000;
+  const modelTrigger = useRef<HTMLButtonElement>(null);
+  const permissionSelect = useRef<HTMLSelectElement>(null);
+  const toolsSelect = useRef<HTMLSelectElement>(null);
+  const waiting = running ? 'Wait for the current turn to finish' : id && !online ? 'Reconnect to the chat first' : undefined;
+  const modelDisabled = locked || !!waiting || (!!id && (missingSession || !available(agent)));
+  const unavailable = {
+    model: waiting ?? (modelDisabled ? 'Model selection is unavailable' : undefined),
+    permissions: waiting,
+    tools: waiting ?? (permission === 'deny-edits' ? 'Change read-only permissions first' : undefined),
+    handoff: !chat ? 'Start a chat before handing off' : waiting,
+    new: undefined,
+  };
+  const shortcuts = useChatShortcuts(chat?.cwd ?? cwd.trim(), data?.turns, input, text, setText, locked, {
+    live: data?.commands, agent, profile: toolProfile, unavailable, run: runAppCommand, limits: showLimits,
+  });
+
+  function showLimits(rest: string) {
+    if (locked) return;
+    shortcuts.reset();
+    setText(rest);
+    setLimits({ agent, key: crypto.randomUUID() });
+  }
+
+  function runAppCommand(name: AppCommand, rest: string) {
+    if (locked) return;
+    if (unavailable[name]) return setError(unavailable[name]);
+    if (name === 'new' && !id && (origin || draft.files.length || rest) &&
+        !window.confirm('Discard this draft and start a new chat?')) return;
+    shortcuts.reset();
+    setError('');
+    setText(rest);
+    switch (name) {
+      case 'model': return modelTrigger.current?.click();
+      case 'permissions': return openSelect(permissionSelect.current);
+      case 'tools': return openSelect(toolsSelect.current);
+      case 'new': return useStore.getState().activate(newChatPane(chat?.cwd ?? (cwd.trim() || undefined)));
+      case 'handoff': return setTab('Handoff');
+    }
+  }
+
+  function runTypedCommand(value: string) {
+    const native = nativeChatCommand(agent, value);
+    if (native?.kind === 'usage-limits') {
+      showLimits(native.args);
+      return true;
+    }
+    if (native && origin) {
+      setError('Start the chat before using provider commands.');
+      return true;
+    }
+    if (native?.kind === 'goal' && !running && permission === 'full') {
+      setError('Use /permissions to switch off one-turn Full access before starting a goal.');
+      return true;
+    }
+    const app = typedAppCommand(value);
+    if (!app) return false;
+    runAppCommand(app.name, app.rest);
+    return true;
+  }
   useLayoutEffect(() => {
     const el = scroller.current;
     if (!el) return;
@@ -589,10 +647,13 @@ export function ChatView({
   }
 
   function direct(action: 'queue' | 'steer') {
+    if (runTypedCommand(text)) return;
     if (chat && canDirect) void command({ action, id, turnId: chat.turnId, messageId: crypto.randomUUID(), text });
   }
-  function submit(content = message) {
+  function submit(template?: string) {
     if (canDirect) return direct('queue');
+    if (runTypedCommand(template ?? text)) return;
+    const content = template ?? message;
     if (!canSend(content)) return;
     if (permission === 'full' && !window.confirm(`Allow ${label} full access for this turn? It can run commands, change files outside the project and use the network without prompts.`)) return;
     const prompt = { confirmFull: permission === 'full', turnId: crypto.randomUUID(), text: content, attachments: draft.payload, permission, claudeProfile, codexProfile, antigravityProfile };
@@ -757,6 +818,7 @@ export function ChatView({
           {error && <div role="alert" className="mb-2 text-xs text-error">{error}
             {retry && <button disabled={disabled} className={button} onClick={() => void command(retry)}>Retry</button>}
           </div>}
+          {limits?.agent === agent && <UsageLimits key={limits.key} agent={agent} close={() => setLimits(undefined)} />}
           {!id && !origin && <PromptTemplates draft={text} attached={!!draft.files.length} locked={locked}
             ready={ready} insert={value => { shortcuts.reset(); setText(value); input.current?.focus(); }} start={submit} />}
           <div className={'relative rounded-2xl border bg-bg p-3 shadow-sm transition-colors focus-within:border-accent/70 focus-within:ring-3 focus-within:ring-accent/10 @min-[900px]/chat:p-4 ' + (dragging ? 'border-accent' : 'border-border')}
@@ -772,8 +834,8 @@ export function ChatView({
             {dragging && <div className="pointer-events-none absolute inset-0 z-10 grid place-items-center rounded-2xl bg-panel/95 text-sm text-accent">Drop files to attach</div>}
             <DraftFiles draft={draft} disabled={locked} />
             {shortcuts.menu}
-            <textarea ref={input} rows={3} maxLength={64000} aria-label={'Message ' + (agent === 'claude-code' ? 'Claude' : label)} placeholder={running ? 'Queue a follow-up with Enter…' : 'Ask ' + label + ' to explain or change something…'}
-              title={(slashCommands.length ? '/ for slash commands · ' : '') + '@ to reference a project file · ↑ in an empty draft to recall previous prompts'}
+            <textarea ref={input} {...shortcuts.slashProps} rows={3} maxLength={64000} aria-label={'Message ' + (agent === 'claude-code' ? 'Claude' : label)} placeholder={running ? 'Queue a follow-up with Enter…' : 'Ask ' + label + ' anything or type / for commands…'}
+              title="/ for slash commands · @ to reference a project file · ↑ in an empty draft to recall previous prompts"
               className="focus-visible:outline-none! max-h-52 min-h-16 w-full resize-y bg-transparent px-1 text-sm leading-6 outline-none placeholder:text-faint"
               onPaste={e => {
                 if (!e.clipboardData.files.length) return;
@@ -791,9 +853,10 @@ export function ChatView({
               }} />
             <div className="flex items-center gap-1.5">
               <AttachButton draft={draft} disabled={locked} />
-              {!id ? <ModelPicker agent={agent} models={models} value={activeChoice} change={setChoice} disabled={locked}
+              {!id ? <ModelPicker triggerRef={modelTrigger} agent={agent} models={models} value={activeChoice} change={setChoice} disabled={modelDisabled}
                 available={available} missing={kind => kind !== 'claude-code' && !installed ? '(restart required)' : '(not installed)'}
                 selectAgent={kind => {
+                  setLimits(undefined);
                   setSelected(kind);
                   setTools(undefined);
                   if (mode && ['supervised', 'auto', 'full'].includes(mode.value) && kind === 'claude-code') setMode(undefined);
@@ -803,6 +866,7 @@ export function ChatView({
                 openGemini={origin ? undefined : !draft.files.length && (() => useStore.getState().openLauncher({ agent: 'gemini', cwd: cwd || undefined, prompt: text,
                   note: 'Gemini Chat is awaiting live verification. Continue in an interactive terminal.' }))} />
               : chat ? <ModelPicker
+                triggerRef={modelTrigger}
                 agent={agent}
                 models={models}
                 value={activeChoice}
@@ -812,7 +876,7 @@ export function ChatView({
                     : value;
                   setModelOverride({ chatId: chat.id, turnId: chat.turnId, value: next });
                 }}
-                disabled={locked || !!running || !online || missingSession || !available(agent)}
+                disabled={modelDisabled}
                 allowDefaultModel={agent !== 'antigravity' || !chat.model}
                 allowDefaultEffort={agent !== 'antigravity' || !chat.effort || activeChoice.model !== chat.model}
               /> : <span className="truncate px-1 text-xs text-muted">{label}</span>}
@@ -829,11 +893,11 @@ export function ChatView({
           <div className="mt-1.5 flex flex-wrap items-center justify-between gap-1">
             <CheckoutPicker cwd={chat?.cwd ?? cwd.trim()} change={id || origin ? undefined : setCwd} browse={() => void pick()} disabled={locked} />
             <div className="ml-auto flex shrink-0 items-center">
-              <ChatTools agent={agent} value={toolProfile} readOnly={permission === 'deny-edits'}
+              <ChatTools ref={toolsSelect} agent={agent} value={toolProfile} readOnly={permission === 'deny-edits'}
                 change={value => setTools({ turnId: chat?.turnId, key: project.key, value })}
-                disabled={locked || !!running || (!!id && !online)} />
-              <PermissionPicker supervisedCapable={supervisedCapable} value={permission} change={value => setMode({ turnId: chat?.turnId, value, key: project.key })}
-                disabled={locked || !!running || (!!id && !online)} />
+                disabled={locked || !!waiting} />
+              <PermissionPicker ref={permissionSelect} supervisedCapable={supervisedCapable} value={permission} change={value => setMode({ turnId: chat?.turnId, value, key: project.key })}
+                disabled={locked || !!waiting} />
               <ProjectPermissions key={project.key} project={project} disabled={locked || (!!id && !online)} />
             </div>
           </div>
