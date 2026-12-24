@@ -1,6 +1,7 @@
 import { isLiveExternalSession, type SessionDTO, searchTerms, type TranscriptItem } from '@agentvan/shared';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { createContext, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { api } from '../api.ts';
+import { filePreview, type FileReference } from '../markdownFileLink.ts';
 import { clockTime, effortText, formatContext, formatCost, IS_MAC, relativeTime, sessionTitle, shortModel, statusLabel, statusTone } from '../format.ts';
 import { type Find, useStore } from '../store.ts';
 import { EpisodeCard } from './EpisodeCard.tsx';
@@ -11,7 +12,24 @@ import { Markdown } from './Markdown.tsx';
 import { StatusDot, TONE_BADGE } from './StatusDot.tsx';
 import { ContinueInChat, SwitchAgent } from './SwitchAgent.tsx';
 
+export const TranscriptProject = createContext<string | null | undefined>(null);
+
+async function openReplyFile(file: FileReference, cwd: string | null | undefined) {
+  const { active, activate } = useStore.getState();
+  let preview = filePreview(file, cwd);
+  if (!preview && file.path.startsWith('/')) {
+    // Only consult the catalog on click for absolute paths outside the conversation folder.
+    const projects = await api.projects().catch(() => []);
+    if (active !== useStore.getState().active) return false;
+    preview = filePreview(file, cwd, projects);
+  }
+  if (!preview) return false;
+  activate(preview);
+  return true;
+}
+
 export function Item({ item, terms, target }: { item: TranscriptItem; terms: string[]; target: boolean }) {
+  const projectPath = useContext(TranscriptProject);
   const ring = target ? 'ring-2 ring-attention/70 rounded-lg' : '';
   switch (item.kind) {
     case 'user':
@@ -32,7 +50,7 @@ export function Item({ item, terms, target }: { item: TranscriptItem; terms: str
           data-item-id={item.id}
           className={`px-3.5 text-[13px] leading-relaxed @min-[560px]/chat:text-sm @min-[1200px]/chat:text-[15px] ${target ? `py-2 ${ring}` : ''}`}
         >
-          <Markdown text={item.text} terms={terms} />
+          <Markdown text={item.text} terms={terms} openFile={file => openReplyFile(file, projectPath)} />
         </div>
       );
     case 'tool':
@@ -349,9 +367,11 @@ export function TranscriptView({ session, find }: { session: SessionDTO; find?: 
             </div>
           )}
           {items?.length === 0 && <p className="text-sm text-muted">No messages to show in this session.</p>}
-          {items?.map((item) => (
-            <Item key={`${item.kind}-${item.id}`} item={item} terms={itemTerms} target={!transcriptFind.open && item.id === targetId} />
-          ))}
+          <TranscriptProject value={session.projectCwd ?? session.cwd}>
+            {items?.map((item) => (
+              <Item key={`${item.kind}-${item.id}`} item={item} terms={itemTerms} target={!transcriptFind.open && item.id === targetId} />
+            ))}
+          </TranscriptProject>
           {items && window_.hasAfter && (
             <div className="flex items-center justify-center gap-2">
               {limit < MAX_LIMIT && (

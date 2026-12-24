@@ -197,6 +197,8 @@ Optional **Connected accounts** (**Settings → Integrations → Connected accou
 
 ## Chat
 
+Click a file link in an agent reply to preview the file at the referenced line. Relative links use the conversation folder. Absolute links can also open files in other known AgentVan projects. If no project matches, the path appears beside the link so you can copy it. Choose **Back** to return to the conversation.
+
 Run `npm run desktop:preview` to try this checkout alongside a running installation. It opens Electron on local port 4787 with a separate `~/.agentvan-chat-preview` profile and tmux socket. Both installations still use the same local CLI accounts, native transcripts and project files.
 
 In **Sessions**, choose **New session** to open the terminal launcher. In **Chats**, **+** opens a new chat. To change how an empty workspace opens, use **Settings → Agents → New session defaults → Open new sessions in**. Existing chats, terminals and outstanding approvals stay in place.
