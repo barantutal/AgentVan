@@ -22,6 +22,7 @@ export type IconName =
   | 'switch'
   | 'tabs'
   | 'grid'
+  | 'routes'
   | 'bell'
   | 'bell-off'
   | 'moon'
@@ -126,6 +127,17 @@ const ICON_PATHS: Record<IconName, ReactNode> = {
       <rect x="13" y="4" width="7" height="7" rx="1.5" />
       <rect x="4" y="13" width="7" height="7" rx="1.5" />
       <rect x="13" y="13" width="7" height="7" rx="1.5" />
+    </>
+  ),
+  routes: (
+    <>
+      <circle cx="5" cy="12" r="2.2" />
+      <circle cx="19" cy="6" r="2" />
+      <circle cx="19" cy="12" r="2" />
+      <circle cx="19" cy="18" r="2" />
+      <path d="M7.2 12h3.3c1.8 0 2.5-6 4.5-6h2" />
+      <path d="M7.2 12h9.8" />
+      <path d="M7.2 12h3.3c1.8 0 2.5 6 4.5 6h2" />
     </>
   ),
   bell: (

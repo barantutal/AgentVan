@@ -1,0 +1,660 @@
+/* AgentVan · Live Routes ("Canlı Rotalar") workspace surface */
+
+.av-routes {
+  --routes-paper: #f5f6f3;
+  --routes-surface: #ffffff;
+  --routes-edge: var(--border);
+  --routes-ink: var(--text);
+  --routes-sub: var(--muted);
+  --routes-lime-text: #526613;
+  --routes-act-bg: #d7e866;
+  --routes-act-fg: #1d2407;
+  --routes-row: 72px;
+
+  container-type: inline-size;
+  background: var(--routes-paper);
+  color: var(--routes-ink);
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  flex: 1;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+:root[data-theme='dark'] .av-routes {
+  --routes-paper: #0a0b0d;
+  --routes-surface: #0f1115;
+  --routes-lime-text: #d7e866;
+  --routes-act-bg: #d7e866;
+  --routes-act-fg: #151907;
+}
+
+.av-routes-stage {
+  width: 100%;
+  max-width: 1120px;
+  margin: 0 auto;
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 100%;
+}
+
+/* Header */
+.av-routes-head {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
+  padding: 24px 32px 14px;
+}
+
+.av-routes-eyebrow {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 11px;
+  font-weight: 650;
+  letter-spacing: 0.11em;
+  text-transform: uppercase;
+  color: var(--routes-sub);
+  margin-bottom: 6px;
+}
+
+.av-routes-live {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--done);
+}
+
+.av-routes-live::before {
+  content: '';
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+}
+
+.av-routes-live[data-offline='true'] {
+  color: var(--error);
+}
+
+.av-routes-title {
+  margin: 0;
+  font-family: var(--font-display);
+  font-size: clamp(22px, 2.8cqw, 30px);
+  line-height: 1.18;
+  font-weight: 650;
+  letter-spacing: -0.04em;
+  color: var(--routes-ink);
+}
+
+.av-routes-project-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  padding: 0 32px 8px;
+}
+
+.av-routes-project-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 11px;
+  border-radius: 999px;
+  border: 1px solid var(--routes-edge);
+  background: transparent;
+  color: var(--routes-sub);
+  font-size: 12px;
+  font-weight: 550;
+  transition: background 140ms ease, color 140ms ease, border-color 140ms ease;
+}
+
+.av-routes-project-pill:hover {
+  background: var(--raised);
+  color: var(--routes-ink);
+}
+
+.av-routes-project-pill[aria-pressed='true'] {
+  background: var(--routes-surface);
+  color: var(--routes-ink);
+  border-color: color-mix(in srgb, var(--routes-lime-text) 55%, var(--routes-edge));
+}
+
+.av-routes-summary {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  font-size: 12.5px;
+}
+
+.av-routes-count-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 12px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 620;
+  font-variant-numeric: tabular-nums;
+  border: 1px solid transparent;
+}
+
+.av-routes-count-badge[data-pending='true'] {
+  background: var(--attention-soft);
+  color: var(--attention);
+  border-color: color-mix(in srgb, var(--attention) 28%, transparent);
+}
+
+.av-routes-count-badge[data-pending='false'] {
+  background: var(--done-soft);
+  color: var(--done);
+  border-color: color-mix(in srgb, var(--done) 24%, transparent);
+}
+
+.av-routes-next-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 12px;
+  border-radius: 9px;
+  border: 1px solid color-mix(in srgb, var(--attention) 42%, var(--routes-edge));
+  background: var(--routes-surface);
+  color: var(--routes-ink);
+  font-size: 12px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  transition: background 140ms ease, border-color 140ms ease;
+}
+
+.av-routes-next-btn:hover {
+  background: var(--attention-soft);
+  border-color: var(--attention);
+}
+
+/* Map stage with dot-matrix texture only inside the map */
+.av-routes-map {
+  position: relative;
+  padding: 10px 32px 22px;
+  display: grid;
+  grid-template-columns: minmax(140px, 1fr) min(58%, 490px);
+  align-items: center;
+  isolation: isolate;
+}
+
+.av-routes-map::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: -2;
+  pointer-events: none;
+  background-image: radial-gradient(color-mix(in srgb, var(--routes-sub) 28%, transparent) 0.8px, transparent 1px);
+  background-size: 14px 14px;
+  mask-image: linear-gradient(90deg, #000 18%, transparent 78%);
+}
+
+.av-routes-tracks {
+  position: relative;
+  margin-left: 24px;
+}
+
+.av-routes-tracks > svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+}
+
+.av-routes-origin {
+  position: absolute;
+  width: 52px;
+  height: 52px;
+  left: 0;
+  top: 50%;
+  transform: translate(-38%, -50%);
+  border-radius: 14px;
+  display: grid;
+  place-items: center;
+  box-shadow:
+    0 0 0 6px var(--routes-paper),
+    0 0 0 7px var(--routes-edge),
+    0 12px 26px rgba(0, 0, 0, 0.22);
+  overflow: hidden;
+  background: #14171f;
+}
+
+.av-routes-rows {
+  display: flex;
+  flex-direction: column;
+}
+
+/* Route tone CSS custom properties */
+.av-route-tone-approval {
+  --route-color: var(--attention);
+  --route-soft: var(--attention-soft);
+}
+
+.av-route-tone-working {
+  --route-color: var(--working);
+  --route-soft: var(--working-soft);
+}
+
+.av-route-tone-done {
+  --route-color: var(--done);
+  --route-soft: var(--done-soft);
+}
+
+.av-route-tone-error {
+  --route-color: var(--error);
+  --route-soft: var(--error-soft);
+}
+
+.av-route-tone-idle {
+  --route-color: var(--muted);
+  --route-soft: var(--raised);
+}
+
+.av-routes-lane {
+  height: var(--routes-row);
+  display: flex;
+  align-items: center;
+  position: relative;
+}
+
+.av-routes-station {
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  flex: none;
+  margin-right: 16px;
+  font-size: 13px;
+  font-weight: 750;
+  line-height: 1;
+  color: var(--route-color);
+  background: var(--routes-paper);
+  border: 2px solid var(--route-color);
+  box-shadow: 0 0 0 5px var(--routes-paper);
+  transition: background 140ms ease, color 140ms ease, box-shadow 140ms ease;
+}
+
+.av-routes-lane[data-selected='true'] .av-routes-station {
+  background: var(--route-color);
+  color: var(--routes-paper);
+  box-shadow:
+    0 0 0 5px var(--routes-paper),
+    0 0 0 6px var(--route-color),
+    0 0 24px color-mix(in srgb, var(--route-color) 42%, transparent);
+}
+
+.av-routes-lane-btn {
+  min-width: 0;
+  flex: 1;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  text-align: left;
+  padding: 10px 14px;
+  border-radius: 13px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: inherit;
+  transition: background 140ms ease, border-color 140ms ease, box-shadow 140ms ease;
+}
+
+.av-routes-lane-btn:hover {
+  background: color-mix(in srgb, var(--routes-sub) 9%, transparent);
+}
+
+.av-routes-lane[data-selected='true'] .av-routes-lane-btn {
+  background: var(--routes-surface);
+  border-color: color-mix(in srgb, var(--route-color) 50%, var(--routes-edge));
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.08);
+}
+
+:root[data-theme='dark'] .av-routes-lane[data-selected='true'] .av-routes-lane-btn {
+  box-shadow: 0 10px 26px rgba(0, 0, 0, 0.36);
+}
+
+.av-routes-lane[data-pending='true'][data-selected='false'] .av-routes-lane-btn {
+  background: color-mix(in srgb, var(--attention-soft) 55%, transparent);
+  border-color: color-mix(in srgb, var(--attention) 28%, transparent);
+}
+
+.av-routes-task {
+  display: block;
+  font-size: 14px;
+  line-height: 1.35;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+  color: var(--routes-ink);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.av-routes-agent {
+  display: block;
+  font-size: 12px;
+  line-height: 1.35;
+  color: var(--routes-sub);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.av-routes-status {
+  color: var(--route-color);
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.av-routes-collapse-row {
+  padding: 0 32px 16px;
+  display: flex;
+  justify-content: flex-end;
+}
+
+/* Single-session streamlined strip (no branching tree when only 1 agent is active) */
+.av-routes-single {
+  padding: 6px 32px 18px;
+}
+
+.av-routes-single-card {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 12px 16px;
+  border-radius: 14px;
+  border: 1px solid color-mix(in srgb, var(--route-color) 42%, var(--routes-edge));
+  background: var(--routes-surface);
+}
+
+/* Detail panel separated by a single clean divider */
+.av-routes-detail {
+  background: var(--routes-surface);
+  border-top: 1px solid var(--routes-edge);
+  padding: 24px 32px 28px;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.av-routes-detail-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
+}
+
+.av-routes-detail-eyebrow {
+  font-size: 11px;
+  font-weight: 650;
+  letter-spacing: 0.11em;
+  text-transform: uppercase;
+  color: var(--route-color);
+  margin-bottom: 5px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.av-routes-detail-title {
+  margin: 0;
+  font-family: var(--font-display);
+  font-size: 19px;
+  line-height: 1.28;
+  font-weight: 640;
+  letter-spacing: -0.025em;
+  color: var(--routes-ink);
+  overflow-wrap: anywhere;
+}
+
+.av-routes-switch {
+  display: inline-flex;
+  padding: 3px;
+  gap: 2px;
+  background: var(--routes-paper);
+  border: 1px solid var(--routes-edge);
+  border-radius: 10px;
+  flex-shrink: 0;
+}
+
+.av-routes-switch button {
+  padding: 6px 12px;
+  border-radius: 7px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--routes-sub);
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  transition: background 140ms ease, color 140ms ease;
+}
+
+.av-routes-switch button:hover {
+  color: var(--routes-ink);
+}
+
+.av-routes-switch button[aria-pressed='true'] {
+  background: var(--routes-ink);
+  color: var(--routes-paper);
+}
+
+.av-routes-code {
+  display: block;
+  background: var(--routes-paper);
+  border: 1px solid var(--routes-edge);
+  border-radius: 10px;
+  padding: 14px 16px;
+  font-family: var(--font-mono);
+  font-size: 13px;
+  line-height: 1.55;
+  font-variant-numeric: tabular-nums;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  margin: 0;
+}
+
+.av-routes-code-prompt {
+  color: var(--routes-lime-text);
+  font-weight: 700;
+  margin-right: 8px;
+  user-select: none;
+}
+
+.av-routes-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  flex-wrap: wrap;
+  padding-top: 4px;
+}
+
+.av-routes-meta {
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--routes-sub);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  overflow-wrap: anywhere;
+}
+
+.av-routes-btn-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.av-routes-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  border: 1px solid var(--routes-edge);
+  background: var(--routes-surface);
+  color: var(--routes-ink);
+  border-radius: 9px;
+  padding: 9px 15px;
+  font-size: 13px;
+  font-weight: 600;
+  transition: background 140ms ease, border-color 140ms ease, opacity 140ms ease;
+}
+
+.av-routes-btn:hover:not(:disabled) {
+  background: var(--raised);
+}
+
+.av-routes-btn:disabled {
+  opacity: 0.48;
+  cursor: not-allowed;
+}
+
+.av-routes-btn-primary {
+  background: var(--routes-act-bg);
+  color: var(--routes-act-fg);
+  border-color: transparent;
+}
+
+.av-routes-btn-primary:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--routes-act-bg) 90%, #000);
+}
+
+.av-routes-btn-danger {
+  border-color: color-mix(in srgb, var(--error) 35%, var(--routes-edge));
+  color: var(--error);
+}
+
+.av-routes-btn-danger:hover:not(:disabled) {
+  background: var(--error-soft);
+}
+
+/* 260ms verified route draw animation (zero infinite pulsing) */
+@keyframes av-route-draw {
+  from {
+    stroke-dashoffset: 1;
+  }
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+
+.av-routes-traced {
+  stroke-dasharray: 1;
+  animation: av-route-draw 260ms ease-out both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .av-routes-traced {
+    animation: none;
+  }
+  .av-routes-lane-btn,
+  .av-routes-station,
+  .av-routes-btn,
+  .av-routes-project-pill,
+  .av-routes-next-btn,
+  .av-routes-switch button {
+    transition: none;
+  }
+}
+
+@media (pointer: coarse) {
+  .av-routes button {
+    min-height: 44px;
+    min-width: 44px;
+  }
+}
+
+/* Container responsiveness */
+@container (max-width: 780px) {
+  .av-routes-head,
+  .av-routes-project-bar,
+  .av-routes-detail,
+  .av-routes-single,
+  .av-routes-collapse-row {
+    padding-inline: 18px;
+  }
+  .av-routes-map {
+    grid-template-columns: minmax(72px, 1fr) 64%;
+    padding-inline: 18px;
+  }
+  .av-routes-tracks {
+    margin-left: 16px;
+  }
+  .av-routes-origin {
+    width: 40px;
+    height: 40px;
+    border-radius: 11px;
+  }
+  .av-routes-station {
+    width: 24px;
+    height: 24px;
+    margin-right: 11px;
+    font-size: 12px;
+  }
+  .av-routes-lane-btn {
+    padding: 9px 10px;
+    gap: 9px;
+  }
+}
+
+@container (max-width: 620px) {
+  .av-routes-head {
+    padding: 18px 16px 10px;
+  }
+  .av-routes-project-bar,
+  .av-routes-single,
+  .av-routes-collapse-row {
+    padding-inline: 16px;
+  }
+  .av-routes-map {
+    grid-template-columns: 1fr;
+    padding: 4px 14px 14px;
+  }
+  .av-routes-tracks {
+    display: none;
+  }
+  .av-routes-lane {
+    height: auto;
+    min-height: 62px;
+  }
+  .av-routes-lane:not(:last-child)::after {
+    content: '';
+    position: absolute;
+    width: 2px;
+    top: 50%;
+    height: 100%;
+    left: 11px;
+    background: var(--routes-edge);
+    z-index: -1;
+  }
+  .av-routes-detail {
+    padding: 18px 16px 22px;
+  }
+  .av-routes-btn-row {
+    width: 100%;
+  }
+  .av-routes-btn-row > button {
+    flex: 1 1 auto;
+  }
+  .av-routes-code {
+    padding: 11px 12px;
+    font-size: 12px;
+  }
+}

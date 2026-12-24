@@ -1495,3 +1495,121 @@ nav b {
 .activity-more {
   margin-top: 16px;
 }
+
+/* Mobile Live Routes vertical transit rail */
+.phone-routes {
+  margin-top: 20px;
+}
+.phone-routes-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+.phone-routes-head small {
+  margin-bottom: 0;
+}
+.phone-routes-pill {
+  font-size: 11px;
+  font-weight: 650;
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: #17231d;
+  color: #76daa7;
+  font-variant-numeric: tabular-nums;
+}
+.phone-routes-pill.pending {
+  background: #392c17;
+  color: #ffd18a;
+}
+.phone-routes-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.phone-route-lane {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  position: relative;
+}
+.phone-route-lane.tone-approval { --pr-color: #ffd18a; }
+.phone-route-lane.tone-working { --pr-color: #9cbfff; }
+.phone-route-lane.tone-done { --pr-color: #76daa7; }
+.phone-route-lane.tone-error { --pr-color: #ff9999; }
+.phone-route-lane.tone-idle { --pr-color: #a2aab6; }
+.phone-route-lane:not(:last-child)::after {
+  content: '';
+  position: absolute;
+  left: 11px;
+  top: 50%;
+  height: calc(100% + 8px);
+  width: 2px;
+  background: var(--edge);
+  z-index: 0;
+}
+.phone-route-station {
+  position: relative;
+  z-index: 1;
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  flex: none;
+  display: grid;
+  place-items: center;
+  font-size: 12px;
+  font-weight: 750;
+  background: #0c0e12;
+  color: var(--pr-color);
+  border: 2px solid var(--pr-color);
+  box-shadow: 0 0 0 4px #0c0e12;
+}
+.phone-route-lane.tone-approval .phone-route-station {
+  background: var(--pr-color);
+  color: #181a0e;
+}
+.phone-route-btn {
+  flex: 1;
+  min-width: 0;
+  min-height: 54px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  text-align: left;
+  padding: 11px 13px;
+  background: #14171d;
+  border: 1px solid var(--edge);
+  border-radius: 13px;
+}
+.phone-route-lane.tone-approval .phone-route-btn {
+  border-color: rgba(255, 209, 138, 0.35);
+}
+.phone-route-text {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+  flex: 1;
+}
+.phone-route-text strong {
+  font-size: 14px;
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.phone-route-text span {
+  font-size: 12px;
+  font-weight: 400;
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.phone-route-status {
+  flex-shrink: 0;
+  font-size: 11.5px;
+  font-weight: 620;
+  color: var(--pr-color);
+}

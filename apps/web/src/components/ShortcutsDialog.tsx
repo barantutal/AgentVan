@@ -25,6 +25,7 @@ export function ShortcutsDialog({ onClose }: { onClose(): void }) {
         { label: 'Cross-project search (projects, chats, memory, code)', keys: [`${mod} K`] },
         { label: 'Search code across projects', keys: [IS_MAC ? '⌘ ⇧ F' : 'Ctrl ⇧ F'] },
         { label: 'Toggle sidebar', keys: [IS_MAC ? '⌘ B' : 'Ctrl ⇧ B'] },
+        { label: 'Toggle Live Routes view', keys: [IS_MAC ? '⌘ ⇧ O' : 'Ctrl ⇧ O'] },
         ...(desktop && IS_MAC ? [{ label: 'Open settings', keys: ['⌘ ,'] }] : []),
         { label: 'Keyboard shortcuts', keys: [`${mod} /`] },
       ],

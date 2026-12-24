@@ -882,6 +882,16 @@ export function ChatView({
               <Icon name="search" size={15} />
             </button>
             {chat && <>
+              <button
+                type="button"
+                aria-label="Live Routes"
+                title={`Live Routes (${IS_MAC ? '⌘⇧O' : 'Ctrl ⇧ O'})`}
+                onClick={() => useStore.getState().openRoutes(chat.checkoutRoot ?? chat.cwd)}
+                className="flex items-center gap-1.5 rounded-md p-2 hover:bg-hover"
+              >
+                <Icon name="routes" size={15} />
+                <span className="hidden @min-[580px]/chat:inline">Routes</span>
+              </button>
               <ContinueOnPhone chat={chat} />
               <button aria-label="Shell" title="Shell" aria-pressed={shell} onClick={() => setShell(!shell)}
                 className="rounded-md p-2 hover:bg-hover aria-pressed:bg-hover aria-pressed:text-accent"><Icon name="terminal" size={15} /></button>

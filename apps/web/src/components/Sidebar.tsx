@@ -1161,7 +1161,7 @@ export function Sidebar() {
   return (
     <>
       <Rail view={railView} />
-      <ResizablePanel side="left" label="Navigation sidebar" open={sidebarOpen} className="shell-dark h-full border-r border-border bg-panel max-[700px]:absolute max-[700px]:left-14 max-[700px]:z-20">
+      <ResizablePanel side="left" label="Navigation sidebar" open={sidebarOpen} className="shell-dark h-full border-r border-border bg-panel max-[900px]:absolute max-[900px]:left-14 max-[900px]:z-20">
         <div className="flex h-12 shrink-0 items-center gap-2 pl-[18px] pr-3">
           <h1 className="text-[15px] font-semibold">
             {sidebarView === 'chat' ? 'Chats' : sidebarView === 'terminals' ? 'Terminals' : sidebarView === 'sessions' ? 'Sessions' : sidebarView === 'orchestration' ? 'Orchestrator' : 'Memory'}
