@@ -1,16 +1,18 @@
 import { codexAgentsEnabled, nativeChatCommand, phoneChatRestriction, searchTerms, type AgentModelChoice, type ChatSlashCommand, type ChatSubagentTranscript, type ChatToolProfile, type SessionChatPreview, type ChatAgent, type ChatAnswer, type ChatCommand, type ChatPermission, type ChatFrame, type ChatRequest, type ChatSummary, type ChatTurn } from '@agentvan/shared';
-import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { api, ApiError, wsUrl } from '../api.ts';
 import { activityLabel, chatStatusLabel, groupActivity, toolTitle } from '../chatActivity.ts';
 import { collectChatSubagents } from '../chatSubagents.ts';
 import { chatDefaults, chatToolProfile } from '../newSession.ts';
 import { agents, chatAgentLabel, chatEffort, effortChoices, effortLabel, useAgentModels } from '../chatModels.ts';
 import { EarlierMessages, OriginalSession, SourceEditor, type SessionDraft } from './SessionChat.tsx';
-import { sessionTitle } from '../format.ts';
+import { IS_MAC, sessionTitle } from '../format.ts';
 import { newChatPane, type Find, useStore } from '../store.ts';
 import { AttachButton, CheckoutPicker, ChatTools, DraftFiles, PermissionPicker, useAttachments } from './ChatComposer.tsx';
 import { ChatSubagentBar, SubagentContextView } from './ChatSubagents.tsx';
 import { ChatPanel, ChatShell, type ChatTab } from './ChatWorkspace.tsx';
+import { FindBar, useConversationFind } from './FindBar.tsx';
+import { HighlightTerms } from './Highlight.tsx';
 import { Icon } from './Icon.tsx';
 import { AgentLogo } from './AgentLogo.tsx';
 import { ProjectPermissions, useProjectPermissions } from './ProjectPermissions.tsx';
@@ -121,10 +123,12 @@ function ToolDetails({
   item,
   chatId,
   onOpenSubagent,
+  terms = [],
 }: {
   item: Extract<ChatTurn['items'][number], { kind: 'tool' }>;
   chatId?: string;
   onOpenSubagent?: (subagentId: string) => void;
+  terms?: string[];
 }) {
   const [open, setOpen] = useState(false);
   return (
@@ -132,7 +136,7 @@ function ToolDetails({
       <summary className="flex cursor-pointer items-center gap-2 px-3 py-2 font-medium">
         <span className="min-w-0 flex-1 truncate">
           {item.status && <span className={'mr-2 ' + (['Completed', 'Applied'].includes(item.status) ? 'text-done' : 'text-attention')}>{item.status}</span>}
-          {item.name} <span className="ml-2 font-mono font-normal text-faint">{toolTitle(item)}</span>
+          <HighlightTerms text={item.name} terms={terms} /> <span className="ml-2 font-mono font-normal text-faint"><HighlightTerms text={toolTitle(item) ?? ''} terms={terms} /></span>
         </span>
         {item.subagentId && (
           onOpenSubagent ? (
@@ -152,7 +156,7 @@ function ToolDetails({
           )
         )}
       </summary>
-      <pre className="overflow-x-auto whitespace-pre-wrap break-all border-t border-border p-3">{item.files?.join('\n') || item.summary || item.name}</pre>
+      <pre className="overflow-x-auto whitespace-pre-wrap break-all border-t border-border p-3"><HighlightTerms text={item.files?.join('\n') || item.summary || item.name} terms={terms} /></pre>
       {open && item.subagentId && chatId && <SubagentDetails chatId={chatId} childId={item.subagentId} />}
     </details>
   );
@@ -187,7 +191,7 @@ const Turn = memo(function Turn({
 }) {
   return (
     <article data-turn-id={turn.id} className="space-y-3">
-      {turn.history && <EarlierMessages messages={turn.history} />}
+      {turn.history && <EarlierMessages messages={turn.history} terms={terms} />}
       {modelBadge && <div className="mx-3 flex items-center gap-2 text-[11px] text-faint" aria-label={'Switched to ' + modelBadge}>
         <span className="h-px flex-1 bg-border" />
         <span>{modelBadge}</span>
@@ -208,19 +212,19 @@ const Turn = memo(function Turn({
           <ol className="mt-1 ml-1.5 max-h-44 space-y-1.5 overflow-y-auto overscroll-contain border-l border-border py-1 pl-4">
             {item.tools.map(tool => (
               <li key={tool.id} className="flex gap-3 leading-5">
-                <span className="w-9 shrink-0 font-medium">{tool.name}</span>
-                <span className="min-w-0 font-mono break-all text-faint">{tool.summary}</span>
+                <span className="w-9 shrink-0 font-medium"><HighlightTerms text={tool.name} terms={terms} /></span>
+                <span className="min-w-0 font-mono break-all text-faint"><HighlightTerms text={tool.summary} terms={terms} /></span>
               </li>
             ))}
           </ol>
         </details>
       ) : item.kind === 'tool' ? (
-        <ToolDetails key={item.id} item={item} chatId={chatId} onOpenSubagent={onOpenSubagent} />
+        <ToolDetails key={item.id} item={item} chatId={chatId} onOpenSubagent={onOpenSubagent} terms={terms} />
       ) : item.kind === 'marker' && item.responses ? (
         <section key={item.id} aria-label="Question history" className="mx-3 divide-y divide-border rounded-xl border border-border bg-bg px-4 text-[13px]">
           {item.responses.map((r, index) => <div className="space-y-1 py-3 wrap-anywhere" key={index}>
-            <p className="text-muted">{r.question}</p>
-            <p className="font-medium whitespace-pre-wrap"><span className="mr-2 text-xs text-accent">{r.answer || r.attachments ? 'You' : item.label}</span>{r.answer}</p>
+            <p className="text-muted"><HighlightTerms text={r.question} terms={terms} /></p>
+            <p className="font-medium whitespace-pre-wrap"><span className="mr-2 text-xs text-accent">{r.answer || r.attachments ? 'You' : item.label}</span>{r.answer && <HighlightTerms text={r.answer} terms={terms} />}</p>
             {r.attachments?.map((file, i) => <p className="flex items-center gap-2 text-xs text-muted" key={i}>
               <Icon name="paperclip" size={14} />{file.name} · {Math.ceil(file.bytes / 1024)} KiB
             </p>)}
@@ -234,7 +238,7 @@ const Turn = memo(function Turn({
             onClick={e => quote.current(selectionOrMessage(e.currentTarget.previousElementSibling!, item.text))}>Quote</button>
         </div>
       ) : <Item key={item.id} item={item} terms={terms} target={item.id === targetItemId} />)}
-      {turn.error && <p role="alert" className="mx-3 rounded-lg bg-error-soft px-3 py-2 text-sm text-error">{turn.error}</p>}
+      {turn.error && <p role="alert" className="mx-3 rounded-lg bg-error-soft px-3 py-2 text-sm text-error"><HighlightTerms text={turn.error} terms={terms} /></p>}
     </article>
   );
 });
@@ -386,11 +390,10 @@ export function ChatView({
   const [cwd, setCwd] = useState(origin?.preview.cwd ?? initialCwd ?? '');
   const [activeFind, setActiveFind] = useState<Find | undefined>(find);
   useEffect(() => { setActiveFind(find); }, [id, find?.query, find?.turnId, find?.itemId]);
-  const highlightTerms = useMemo(
-    () => (activeFind?.query ? searchTerms(activeFind.query).filter(t => t.length >= 2) : []),
-    [activeFind?.query],
-  );
   const scrolledFindKey = useRef<string>('');
+  const findScopeRef = useRef<HTMLDivElement>(null);
+  const [subagentRev, setSubagentRev] = useState(0);
+  const onSubagentContentChange = useCallback(() => setSubagentRev(n => n + 1), []);
   const [summarizing, setSummarizing] = useState(false);
   const [summary, setSummary] = useState(origin?.preview.prompt ?? '');
   const [preferSummary, setPreferSummary] = useState(origin?.useSummary ?? false);
@@ -434,17 +437,31 @@ export function ChatView({
   const activeSubagent = activeSubagentId
     ? subagents.find(s => s.id === activeSubagentId || s.childId === activeSubagentId)
     : undefined;
+  const chatFind = useConversationFind({
+    enabled: Boolean(id || origin),
+    containerRef: findScopeRef,
+    resetKey: id || (origin ? 'origin:' + origin.session.id : 'new'),
+    initialQuery: activeFind?.query,
+    contentDeps: [data?.turns, origin?.preview.messages, activeSubagent?.id, subagentRev],
+    onBeforeScroll: () => { pinned.current = false; },
+    onClose: () => { setActiveFind(undefined); },
+  });
+  const globalFindTerms = useMemo(
+    () => (activeFind?.query ? searchTerms(activeFind.query).filter(t => t.length >= 2) : []),
+    [activeFind?.query],
+  );
+  const highlightTerms = chatFind.open ? chatFind.terms : globalFindTerms;
   useEffect(() => {
     if (!activeSubagent) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape') return;
+      if (e.key !== 'Escape' || chatFind.open) return;
       const target = e.target as HTMLElement | null;
       if (target && (target.tagName === 'TEXTAREA' || target.tagName === 'INPUT' || target.isContentEditable)) return;
       setActiveSubagentId(null);
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [activeSubagent]);
+  }, [activeSubagent, chatFind.open]);
   const subagentsRef = useRef(subagents);
   subagentsRef.current = subagents;
   const openSubagent = useRef((subId: string) => {
@@ -678,7 +695,19 @@ export function ChatView({
           {chat?.archived && <span title="Sending a message restores this chat" className="flex items-center gap-1 rounded-md bg-raised px-2 py-1 text-xs text-muted">
             <Icon name="archive" size={14} /><span className="hidden @min-[540px]/chat:inline">Archived</span>
           </span>}
-          {origin && <div className="ml-auto"><OriginalSession id={origin.session.id} /></div>}
+          {origin && <div className="ml-auto flex shrink-0 items-center gap-1">
+            <button
+              type="button"
+              aria-label="Find in chat"
+              aria-pressed={chatFind.open}
+              title={`Find in chat (${IS_MAC ? '⌘F' : 'Ctrl F'})`}
+              onClick={() => (chatFind.open ? chatFind.closeBar() : chatFind.openBar())}
+              className="rounded-md p-2 hover:bg-hover aria-pressed:bg-hover aria-pressed:text-accent"
+            >
+              <Icon name="search" size={15} />
+            </button>
+            <OriginalSession id={origin.session.id} />
+          </div>}
           {!id && !origin && <button className="ml-auto flex items-center gap-2 rounded-lg px-3 py-2 text-xs font-medium hover:bg-raised"
             title={draft.files.length ? 'Remove attachments to open a terminal' : 'Review terminal settings before starting'}
             disabled={locked || !!draft.files.length} onClick={() => useStore.getState().openLauncher({ agent, cwd: cwd || undefined, prompt: text })}>
@@ -688,6 +717,16 @@ export function ChatView({
             {chat?.source && <OriginalSession id={chat.source.id} />}
             {chat?.from && <button aria-label="Original chat" title="Original chat" onClick={() => open(chat.from!.id)}
               className="rounded-md p-2 hover:bg-hover"><Icon name="switch" size={15} /></button>}
+            <button
+              type="button"
+              aria-label="Find in chat"
+              aria-pressed={chatFind.open}
+              title={`Find in chat (${IS_MAC ? '⌘F' : 'Ctrl F'})`}
+              onClick={() => (chatFind.open ? chatFind.closeBar() : chatFind.openBar())}
+              className="rounded-md p-2 hover:bg-hover aria-pressed:bg-hover aria-pressed:text-accent"
+            >
+              <Icon name="search" size={15} />
+            </button>
             {chat && <>
               <ContinueOnPhone chat={chat} />
               <button aria-label="Shell" title="Shell" aria-pressed={shell} onClick={() => setShell(!shell)}
@@ -703,35 +742,48 @@ export function ChatView({
             </button>
           </div>}
         </header>
+        {(id || origin) && <FindBar find={chatFind} label="Find in chat" placeholder="Find in chat…" />}
         {id || origin ? (
-          activeSubagent && chat ? (
+          <div ref={findScopeRef} className="flex min-h-0 flex-1 flex-col">
+          {activeSubagent && chat ? (
             <SubagentContextView
               chatId={chat.id}
               subagent={activeSubagent}
               columnClass={column}
               onBack={() => setActiveSubagentId(null)}
+              terms={highlightTerms}
+              onContentChange={onSubagentContentChange}
             />
           ) : (
           <div ref={scroller} onScroll={e => {
             const el = e.currentTarget;
             pinned.current = el.scrollHeight - el.scrollTop - el.clientHeight < 56;
           }} className="min-h-0 flex-1 overflow-y-auto">
-            {activeFind && (
+            {activeFind && !chatFind.open && (
               <div className="sticky top-0 z-10 flex items-center justify-between gap-2 border-b border-border bg-raised/95 px-4 py-1.5 text-xs backdrop-blur">
                 <span className="truncate text-muted">
                   Highlighting matches for <strong className="font-medium text-text">“{activeFind.query}”</strong>
                 </span>
-                <button
-                  type="button"
-                  onClick={() => setActiveFind(undefined)}
-                  className="shrink-0 text-accent hover:underline"
-                >
-                  Clear
-                </button>
+                <div className="flex shrink-0 items-center gap-3">
+                  <button
+                    type="button"
+                    onClick={() => chatFind.openBar(activeFind.query)}
+                    className="text-muted hover:text-text hover:underline"
+                  >
+                    Step through ({IS_MAC ? '⌘F' : 'Ctrl F'})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setActiveFind(undefined)}
+                    className="text-accent hover:underline"
+                  >
+                    Clear
+                  </button>
+                </div>
               </div>
             )}
             <div className={column + ' space-y-6 py-6 @min-[900px]/chat:space-y-8'}>
-              {origin && <EarlierMessages messages={origin.preview.messages} />}
+              {origin && <EarlierMessages messages={origin.preview.messages} terms={highlightTerms} />}
               {data?.turns.map((turn, index) => (
                 <Turn
                   key={turn.id}
@@ -741,7 +793,7 @@ export function ChatView({
                   modelBadge={turnModelBadge(turn, index > 0 ? data.turns[index - 1] : undefined, models)}
                   onOpenSubagent={subagents.length ? openSubagent : undefined}
                   terms={highlightTerms}
-                  targetItemId={activeFind?.itemId}
+                  targetItemId={chatFind.open ? undefined : activeFind?.itemId}
                 />
               ))}
               {id && <div role="status" className="flex items-center gap-2 px-3 text-xs text-muted">
@@ -750,7 +802,8 @@ export function ChatView({
               </div>}
             </div>
           </div>
-          )
+          )}
+          </div>
         ) : (
           <div className={column + ' flex flex-1 flex-col justify-end pb-5 pt-8'}>
             <div className="mb-3 flex items-center gap-2 text-sm font-semibold text-accent"><AgentLogo agent={agent} size={22} /> {label}</div>

@@ -4,6 +4,7 @@ import { api } from '../api.ts';
 import { activityLabel, groupActivity, toolTitle } from '../chatActivity.ts';
 import { formatSubagentDuration, formatSubagentTokens, subagentSummaryLabel, visibleBarSubagents } from '../chatSubagents.ts';
 import { shortModel } from '../format.ts';
+import { HighlightTerms } from './Highlight.tsx';
 import { Icon } from './Icon.tsx';
 import { Item } from './TranscriptView.tsx';
 
@@ -173,7 +174,7 @@ export function ChatSubagentBar({
   );
 }
 
-function SubagentToolCard({ item }: { item: Extract<TranscriptItem, { kind: 'tool' }> }) {
+function SubagentToolCard({ item, terms = [] }: { item: Extract<TranscriptItem, { kind: 'tool' }>; terms?: string[] }) {
   return (
     <details className="mx-3 rounded-lg border border-border bg-bg text-xs text-muted">
       <summary className="cursor-pointer truncate px-3 py-2 font-medium">
@@ -182,10 +183,13 @@ function SubagentToolCard({ item }: { item: Extract<TranscriptItem, { kind: 'too
             {item.status}
           </span>
         )}
-        {item.name} <span className="ml-2 font-mono font-normal text-faint">{toolTitle(item)}</span>
+        <HighlightTerms text={item.name} terms={terms} />{' '}
+        <span className="ml-2 font-mono font-normal text-faint">
+          <HighlightTerms text={toolTitle(item) ?? ''} terms={terms} />
+        </span>
       </summary>
       <pre className="overflow-x-auto whitespace-pre-wrap break-all border-t border-border p-3">
-        {item.files?.join('\n') || item.summary || item.name}
+        <HighlightTerms text={item.files?.join('\n') || item.summary || item.name} terms={terms} />
       </pre>
     </details>
   );
@@ -196,11 +200,15 @@ export function SubagentContextView({
   subagent,
   columnClass,
   onBack,
+  terms = [],
+  onContentChange,
 }: {
   chatId: string;
   subagent: ChatSubagent;
   columnClass: string;
   onBack: () => void;
+  terms?: string[];
+  onContentChange?: () => void;
 }) {
   const [transcript, setTranscript] = useState<ChatSubagentTranscript>();
   const [loading, setLoading] = useState(true);
@@ -255,6 +263,10 @@ export function SubagentContextView({
     if (el && pinned.current) el.scrollTop = el.scrollHeight;
   }, [transcript]);
 
+  useEffect(() => {
+    onContentChange?.();
+  }, [transcript, onContentChange]);
+
   const status = statusMeta(subagent.status);
   const duration = formatSubagentDuration(subagent.startedAt, subagent.endedAt, now);
   const tokens = formatSubagentTokens(Math.max(subagent.tokens ?? 0, transcript?.tokens ?? 0) || undefined);
@@ -306,7 +318,9 @@ export function SubagentContextView({
         {!hasUserPrompt && subagent.description && (
           <div className="mx-3 rounded-xl border border-border bg-raised/60 px-4 py-3 text-xs">
             <div className="mb-1 text-[11px] font-semibold uppercase tracking-wide text-muted">Task</div>
-            <p className="whitespace-pre-wrap text-text">{subagent.description}</p>
+            <p className="whitespace-pre-wrap text-text">
+              <HighlightTerms text={subagent.description} terms={terms} />
+            </p>
           </div>
         )}
 
@@ -342,16 +356,16 @@ export function SubagentContextView({
                   <ol className="mt-1 ml-1.5 max-h-44 space-y-1.5 overflow-y-auto overscroll-contain border-l border-border py-1 pl-4">
                     {item.tools.map(tool => (
                       <li key={tool.id} className="flex gap-3 leading-5">
-                        <span className="w-9 shrink-0 font-medium">{tool.name}</span>
-                        <span className="min-w-0 font-mono break-all text-faint">{tool.summary}</span>
+                        <span className="w-9 shrink-0 font-medium"><HighlightTerms text={tool.name} terms={terms} /></span>
+                        <span className="min-w-0 font-mono break-all text-faint"><HighlightTerms text={tool.summary} terms={terms} /></span>
                       </li>
                     ))}
                   </ol>
                 </details>
               ) : item.kind === 'tool' ? (
-                <SubagentToolCard key={item.id} item={item} />
+                <SubagentToolCard key={item.id} item={item} terms={terms} />
               ) : (
-                <Item key={item.id} item={item} terms={[]} target={false} />
+                <Item key={item.id} item={item} terms={terms} target={false} />
               ),
             )}
           </article>

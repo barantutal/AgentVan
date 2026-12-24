@@ -198,6 +198,12 @@ button {
   outline-offset: 1px;
 }
 
+mark[data-find-active='true'] {
+  background: var(--attention);
+  color: var(--accent-text);
+  box-shadow: 0 0 0 1px var(--attention);
+}
+
 /* Thin, theme-matching scrollbars */
 * {
   scrollbar-width: thin;
