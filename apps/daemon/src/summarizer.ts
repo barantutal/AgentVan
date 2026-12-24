@@ -228,6 +228,10 @@ export interface LlmRequest {
   model?: string;
   /** `claude --effort` value; Claude Code's default if omitted */
   effort?: string;
+  /** Prefer this provider CLI when available (e.g. handoff target agent). */
+  preferProvider?: LaunchAgent;
+  /** Never route this call to these providers (e.g. an exhausted source agent). */
+  excludeProviders?: LaunchAgent[];
   signal?: AbortSignal;
 }
 
@@ -245,6 +249,8 @@ export interface LlmRunner {
   readonly available?: boolean;
   /** Optional provider kind for diagnostics/UI. */
   readonly activeProvider?: LaunchAgent | null;
+  /** Optional check for whether at least one provider outside `exclude` is available. */
+  hasProviderExcluding?(exclude: readonly LaunchAgent[]): boolean;
   run(request: LlmRequest): Promise<LlmResult>;
 }
 
@@ -620,6 +626,11 @@ export class MultiCliRunner implements LlmRunner {
     return this.activeProvider !== null;
   }
 
+  hasProviderExcluding(exclude: readonly LaunchAgent[]): boolean {
+    const blocked = new Set(exclude);
+    return this.availableProviders.some((kind) => !blocked.has(kind));
+  }
+
   get model(): string {
     const provider = this.activeProvider;
     const configured = this.options.getModel().trim();
@@ -628,42 +639,111 @@ export class MultiCliRunner implements LlmRunner {
     return configured ? `${provider}:${configured}` : `${provider}:default`;
   }
 
-  private resolveTarget(requestedModel?: string): { provider: LaunchAgent; runner: LlmRunner; model?: string } {
+  private resolveTarget(
+    requestedModel?: string,
+    routing?: { preferProvider?: LaunchAgent; excludeProviders?: LaunchAgent[] },
+  ): { provider: LaunchAgent; runner: LlmRunner; model?: string } {
     const preferred = this.options.getProvider();
-    // If the user explicitly requested a Claude model alias (e.g. handoff summary with Opus) and Claude Code
-    // is available under 'auto', route directly to Claude Code.
-    if (preferred === 'auto' && requestedModel && CLAUDE_MODEL_ALIASES.has(requestedModel) && this.runners['claude-code']) {
+    const excluded = new Set(routing?.excludeProviders ?? []);
+    const eligible = this.availableProviders.filter((kind) => !excluded.has(kind));
+
+    const resolveModelFor = (provider: LaunchAgent): string | undefined => {
+      const configured = this.options.getModel().trim();
+      const rawRequested = requestedModel?.trim() ?? '';
+      if (provider === 'claude-code') {
+        return rawRequested || configured || this.options.claudeDefaultModel;
+      }
+      let model = rawRequested;
+      if (model.startsWith(`${provider}:`)) model = model.slice(provider.length + 1);
+      if (model === 'default' || CLAUDE_MODEL_ALIASES.has(model)) model = '';
+      // Avoid passing a configured model from another provider when falling back.
+      const configuredMatches = preferred === provider ? configured : '';
+      return model || configuredMatches || undefined;
+    };
+
+    // 1. Explicit routing preference (e.g. summarize handoff with the target agent) when not excluded.
+    if (routing?.preferProvider && !excluded.has(routing.preferProvider) && this.runners[routing.preferProvider]) {
+      const provider = routing.preferProvider;
+      return { provider, runner: this.runners[provider]!, model: resolveModelFor(provider) };
+    }
+
+    // 2. If the user explicitly requested a Claude model alias (e.g. handoff summary with Opus) and Claude Code
+    // is available under 'auto' and not excluded, route directly to Claude Code.
+    if (
+      preferred === 'auto' &&
+      requestedModel &&
+      CLAUDE_MODEL_ALIASES.has(requestedModel) &&
+      !excluded.has('claude-code') &&
+      this.runners['claude-code']
+    ) {
       return { provider: 'claude-code', runner: this.runners['claude-code'], model: requestedModel };
     }
 
-    const provider = this.activeProvider;
+    // 3. Configured active provider if not excluded; otherwise fall back to the first eligible installed CLI.
+    let provider: LaunchAgent | null = this.activeProvider;
+    if (provider && excluded.has(provider)) {
+      provider = eligible[0] ?? null;
+    }
     if (!provider) {
       const msg =
-        preferred === 'auto'
-          ? 'No supported coding agent CLI (claude, codex, gemini, or agy) is installed.'
-          : `Selected summarizer CLI "${preferred}" is not installed.`;
+        excluded.size > 0
+          ? 'No alternative coding agent CLI is installed to summarize this handoff.'
+          : preferred === 'auto'
+            ? 'No supported coding agent CLI (claude, codex, gemini, or agy) is installed.'
+            : `Selected summarizer CLI "${preferred}" is not installed.`;
       throw new SummarizerError(msg);
     }
-    const runner = this.runners[provider]!;
-    const configured = this.options.getModel().trim();
-    const rawRequested = requestedModel?.trim() ?? '';
-
-    if (provider === 'claude-code') {
-      return { provider, runner, model: rawRequested || configured || this.options.claudeDefaultModel };
-    }
-    // Strip provider prefix (e.g. "codex:default" or "gemini:gemini-2.5-flash") and avoid passing
-    // Claude-only aliases (opus/sonnet/haiku) to non-Claude CLIs.
-    let model = rawRequested;
-    if (model.startsWith(`${provider}:`)) model = model.slice(provider.length + 1);
-    if (model === 'default' || CLAUDE_MODEL_ALIASES.has(model)) model = '';
-    return { provider, runner, model: model || configured || undefined };
+    return { provider, runner: this.runners[provider]!, model: resolveModelFor(provider) };
   }
 
   async run(request: LlmRequest): Promise<LlmResult> {
-    const { provider, runner, model } = this.resolveTarget(request.model);
+    const { provider, runner, model } = this.resolveTarget(request.model, {
+      preferProvider: request.preferProvider,
+      excludeProviders: request.excludeProviders,
+    });
     const effort = provider === 'claude-code' || provider === 'codex' ? request.effort : undefined;
     const result = await runner.run({ ...request, model, effort });
     const actualModel = provider === 'claude-code' ? (model ?? this.options.claudeDefaultModel) : `${provider}:${model ?? 'default'}`;
     return { ...result, model: actualModel };
   }
+}
+
+/**
+ * Generates an on-demand structured EpisodeContent summary from transcript items.
+ * Supports preferring the target agent and excluding an exhausted source agent.
+ */
+export async function summarizeItems(
+  runner: LlmRunner,
+  items: TranscriptItem[],
+  opts: { preferProvider?: LaunchAgent; excludeProviders?: LaunchAgent[]; signal?: AbortSignal } = {},
+): Promise<{ content: EpisodeContent; model: string; costUsd: number | null }> {
+  const built = buildChunks(items);
+  if (!built.chunks.length) {
+    throw new SummarizerError('There are no messages to summarize.');
+  }
+  let content: EpisodeContent | null = null;
+  let cost = 0;
+  let hasCost = false;
+  let actualModel = runner.model;
+  for (const [index, chunk] of built.chunks.entries()) {
+    const prompt = buildPrompt(chunk.text, content, { index, total: built.chunks.length });
+    const result = await runner.run({
+      system: SYSTEM_PROMPT,
+      schema: SUMMARY_SCHEMA,
+      prompt,
+      preferProvider: opts.preferProvider,
+      excludeProviders: opts.excludeProviders,
+      signal: opts.signal,
+    });
+    const normalized = normalizeContent(result.content);
+    if (!normalized) throw new SummarizerError('The model did not return a valid summary.');
+    content = normalized.content;
+    if (typeof result.costUsd === 'number') {
+      cost += result.costUsd;
+      hasCost = true;
+    }
+    if (result.model) actualModel = result.model;
+  }
+  if (!content) throw new SummarizerError('No summary was produced.');
+  return { content, model: actualModel, costUsd: hasCost ? cost : null };
 }

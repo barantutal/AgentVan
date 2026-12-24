@@ -1,10 +1,12 @@
-import { compactDismissalHolds, isShellTerminal, type LoadSelection, needsAttention, OPTIONAL_TOOL_GROUPS, type TerminalDTO } from '@agentvan/shared';
-import { useEffect, useRef } from 'react';
+import { compactDismissalHolds, isShellTerminal, LAUNCH_AGENTS, type LaunchAgent, type LoadSelection, needsAttention, OPTIONAL_TOOL_GROUPS, type TerminalDTO } from '@agentvan/shared';
+import { useEffect, useRef, useState } from 'react';
 import { api } from '../api.ts';
 import { effortText, formatContext, formatCost, projectLabels, sessionTitle, shortModel, statusLabel, statusTone } from '../format.ts';
+import { sessionLimitTrigger } from '../smartHandoff.ts';
 import { contextStamp, currentSession, useStore } from '../store.ts';
 import { CompactNotice, ContextNotice, useContextWeight } from './ContextNotice.tsx';
 import { Icon } from './Icon.tsx';
+import { SmartHandoffCard } from './SmartHandoff.tsx';
 import { StatusDot, TONE_BADGE } from './StatusDot.tsx';
 import { ContinueInChat, SwitchAgent } from './SwitchAgent.tsx';
 import { TerminalView } from './TerminalView.tsx';
@@ -74,6 +76,13 @@ export function TerminalPane({ terminal, focused, tile, shellTitle, sidePanel = 
     if (weight.compact === 'closing') acknowledge(session);
     else dismissCompact(session);
   };
+  const [dismissedLimitKey, setDismissedLimitKey] = useState<string>('');
+  const limitTrigger = !tile && !shell ? sessionLimitTrigger(session) : null;
+  const limitKey = session && limitTrigger ? `${session.id}:${limitTrigger.at}` : '';
+  const sourceLaunchAgent = (LAUNCH_AGENTS as readonly string[]).includes(terminal.agentKind)
+    ? (terminal.agentKind as LaunchAgent)
+    : null;
+  const showLimitHandoff = Boolean(session && sourceLaunchAgent && limitTrigger && dismissedLimitKey !== limitKey);
   const typeInto = useRef<((text: string) => void) | null>(null);
 
   // If the user is looking at this terminal, the "unread" mark is cleared.
@@ -206,6 +215,23 @@ export function TerminalPane({ terminal, focused, tile, shellTitle, sidePanel = 
             </button>
           </span>
         </header>
+      )}
+      {showLimitHandoff && session && sourceLaunchAgent && limitTrigger && (
+        <div className="shrink-0 border-b border-border bg-panel px-3 py-2">
+          <SmartHandoffCard
+            sourceKind="session"
+            sourceId={session.id}
+            sourceAgent={sourceLaunchAgent}
+            trigger={limitTrigger.kind}
+            onChooseAgent={(option) => {
+              useStore.getState().openLauncher({
+                cwd: session.cwd ?? terminal.cwd,
+                handoff: { id: session.id, source: sourceLaunchAgent, target: option.agent },
+              });
+            }}
+            onDismiss={() => setDismissedLimitKey(limitKey)}
+          />
+        </div>
       )}
       {showNotice && session && (
         <div className="shrink-0 border-b border-border bg-panel px-3 py-2">

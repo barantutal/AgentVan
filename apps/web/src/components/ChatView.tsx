@@ -27,6 +27,8 @@ import { typedAppCommand, type AppCommand } from '../chatCommands.ts';
 import { useChatShortcuts } from './ChatShortcuts.tsx';
 import { UsageLimits } from './ProviderCommands.tsx';
 import { ContinueOnPhone } from './MobilePanel.tsx';
+import { SmartHandoffCard } from './SmartHandoff.tsx';
+import { chatLimitTrigger } from '../smartHandoff.ts';
 
 
 const column = 'mx-auto w-full max-w-[clamp(48rem,76cqi,76rem)] px-3 @min-[560px]/chat:px-5';
@@ -430,10 +432,14 @@ export function ChatView({
   const pinned = useRef(true);
   const input = useRef<HTMLTextAreaElement>(null);
   const [tab, setTab] = useState<ChatTab>();
+  const [handoffTarget, setHandoffTarget] = useState<ChatAgent>();
+  const [dismissedLimitKey, setDismissedLimitKey] = useState<string>('');
   const [shell, setShell] = useState(false);
   const [activeSubagentId, setActiveSubagentId] = useState<string | null>(null);
-  useEffect(() => { setActiveSubagentId(null); }, [id]);
+  useEffect(() => { setActiveSubagentId(null); setHandoffTarget(undefined); }, [id]);
   const chat = data?.chat;
+  const limitTrigger = chatLimitTrigger(chat, data?.turns);
+  const limitKey = chat && limitTrigger ? `${chat.id}:${limitTrigger.turnId}` : '';
   const session = useStore(s => chat?.sessionId ? s.sessions[chat.sessionId] : undefined);
   const costUsd = chatCostUsd(chat, session);
   const weight = useContextWeight(session ?? null);
@@ -919,6 +925,29 @@ export function ChatView({
           </div>
         )}
         <div className={column + ' pb-5 ' + (id || origin ? 'pt-2' : 'flex-1')}>
+          {!activeSubagent && chat && limitTrigger && dismissedLimitKey !== limitKey && (
+            <div className="mb-3">
+              <SmartHandoffCard
+                sourceKind="chat"
+                sourceId={chat.id}
+                sourceAgent={chat.agent}
+                trigger={limitTrigger.kind}
+                onChooseAgent={(option, pkg) => {
+                  if (option.surface === 'chat') {
+                    setHandoffTarget(option.agent as ChatAgent);
+                    setTab('Handoff');
+                  } else {
+                    useStore.getState().openLauncher({
+                      agent: option.agent,
+                      cwd: chat.cwd,
+                      prompt: pkg?.prompt,
+                    });
+                  }
+                }}
+                onDismiss={() => setDismissedLimitKey(limitKey)}
+              />
+            </div>
+          )}
           {origin && <SourceEditor origin={origin} fork={fork} target={label} disabled={locked} onBusy={setSummarizing}
             toggle={canFork ? () => setPreferSummary(!preferSummary) : undefined} text={summary} change={setSummary} />}
           {message.length > 64000 && <p role="alert" className="mb-2 text-xs text-error">Shorten the summary or message to 64,000 characters combined.</p>}
@@ -1087,7 +1116,7 @@ export function ChatView({
         </div>
         {shell && chat && <ChatShell cwd={chat.cwd} hide={() => setShell(false)} />}
       </main>
-      {chat && <ChatPanel chat={chat} tab={tab} setTab={setTab} disabled={disabled} />}
+      {chat && <ChatPanel chat={chat} tab={tab} setTab={setTab} disabled={disabled} preferredHandoffAgent={handoffTarget} />}
     </div>
   );
 }

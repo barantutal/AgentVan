@@ -114,6 +114,8 @@ export interface SessionDTO {
   lastModelCallAt: string | null;
   endedAt: string | null;
   hasTranscript: boolean;
+  /** Most recent turn failure (cleared when a new turn starts or completes). */
+  lastError?: SessionErrorDTO | null;
 }
 
 export interface TerminalDTO {
@@ -1465,3 +1467,60 @@ export interface MobileSettings {
 }
 
 export interface PairingCode { code: string; expires: number }
+
+// --- smart agent handoff ---
+
+export type HandoffTriggerKind = 'usage_limit' | 'credits_depleted';
+
+export interface SessionErrorDTO {
+  kind: HandoffTriggerKind | 'other';
+  message: string;
+  at: string;
+}
+
+export interface HandoffSectionStatus {
+  summary: boolean;
+  files: boolean;
+  completed: boolean;
+  remaining: boolean;
+  decisions: boolean;
+}
+
+export interface HandoffStructuredContent {
+  title: string;
+  goal: string;
+  modifiedFiles: string[];
+  completedSteps: string[];
+  remainingWork: string[];
+  decisions: string[];
+}
+
+export interface HandoffPackage {
+  sourceKind: 'chat' | 'session';
+  sourceId: string;
+  sourceAgent: LaunchAgent;
+  turnId?: string;
+  cwd: string;
+  aiSummarized: boolean;
+  summaryProvider?: string;
+  structured: HandoffStructuredContent;
+  sections: HandoffSectionStatus;
+  prompt: string;
+}
+
+const CREDITS_DEPLETED_RE =
+  /\bout of credits\b|\bworkspace is out of credits\b|\bcredit balance\b|\bcredits? (?:depleted|exhausted)\b|\binsufficient[ _-]?(?:credits|quota|balance)\b|\bout of extra usage\b/i;
+
+const USAGE_LIMIT_RE =
+  /\busage limit\b|\bhit your limit\b|\b5[- ]hour limit\b|\bweekly limit\b|\bsession limit reached\b|\bplan limit\b|\bquota(?: or plan)? limit\b|\bquota exceeded\b|\bsubscription_required\b|\busageLimitExceeded\b|\bover[_ ]?limit\b/i;
+
+/**
+ * Classifies an agent error message into a proactive handoff trigger (`usage_limit` or `credits_depleted`).
+ * Deliberately excludes context-window limits and transient burst rate limits.
+ */
+export function classifyLimitError(message: string | null | undefined): HandoffTriggerKind | undefined {
+  if (!message) return undefined;
+  if (CREDITS_DEPLETED_RE.test(message)) return 'credits_depleted';
+  if (USAGE_LIMIT_RE.test(message)) return 'usage_limit';
+  return undefined;
+}

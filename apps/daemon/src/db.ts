@@ -269,6 +269,7 @@ const MIGRATIONS: string[] = [
   );
   `,
   `ALTER TABLE sessions ADD COLUMN turn_started_at TEXT;`,
+  `ALTER TABLE sessions ADD COLUMN last_error TEXT;`,
 ];
 
 // Only index fields visible on the summary card. A damaged cache entry must not prevent startup.

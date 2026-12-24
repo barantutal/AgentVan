@@ -893,3 +893,24 @@ test('routes forwarded child subagent tool calls into live subagent activity eve
 
   rpc.receive({ id: promptId, result: { stopReason: 'end_turn' } });
 });
+
+test('Antigravity ACP errors classify usage limits and depleted credits without triggering on temporary rate limits', () => {
+  const runError = (error: object) => {
+    const { events, rpc } = harness(baseChat({ model: '' }), 'hi');
+    rpc.start();
+    rpc.receive({ id: 'init', error });
+    return events.at(-1)!;
+  };
+
+  const quota = runError({ message: 'quota exceeded for account' });
+  assert.equal(quota.type, 'end');
+  assert.equal(quota.errorKind, 'usage_limit');
+
+  const credits = runError({ message: 'workspace is out of credits' });
+  assert.equal(credits.type, 'end');
+  assert.equal(credits.errorKind, 'credits_depleted');
+
+  const rate = runError({ message: 'rate limit hit, retry shortly' });
+  assert.equal(rate.type, 'end');
+  assert.equal(rate.errorKind, undefined);
+});

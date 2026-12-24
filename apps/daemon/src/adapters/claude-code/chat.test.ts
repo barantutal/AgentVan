@@ -263,3 +263,45 @@ test('Claude protocol routes subagent traffic separately from main stream and tr
   assert.equal(disk.items.length, 2);
   assert.equal(await readClaudeSubagentTranscript(sessionId, '../escape', projectsDir), undefined);
 });
+
+test('Claude Chat classifies usage limits and depleted credits without leaking raw diagnostics', () => {
+  const base = { id: 'chat-limit', cwd: '/project' };
+
+  const runCase = (messages: object[]) => {
+    const sent: any[] = [];
+    const events: ChatEvent[] = [];
+    const rpc = claudeProtocol(base, 'continue', m => sent.push(m), e => events.push(e));
+    rpc.start();
+    rpc.receive({ type: 'control_response', response: { subtype: 'success', request_id: sent[0].request_id, response: {} } });
+    for (const msg of messages) rpc.receive(msg);
+    return events.at(-1)!;
+  };
+
+  const usageEnd = runCase([
+    { type: 'result', session_id: base.id, is_error: true, subtype: 'error', result: "You've hit your limit · private-org-id" },
+  ]);
+  assert.equal(usageEnd.type, 'end');
+  assert.equal(usageEnd.errorKind, 'usage_limit');
+  assert.match(usageEnd.error!, /usage limit/i);
+  assert.doesNotMatch(usageEnd.error!, /private-org-id/);
+
+  const rateLimitEventEnd = runCase([
+    { type: 'rate_limit_event', rate_limit_info: { status: 'rejected' } },
+    { type: 'result', session_id: base.id, is_error: true, subtype: 'error', result: 'generic error' },
+  ]);
+  assert.equal(rateLimitEventEnd.type, 'end');
+  assert.equal(rateLimitEventEnd.errorKind, 'usage_limit');
+
+  const creditsEnd = runCase([
+    { type: 'result', session_id: base.id, is_error: true, subtype: 'error', result: 'You are out of extra usage (secret-acct)' },
+  ]);
+  assert.equal(creditsEnd.type, 'end');
+  assert.equal(creditsEnd.errorKind, 'credits_depleted');
+  assert.doesNotMatch(creditsEnd.error!, /secret-acct/);
+
+  const genericEnd = runCase([
+    { type: 'result', session_id: base.id, is_error: true, subtype: 'error', result: 'Prompt is too long for context window' },
+  ]);
+  assert.equal(genericEnd.type, 'end');
+  assert.equal(genericEnd.errorKind, undefined);
+});

@@ -1,4 +1,4 @@
-import type { PhoneMessage, PhoneQuestion, TranscriptItem } from './index.ts';
+import type { HandoffTriggerKind, PhoneMessage, PhoneQuestion, TranscriptItem } from './index.ts';
 
 export type ChatAgent = 'claude-code' | 'codex' | 'antigravity';
 export type ChatToolProfile = 'files' | 'core' | 'lean' | 'full';
@@ -184,6 +184,7 @@ export interface ChatTurn {
   queued?: { id: string; text: string }[];
   permission?: ChatPermission;
   error?: string;
+  errorKind?: HandoffTriggerKind;
 }
 
 export interface ChatSlashCommand {

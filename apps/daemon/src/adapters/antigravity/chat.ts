@@ -1,7 +1,7 @@
 import type { ChatImage } from '../../chat/attachments.ts';
 import { spawn } from 'node:child_process';
 import { createInterface } from 'node:readline';
-import type { ChatSlashCommand, ChatSummary, ChatToolProfile } from '@agentvan/shared';
+import { classifyLimitError, type ChatSlashCommand, type ChatSummary, type ChatToolProfile, type HandoffTriggerKind } from '@agentvan/shared';
 import type { ChatEvent, ChatProvider } from '../../chat/service.ts';
 import { firstLine, formatSubagentActivity } from '../../chat/subagents.ts';
 import {
@@ -92,7 +92,7 @@ function legacyVariant(listed: readonly string[], family: string): string | unde
   return variants[0];
 }
 
-function formatAcpError(error: any, stage: string, resuming: boolean): string {
+function formatAcpError(error: any, stage: string, resuming: boolean): { message: string; kind?: HandoffTriggerKind } {
   const code = typeof error?.code === 'number' ? error.code : undefined;
   const msg = typeof error?.message === 'string' ? error.message : '';
   const dataMsg = typeof error?.data?.details === 'string' ? error.data.details
@@ -100,18 +100,31 @@ function formatAcpError(error: any, stage: string, resuming: boolean): string {
   const combined = `${msg} ${dataMsg}`.toLowerCase();
 
   if (code === -32000 || /auth|sign.?in|unauthenticated|login/.test(combined)) {
-    return 'Antigravity could not authenticate your account. Run `agy login` in a terminal, then try again.';
+    return { message: 'Antigravity could not authenticate your account. Run `agy login` in a terminal, then try again.' };
   }
-  if (/subscription_required|quota|rate.?limit|out of credits|usage limit/.test(combined)) {
-    return 'Antigravity reported a quota or plan limit. Check your usage in `agy usage` or try again later.';
+  const limitKind = classifyLimitError(combined);
+  if (limitKind === 'credits_depleted') {
+    return {
+      message: 'Antigravity reported depleted credits. Check your billing in `agy usage` or continue with another agent.',
+      kind: 'credits_depleted',
+    };
+  }
+  if (limitKind === 'usage_limit' || /subscription_required|quota|usage limit/.test(combined)) {
+    return {
+      message: 'Antigravity reported a quota or plan limit. Check your usage in `agy usage` or try again later.',
+      kind: 'usage_limit',
+    };
+  }
+  if (/rate.?limit/.test(combined)) {
+    return { message: 'Antigravity reached a temporary rate limit. Wait a moment and try again.' };
   }
   if (/model/.test(combined) && /not found|unavailable|invalid/.test(combined)) {
-    return 'The selected Antigravity model is unavailable for this account. Choose another model and try again.';
+    return { message: 'The selected Antigravity model is unavailable for this account. Choose another model and try again.' };
   }
   if (stage === 'session' && resuming) {
-    return 'Antigravity could not resume the original session. Check the project or start a new chat.';
+    return { message: 'Antigravity could not resume the original session. Check the project or start a new chat.' };
   }
-  return 'Antigravity rejected the request. Check the CLI version, sign-in and model access.';
+  return { message: 'Antigravity rejected the request. Check the CLI version, sign-in and model access.' };
 }
 
 type Stage = 'init' | 'session' | 'model' | 'effort' | 'mode' | 'prompt';
@@ -261,13 +274,13 @@ export function antigravityProtocol(
     postSettleGraceTimer.unref?.();
   }
 
-  function finish(error?: string) {
+  function finish(error?: string, errorKind?: HandoffTriggerKind) {
     if (ended) return;
     ended = true;
     postSettle = false;
     clearPostSettleTimers();
     pending.clear();
-    emit({ type: 'end', error });
+    emit({ type: 'end', error, ...(errorKind ? { errorKind } : {}) });
   }
 
   function updateConfigCache(raw: unknown) {
@@ -713,7 +726,8 @@ export function antigravityProtocol(
     if (id !== expectedId) return;
 
     if (error) {
-      return finish(formatAcpError(error, stage, Boolean(chat.sessionId)));
+      const formatted = formatAcpError(error, stage, Boolean(chat.sessionId));
+      return finish(formatted.message, formatted.kind);
     }
 
     if (stage === 'init') {

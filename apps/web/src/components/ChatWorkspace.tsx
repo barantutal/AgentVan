@@ -9,6 +9,7 @@ import { ChatDiff as Diff } from './ChatDiff.tsx';
 import { handoffEvent } from './MachineHandoff.tsx';
 import { REVIEW } from './MemoryReview.tsx';
 import { ResizablePanel } from './ResizablePanel.tsx';
+import { HandoffChecklist } from './SmartHandoff.tsx';
 import { TerminalPane } from './TerminalPane.tsx';
 
 const button = 'rounded-md border border-border px-2.5 py-1.5 text-xs font-medium hover:bg-hover disabled:opacity-50';
@@ -139,11 +140,27 @@ function Context({ chat }: { chat: ChatSummary }) {
   </div>;
 }
 
-function Handoff({ chat, disabled, visible }: { chat: ChatSummary; disabled: boolean; visible: boolean }) {
+function Handoff({
+  chat,
+  disabled,
+  visible,
+  preferredTarget,
+}: {
+  chat: ChatSummary;
+  disabled: boolean;
+  visible: boolean;
+  preferredTarget?: ChatAgent;
+}) {
   const installed = useStore(s => s.chatAgents);
   const targets = installed?.filter(a => a !== chat.agent) ?? [];
-  const [selected, select] = useState<ChatAgent>();
+  const [selected, select] = useState<ChatAgent | undefined>(preferredTarget);
   const [model, setModel] = useState('');
+  useEffect(() => {
+    if (preferredTarget && preferredTarget !== chat.agent) {
+      select(preferredTarget);
+      setModel('');
+    }
+  }, [preferredTarget, chat.agent]);
   const agent = selected ?? targets[0] ?? (chat.agent === 'claude-code' ? 'codex' : 'claude-code');
   const available = targets.includes(agent);
   const label = chatAgentLabel(agent);
@@ -153,6 +170,7 @@ function Handoff({ chat, disabled, visible }: { chat: ChatSummary; disabled: boo
   const [draft, setDraft] = useState<Awaited<ReturnType<typeof api.chatHandoff>>>();
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
+  const [summarizing, setSummarizing] = useState(false);
   const [retry, setRetry] = useState<Extract<ChatCommand, { action: 'create' }>>();
   const running = ['working', 'approval', 'stopping'].includes(chat.status);
   useEffect(() => {
@@ -162,8 +180,21 @@ function Handoff({ chat, disabled, visible }: { chat: ChatSummary; disabled: boo
     api.chatHandoff(chat.id).then(d => { if (live) setDraft(d); }, e => { if (live) setError(message(e)); });
     return () => { live = false; };
   }, [chat.id, running, draft, visible]);
+  async function summarize() {
+    if (summarizing || busy || running) return;
+    setSummarizing(true);
+    setError('');
+    try {
+      const next = await api.summarizeChatHandoff(chat.id, available ? agent : undefined);
+      setDraft(next);
+    } catch (e) {
+      setError(message(e));
+    } finally {
+      setSummarizing(false);
+    }
+  }
   async function send() {
-    if (!draft || busy) return;
+    if (!draft || busy || summarizing) return;
     const cmd = retry ?? { action: 'create', agent, cwd: chat.cwd, model, text: draft.prompt,
       turnId: crypto.randomUUID(), from: { id: chat.id, turnId: draft.turnId } };
     setBusy(true);
@@ -183,18 +214,18 @@ function Handoff({ chat, disabled, visible }: { chat: ChatSummary; disabled: boo
   const stale = draft && draft.turnId !== chat.turnId;
   return <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-auto p-4">
     {window.agentvanDesktop?.machines && <button className="flex items-center justify-center gap-2 rounded-lg border border-border p-2 text-sm hover:bg-raised disabled:opacity-50"
-      disabled={running || disabled || busy || !!retry}
+      disabled={running || disabled || busy || summarizing || !!retry}
       onClick={() => window.dispatchEvent(new CustomEvent(handoffEvent, { detail: { host: 'local', chat } }))}>
       <Icon name="machines" size={16} />Continue on another machine
     </button>}
     <h3 className="text-sm font-semibold">{available ? 'Hand off to ' + label : 'Continue in a terminal'}</h3>
     {!!targets.length && <div className="flex gap-2">
       <select aria-label="Handoff agent" className="min-w-0 flex-1 rounded-md border border-border bg-panel p-2"
-        disabled={busy || !!retry} value={agent} onChange={e => { select(e.target.value as ChatAgent); setModel(''); }}>
+        disabled={busy || summarizing || !!retry} value={agent} onChange={e => { select(e.target.value as ChatAgent); setModel(''); }}>
         {targets.map(target => <option key={target} value={target}>{agents[target]}</option>)}
       </select>
       <select aria-label="Handoff model" className="min-w-0 flex-1 rounded-md border border-border bg-panel p-2"
-        disabled={busy || !!retry} value={model} onChange={e => setModel(e.target.value)}>
+        disabled={busy || summarizing || !!retry} value={model} onChange={e => setModel(e.target.value)}>
         <option value="">{defaultModel ? `Default (${defaultModel.label})` : 'Default model'}</option>
         {primaryModels.map(m => <option key={m.value} value={m.value}>{m.label}</option>)}
         {legacyModels.length > 0 && <optgroup label="Older versions">
@@ -206,15 +237,38 @@ function Handoff({ chat, disabled, visible }: { chat: ChatSummary; disabled: boo
     {running && !retry ? <p>Wait for the current turn to finish.</p>
       : stale && !retry ? <button className={button} onClick={() => setDraft(undefined)}>Chat changed · Rebuild draft</button>
       : draft ? <>
-        <textarea aria-label="Handoff message" value={draft.prompt} maxLength={64000} readOnly={busy || !!retry}
+        {draft.package && (
+          <div className="space-y-2 rounded-lg border border-border bg-raised/60 p-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="font-medium text-text">
+                {draft.package.aiSummarized ? 'AI handoff summary' : 'Handoff context'}
+              </span>
+              {draft.canSummarize && (
+                <button
+                  type="button"
+                  disabled={busy || summarizing || disabled || !!retry}
+                  onClick={() => void summarize()}
+                  className="text-accent hover:underline disabled:opacity-50"
+                >
+                  {summarizing ? 'Summarizing…' : draft.package.aiSummarized ? 'Refresh AI summary' : 'Generate AI summary'}
+                </button>
+              )}
+            </div>
+            <HandoffChecklist pkg={draft.package} compact />
+            {draft.package.aiSummarized && draft.package.summaryProvider && (
+              <p className="text-[11px] text-faint">Summarized with {draft.package.summaryProvider}</p>
+            )}
+          </div>
+        )}
+        <textarea aria-label="Handoff message" value={draft.prompt} maxLength={64000} readOnly={busy || summarizing || !!retry}
           onChange={e => setDraft({ ...draft, prompt: e.target.value })}
           className="min-h-36 flex-1 resize-none rounded-lg border border-border bg-bg p-3 text-[13px] leading-relaxed" />
-        {available && <button disabled={busy || disabled || !draft.prompt.trim()} onClick={() => void send()}
+        {available && <button disabled={busy || summarizing || disabled || !draft.prompt.trim()} onClick={() => void send()}
           className="rounded-lg bg-accent px-3 py-2 font-semibold text-accent-text hover:opacity-90 disabled:opacity-50">
           {retry ? 'Retry handoff' : 'Send to ' + label}
         </button>}
-        <button className={button} disabled={busy || disabled || !!retry || !draft.prompt.trim()}
-          onClick={() => useStore.getState().openLauncher({ agent: chat.agent, cwd: chat.cwd, prompt: draft.prompt })}>
+        <button className={button} disabled={busy || summarizing || disabled || !!retry || !draft.prompt.trim()}
+          onClick={() => useStore.getState().openLauncher({ agent: available ? agent : chat.agent, cwd: chat.cwd, prompt: draft.prompt })}>
           Review in terminal launcher…
         </button>
       </> : !error && <p>Preparing draft…</p>}
@@ -222,8 +276,8 @@ function Handoff({ chat, disabled, visible }: { chat: ChatSummary; disabled: boo
   </div>;
 }
 
-export function ChatPanel({ chat, tab, setTab, disabled }: {
-  chat: ChatSummary; tab?: ChatTab; setTab: (tab?: ChatTab) => void; disabled: boolean;
+export function ChatPanel({ chat, tab, setTab, disabled, preferredHandoffAgent }: {
+  chat: ChatSummary; tab?: ChatTab; setTab: (tab?: ChatTab) => void; disabled: boolean; preferredHandoffAgent?: ChatAgent;
 }) {
   return <ResizablePanel side="right" label="Chat workspace" open={!!tab} storageKey="agentvan.chatPanelWidth"
     className="border-l border-border bg-panel text-xs @max-[660px]/workspace:absolute @max-[660px]/workspace:inset-y-0 @max-[660px]/workspace:right-0 @max-[660px]/workspace:z-10">
@@ -234,7 +288,7 @@ export function ChatPanel({ chat, tab, setTab, disabled }: {
     </div>
     {tab === 'Changes' && <Changes chat={chat} />}
     {tab === 'Context' && <Context chat={chat} />}
-    <Handoff chat={chat} disabled={disabled} visible={tab === 'Handoff'} />
+    <Handoff chat={chat} disabled={disabled} visible={tab === 'Handoff'} preferredTarget={preferredHandoffAgent} />
   </ResizablePanel>;
 }
 

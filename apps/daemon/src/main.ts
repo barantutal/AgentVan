@@ -205,6 +205,7 @@ async function main() {
     adapters,
     search,
     episodes,
+    summarizer,
     memory,
     mcp,
     settings,

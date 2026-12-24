@@ -4,8 +4,10 @@ import type {
   ChatArchiveRequest,
   MachineDraft,
   HandoffGit,
+  HandoffPackage,
   HostResources,
   ChatAgent,
+  LaunchAgent,
   UsageWindow,
   DirectiveMode,
   OrchestrationResource,
@@ -97,7 +99,15 @@ export const api = {
   archiveChats: (body: ChatArchiveRequest) => request<{ ok: true }>('/api/chats/archive', { method: 'POST', body }),
   chatChanges: (id: string, file?: string) => request<ChatChanges>(
     '/api/chats/' + encodeURIComponent(id) + '/changes' + (file ? '?file=' + encodeURIComponent(file) : '')),
-  chatHandoff: (id: string) => request<{ turnId: string; prompt: string }>('/api/chats/' + encodeURIComponent(id) + '/handoff'),
+  chatHandoff: (id: string) =>
+    request<{ turnId: string; prompt: string; package?: HandoffPackage; canSummarize?: boolean }>(
+      '/api/chats/' + encodeURIComponent(id) + '/handoff',
+    ),
+  summarizeChatHandoff: (id: string, targetAgent?: LaunchAgent) =>
+    request<{ turnId: string; prompt: string; package: HandoffPackage; canSummarize: boolean }>(
+      '/api/chats/' + encodeURIComponent(id) + '/handoff/summarize',
+      { method: 'POST', body: targetAgent ? { targetAgent } : {} },
+    ),
   machineHandoff: (id: string) => request<MachineDraft>('/api/chats/' + encodeURIComponent(id) + '/machine-handoff'),
   machinePatch: (id: string) => request<HandoffGit & { turnId: string }>('/api/chats/' + encodeURIComponent(id) + '/machine-patch'),
   receiveGit: (body: HandoffGit & { cwd: string; agent: ChatAgent; projectId: string }) =>
@@ -153,7 +163,15 @@ export const api = {
   },
   markSeen: (sessionId: string) => request<{ ok: true }>(`/api/sessions/${sessionId}/seen`, { method: 'POST', body: {} }),
   sessionChat: (id: string) => request<SessionChatPreview>('/api/sessions/' + encodeURIComponent(id) + '/chat'),
-  handoff: (id: string) => request<{ cwd: string; prompt: string }>(`/api/sessions/${encodeURIComponent(id)}/handoff`),
+  handoff: (id: string) =>
+    request<{ cwd: string; prompt: string; package?: HandoffPackage; canSummarize?: boolean }>(
+      `/api/sessions/${encodeURIComponent(id)}/handoff`,
+    ),
+  summarizeSessionHandoff: (id: string, targetAgent?: LaunchAgent) =>
+    request<{ cwd: string; prompt: string; package: HandoffPackage; canSummarize: boolean }>(
+      `/api/sessions/${encodeURIComponent(id)}/handoff/summarize`,
+      { method: 'POST', body: targetAgent ? { targetAgent } : {} },
+    ),
   transcript: (sessionId: string, opts?: { around?: string; limit?: number }) => {
     const limit = opts?.limit ?? 400;
     const around = opts?.around;
