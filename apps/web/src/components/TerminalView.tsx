@@ -4,7 +4,7 @@ import { FitAddon } from '@xterm/addon-fit';
 import { WebLinksAddon } from '@xterm/addon-web-links';
 import { type ITheme, Terminal } from '@xterm/xterm';
 import { type RefObject, useEffect, useRef, useState } from 'react';
-import { wsUrl } from '../api.ts';
+import { api, wsUrl } from '../api.ts';
 import { IS_MAC } from '../format.ts';
 
 const SELECTION_TIP_KEY = 'agentvan.dismissedSelectionTip';
@@ -45,6 +45,35 @@ const CLEAR_DARK: ITheme = {
 /** Makes a path pasteable into a shell; like macOS Terminal, prefixes special characters with \. */
 function shellEscape(path: string): string {
   return path.replace(/[^\w\-./,:+@%=\u0080-￿]/g, '\\$&');
+}
+
+/**
+ * Paths the agent can't rely on: macOS temporary items, e.g. the screenshot thumbnail dragged
+ * from the corner of the screen. That file is only readable by the app receiving the drop and
+ * is deleted right after it, so the agent would only see a dead path.
+ */
+function isTransientPath(path: string): boolean {
+  return /\/TemporaryItems\/|^(\/private)?\/var\/folders\//.test(path);
+}
+
+/**
+ * Gives each dropped file a path the agent can read. Stable local paths are used as-is (like
+ * macOS Terminal); transient ones, and files without a path (browser), are copied to the daemon.
+ * Reading starts immediately, before the drag source can delete a temporary file.
+ */
+async function droppedPaths(files: File[]): Promise<string[]> {
+  const pathForFile = window.agentvanDesktop?.pathForFile;
+  const results = files.map(async (file) => {
+    const path = pathForFile?.(file) ?? '';
+    if (path && !isTransientPath(path)) return path;
+    try {
+      return await api.saveTerminalFile(file.name, await file.arrayBuffer());
+    } catch (err) {
+      console.warn('[terminal] could not copy dropped file:', err);
+      return path;
+    }
+  });
+  return (await Promise.all(results)).filter(Boolean);
 }
 
 /** Writes text to the system clipboard, preferring Electron's native API over navigator.clipboard. */
@@ -260,7 +289,7 @@ export function TerminalView({ terminalId, focused, onFocus, inputRef }: Props) 
 
     // File drag and drop: types the files' paths, like macOS Terminal. Sent as a paste
     // so Claude Code can recognize image paths and take them as attachments.
-    // Paths are only available in the desktop app; drops are ignored in the browser.
+    // Files without a usable path (screenshot thumbnails, browser drops) are copied first.
     const hasFiles = (event: DragEvent) => event.dataTransfer?.types.includes('Files') ?? false;
     const onDragOver = (event: DragEvent) => {
       if (!hasFiles(event)) return;
@@ -270,12 +299,14 @@ export function TerminalView({ terminalId, focused, onFocus, inputRef }: Props) 
     const onDrop = (event: DragEvent) => {
       if (!hasFiles(event)) return;
       event.preventDefault();
-      const pathForFile = window.agentvanDesktop?.pathForFile;
-      if (!pathForFile || !event.dataTransfer) return;
-      const paths = Array.from(event.dataTransfer.files, (file) => pathForFile(file)).filter(Boolean);
-      if (paths.length === 0) return;
-      term.paste(`${paths.map(shellEscape).join(' ')} `);
-      term.focus();
+      // The file list is emptied once the event returns, so take it now.
+      const files = Array.from(event.dataTransfer?.files ?? []);
+      if (files.length === 0) return;
+      void droppedPaths(files).then((paths) => {
+        if (disposed || paths.length === 0) return;
+        term.paste(`${paths.map(shellEscape).join(' ')} `);
+        term.focus();
+      });
     };
     host.addEventListener('dragover', onDragOver);
     host.addEventListener('drop', onDrop);

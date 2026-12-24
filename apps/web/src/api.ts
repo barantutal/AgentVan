@@ -130,6 +130,20 @@ export const api = {
     request<{ path: string | null }>('/api/pick-directory', { method: 'POST', body: { defaultPath } }),
   launch: (body: LaunchRequest) => request<LaunchResponse>('/api/terminals', { method: 'POST', body }),
   killTerminal: (id: string) => request<{ ok: true }>(`/api/terminals/${id}`, { method: 'DELETE' }),
+  /** Saves a file dropped onto a terminal on the daemon's machine and returns its path there. */
+  async saveTerminalFile(name: string, bytes: ArrayBuffer): Promise<string> {
+    const response = await fetch('/api/terminal-files?name=' + encodeURIComponent(name), {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { 'content-type': 'application/octet-stream' },
+      body: bytes,
+    });
+    if (!response.ok) {
+      const detail = (await response.json().catch(() => null)) as { error?: string } | null;
+      throw new ApiError(response.status, detail?.error ?? `Request failed (${response.status})`);
+    }
+    return ((await response.json()) as { path: string }).path;
+  },
   markSeen: (sessionId: string) => request<{ ok: true }>(`/api/sessions/${sessionId}/seen`, { method: 'POST', body: {} }),
   sessionChat: (id: string) => request<SessionChatPreview>('/api/sessions/' + encodeURIComponent(id) + '/chat'),
   handoff: (id: string) => request<{ cwd: string; prompt: string }>(`/api/sessions/${encodeURIComponent(id)}/handoff`),
