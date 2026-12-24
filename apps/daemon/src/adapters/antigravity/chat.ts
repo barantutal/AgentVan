@@ -831,7 +831,7 @@ export function antigravityProtocol(
           terminal: false,
           elicitation: { form: {} },
         },
-        clientInfo: { name: 'AgentVan', version: '1.6.0' },
+        clientInfo: { name: 'AgentVan', version: '1.7.0' },
       });
     },
     canSteer() {
