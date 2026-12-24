@@ -1,4 +1,6 @@
-import { isShellTerminal, type ChatAgent, type ChatChanges, type ChatCommand, type ChatSummary } from '@agentvan/shared';
+import { isShellTerminal, type ChatAgent, type ChatChanges, type ChatCommand, type ChatSummary, type ChatToolProfile } from '@agentvan/shared';
+import { antigravityHandoff } from '../newSession.ts';
+import { ChatTools, modes } from './ChatComposer.tsx';
 import { useEffect, useState } from 'react';
 import { api, ApiError } from '../api.ts';
 import {
@@ -163,6 +165,8 @@ function Handoff({
   const installed = useStore(s => s.chatAgents);
   const targets = installed?.filter(a => a !== chat.agent) ?? [];
   const [selected, select] = useState<ChatAgent | undefined>(preferredTarget);
+  const [tools, setTools] = useState<ChatToolProfile>();
+  const settings = antigravityHandoff(chat.permission, tools);
   const [model, setModel] = useState('');
   const [effort, setEffort] = useState('');
   useEffect(() => {
@@ -209,6 +213,7 @@ function Handoff({
   async function send() {
     if (!draft || busy || summarizing) return;
     const cmd = retry ?? { action: 'create', agent, cwd: chat.cwd, model, effort: activeEffort || undefined,
+      ...(agent === 'antigravity' && settings),
       text: draft.prompt, turnId: crypto.randomUUID(), from: { id: chat.id, turnId: draft.turnId } };
     setBusy(true);
     setError('');
@@ -251,6 +256,11 @@ function Handoff({
           </optgroup>}
         </select>
       </div>
+      {agent === 'antigravity' && <div className="flex items-center justify-between gap-2">
+        <span>Tools · {modes[settings.permission]}</span>
+        <ChatTools agent={agent} value={settings.antigravityProfile} change={setTools}
+          readOnly={settings.permission === 'deny-edits'} disabled={busy || summarizing || !!retry} />
+      </div>}
       {efforts.length > 0 && <select aria-label="Handoff effort" className="w-full rounded-md border border-border bg-panel p-2"
         disabled={busy || summarizing || !!retry} value={activeEffort} onChange={e => setEffort(e.target.value)}>
         <option value="">Default effort</option>

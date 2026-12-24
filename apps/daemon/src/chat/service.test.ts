@@ -491,6 +491,23 @@ test('machine handoffs omit tool details, preserve read only and start an indepe
   assert.equal(calls[1]!.text, cmd.text);
 });
 
+test('Codex to Antigravity handoff queues shell commands for review', t => {
+  const { service, calls, create, subscribe } = fixture(t);
+  const source = service.command({ ...create, agent: 'codex' });
+  calls[0]!.emit({ type: 'end' });
+  const target = service.command({ ...create, agent: 'antigravity', turnId: randomUUID(),
+    from: { id: source.id, turnId: source.turnId }, antigravityProfile: 'full', permission: 'supervised' });
+  assert.equal(target.antigravityProfile, 'full');
+  assert.equal(target.permission, 'supervised');
+  const request = { id: randomUUID(), tool: 'Command', command: 'git status', cwd: create.cwd } as const;
+  const answers: boolean[] = [];
+  calls[1]!.emit({ type: 'request', request, answer: allow => answers.push(allow) });
+  assert.equal(subscribe(target.id).frames[0]?.pending?.id, request.id);
+  assert.deepEqual(answers, []);
+  service.command({ action: 'decide', id: target.id, turnId: target.turnId, requestId: request.id, allow: true, grant: 'once' });
+  assert.deepEqual(answers, [true]);
+});
+
 test('handoff is a reviewed new thread tied to an idle source turn and the same directory', async t => {
   const { service, calls, create, subscribe } = fixture(t);
   const source = service.command(create);
