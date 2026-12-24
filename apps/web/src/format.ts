@@ -1,4 +1,4 @@
-import { EFFORT_CHOICES, type MemoryProjectDTO, type SessionDTO } from '@agentvan/shared';
+import { EFFORT_CHOICES, type ChatSummary, type MemoryProjectDTO, type SessionDTO } from '@agentvan/shared';
 
 export const IS_MAC = typeof navigator !== 'undefined' && /Mac/.test(navigator.userAgent);
 
@@ -26,6 +26,16 @@ export function formatCost(usd: number | null): string {
   if (usd === null) return '';
   if (usd < 0.01) return '<$0.01';
   return `$${usd.toFixed(2)}`;
+}
+
+/** Best reported cost for a chat: prefers transcript cost-state if present, else cumulative per-turn chat cost. */
+export function chatCostUsd(
+  chat: Pick<ChatSummary, 'costUsd'> | undefined,
+  session: Pick<SessionDTO, 'costUsd'> | undefined,
+): number | null {
+  if (session?.costUsd != null) return session.costUsd;
+  if (chat?.costUsd != null) return chat.costUsd;
+  return null;
 }
 
 export function formatTokens(tokens: number | null): string {

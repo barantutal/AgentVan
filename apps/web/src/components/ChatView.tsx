@@ -1,4 +1,4 @@
-import { codexAgentsEnabled, nativeChatCommand, phoneChatRestriction, searchTerms, type AgentModelChoice, type ChatSlashCommand, type ChatSubagentTranscript, type ChatToolProfile, type SessionChatPreview, type ChatAgent, type ChatAnswer, type ChatCommand, type ChatPermission, type ChatFrame, type ChatRequest, type ChatSummary, type ChatTurn } from '@agentvan/shared';
+import { codexAgentsEnabled, continuationPrompt, nativeChatCommand, phoneChatRestriction, searchTerms, type AgentModelChoice, type ChatSlashCommand, type ChatSubagentTranscript, type ChatToolProfile, type SessionChatPreview, type ChatAgent, type ChatAnswer, type ChatCommand, type ChatPermission, type ChatFrame, type ChatRequest, type ChatSummary, type ChatTurn } from '@agentvan/shared';
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { api, ApiError, wsUrl } from '../api.ts';
 import { activityLabel, chatStatusLabel, groupActivity, toolTitle } from '../chatActivity.ts';
@@ -6,8 +6,9 @@ import { collectChatSubagents } from '../chatSubagents.ts';
 import { chatDefaults, chatToolProfile } from '../newSession.ts';
 import { agents, chatAgentLabel, chatEffort, effortChoices, effortLabel, useAgentModels } from '../chatModels.ts';
 import { EarlierMessages, OriginalSession, SourceEditor, type SessionDraft } from './SessionChat.tsx';
-import { IS_MAC, sessionTitle } from '../format.ts';
-import { newChatPane, type Find, useStore } from '../store.ts';
+import { chatCostUsd, formatContext, formatCost, IS_MAC, sessionTitle } from '../format.ts';
+import { contextStamp, newChatPane, type Find, useStore } from '../store.ts';
+import { CompactNotice, ContextNotice, useContextWeight } from './ContextNotice.tsx';
 import { AttachButton, CheckoutPicker, ChatTools, DraftFiles, PermissionPicker, useAttachments } from './ChatComposer.tsx';
 import { ChatSubagentBar, SubagentContextView } from './ChatSubagents.tsx';
 import { ChatPanel, ChatShell, type ChatTab } from './ChatWorkspace.tsx';
@@ -21,7 +22,7 @@ import { PromptTemplates } from './PromptTemplates.tsx';
 import { ModelPicker, type ModelChoice } from './ModelPicker.tsx';
 import { ChatQuestions, type QuestionDraft } from './ChatQuestions.tsx';
 import { Item } from './TranscriptView.tsx';
-import { quoteText, selectionOrMessage } from '../chatTools.ts';
+import { chatContextBanner, quoteText, selectionOrMessage } from '../chatTools.ts';
 import { typedAppCommand, type AppCommand } from '../chatCommands.ts';
 import { useChatShortcuts } from './ChatShortcuts.tsx';
 import { UsageLimits } from './ProviderCommands.tsx';
@@ -433,6 +434,26 @@ export function ChatView({
   const [activeSubagentId, setActiveSubagentId] = useState<string | null>(null);
   useEffect(() => { setActiveSubagentId(null); }, [id]);
   const chat = data?.chat;
+  const session = useStore(s => chat?.sessionId ? s.sessions[chat.sessionId] : undefined);
+  const costUsd = chatCostUsd(chat, session);
+  const weight = useContextWeight(session ?? null);
+  const acknowledge = useStore(s => s.acknowledge);
+  const acknowledgedAt = useStore(s => (session ? s.acknowledged[session.id] : undefined));
+  const dismissCompact = useStore(s => s.dismissCompact);
+  const compactDismissedAt = useStore(s => (session ? s.compactDismissed[session.id] : undefined));
+  const banner = chatContextBanner({
+    chat,
+    session,
+    weight,
+    acknowledgedAt,
+    compactDismissedAt,
+    stamp: session ? contextStamp(session) : '',
+  });
+  const hideCompact = () => {
+    if (!session || !weight) return;
+    if (weight.compact === 'closing') acknowledge(session);
+    else dismissCompact(session);
+  };
   const subagents = useMemo(() => collectChatSubagents(data?.turns ?? []), [data?.turns]);
   const activeSubagent = activeSubagentId
     ? subagents.find(s => s.id === activeSubagentId || s.childId === activeSubagentId)
@@ -667,6 +688,15 @@ export function ChatView({
     if (runTypedCommand(text)) return;
     if (chat && canDirect) void command({ action, id, turnId: chat.turnId, messageId: crypto.randomUUID(), text });
   }
+  function fillCompact(commandText: string): boolean {
+    if (locked) return false;
+    if (text.trim() && text.trim() !== commandText && !window.confirm('Replace your current draft with /compact?')) return false;
+    shortcuts.reset();
+    setError('');
+    setText(commandText);
+    requestAnimationFrame(() => input.current?.focus());
+    return true;
+  }
   function submit(template?: string) {
     if (canDirect) return direct('queue');
     if (runTypedCommand(template ?? text)) return;
@@ -714,6 +744,47 @@ export function ChatView({
             <Icon name="terminal" size={15} /> Open in terminal
           </button>}
           {id && <div className="ml-auto flex shrink-0 items-center gap-1 text-xs font-medium">
+            {chat && (session?.contextTokens != null || costUsd != null) && (
+              <div className="mr-1.5 flex shrink-0 items-center gap-2.5 text-xs font-normal text-muted">
+                {session?.contextTokens != null && (
+                  chat.agent === 'claude-code' && session.hasTranscript ? (
+                    <button
+                      type="button"
+                      onClick={() => useStore.getState().activate({ kind: 'session', id: session.id, view: 'context' })}
+                      title={
+                        session.contextEstimated
+                          ? 'Estimated context size after compaction; the next model call measures it. Click to see the breakdown.'
+                          : 'Context size at the last model call. Click to see the breakdown.'
+                      }
+                      className="flex items-center gap-1.5 rounded-lg border border-border bg-raised px-2 py-1 text-text hover:border-hover hover:bg-hover"
+                    >
+                      <span className="font-mono">{formatContext(session)}</span>
+                      <span className="hidden text-faint @min-[480px]/chat:inline">tokens</span>
+                    </button>
+                  ) : (
+                    <span
+                      title={
+                        session.contextEstimated
+                          ? 'Estimated context size after compaction; the next model call measures it.'
+                          : 'Context size at the last model call'
+                      }
+                      className="flex items-center gap-1.5 rounded-lg border border-border bg-raised px-2 py-1 text-muted"
+                    >
+                      <span className="font-mono">{formatContext(session)}</span>
+                      <span className="hidden text-faint @min-[480px]/chat:inline">tokens</span>
+                    </span>
+                  )
+                )}
+                {costUsd != null && (
+                  <span
+                    title="Reported cost for this chat"
+                    className="hidden tabular-nums @min-[600px]/chat:inline"
+                  >
+                    {formatCost(costUsd)}
+                  </span>
+                )}
+              </div>
+            )}
             {chat?.source && <OriginalSession id={chat.source.id} />}
             {chat?.from && <button aria-label="Original chat" title="Original chat" onClick={() => open(chat.from!.id)}
               className="rounded-md p-2 hover:bg-hover"><Icon name="switch" size={15} /></button>}
@@ -743,6 +814,35 @@ export function ChatView({
           </div>}
         </header>
         {(id || origin) && <FindBar find={chatFind} label="Find in chat" placeholder="Find in chat…" />}
+        {!activeSubagent && banner === 'notice' && session && chat && (
+          <div className="shrink-0 border-b border-border bg-panel px-4 py-2">
+            <div className={column + ' px-0!'}>
+              <ContextNotice
+                session={session}
+                variant="chat"
+                onSummary={(content) => useStore.getState().activate(newChatPane(chat.cwd, continuationPrompt(content)))}
+                onDismiss={() => acknowledge(session)}
+                onCompact={(commandText) => {
+                  if (fillCompact(commandText)) acknowledge(session);
+                }}
+              />
+            </div>
+          </div>
+        )}
+        {!activeSubagent && banner === 'compact' && session && weight && (
+          <div className="shrink-0 border-b border-border bg-panel px-4 py-2">
+            <div className={column + ' px-0!'}>
+              <CompactNotice
+                weight={weight}
+                variant="chat"
+                onCompact={(commandText) => {
+                  if (fillCompact(commandText)) hideCompact();
+                }}
+                onDismiss={hideCompact}
+              />
+            </div>
+          </div>
+        )}
         {id || origin ? (
           <div ref={findScopeRef} className="flex min-h-0 flex-1 flex-col">
           {activeSubagent && chat ? (

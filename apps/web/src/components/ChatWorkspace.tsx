@@ -2,7 +2,7 @@ import { isShellTerminal, type ChatAgent, type ChatChanges, type ChatCommand, ty
 import { useEffect, useState } from 'react';
 import { api, ApiError } from '../api.ts';
 import { agents, chatAgentLabel, defaultModelChoice, splitModelChoices, useAgentModels } from '../chatModels.ts';
-import { formatContext } from '../format.ts';
+import { chatCostUsd, formatContext, formatCost } from '../format.ts';
 import { useStore } from '../store.ts';
 import { Icon } from './Icon.tsx';
 import { ChatDiff as Diff } from './ChatDiff.tsx';
@@ -81,6 +81,7 @@ function Changes({ chat }: { chat: ChatSummary }) {
 
 function Context({ chat }: { chat: ChatSummary }) {
   const session = useStore(s => chat.sessionId ? s.sessions[chat.sessionId] : undefined);
+  const costUsd = chatCostUsd(chat, session);
   const memory = useStore(s => s.agentvan);
   const runs = useStore(s => s.orchestrationRuns);
   const activate = useStore(s => s.activate);
@@ -96,8 +97,13 @@ function Context({ chat }: { chat: ChatSummary }) {
   return <div className="space-y-5 overflow-y-auto p-3">
     <section>
       <h3 className={title}>Session context</h3>
-      <p className="px-2 py-1 text-muted">{session?.contextTokens != null ? formatContext(session) + ' tokens' : 'Token count unavailable'}
-        {session?.model && ' · ' + session.model}</p>
+      <p className="px-2 py-1 text-muted">
+        {[
+          session?.contextTokens != null ? formatContext(session) + ' tokens' : 'Token count unavailable',
+          costUsd != null ? formatCost(costUsd) : '',
+          session?.model ?? '',
+        ].filter(Boolean).join(' · ')}
+      </p>
       {session?.hasTranscript ? <>
         {chat.agent === 'claude-code' ?
           <button className={link} onClick={() => activate({ kind: 'session', id: session.id, view: 'context' })}>

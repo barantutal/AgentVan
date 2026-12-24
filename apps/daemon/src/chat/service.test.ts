@@ -1231,3 +1231,30 @@ test('ChatService tracks live Claude and Antigravity subagents, exposes live con
   assert.equal(diskAgy.items.length, 2);
   calls[1]!.emit({ type: 'end' });
 });
+
+test('usage events accumulate reported chat costUsd across turns and persist', t => {
+  const { db, service, calls, provider, create } = fixture(t);
+  const created = service.command(create);
+  assert.equal(service.get(created.id)?.costUsd, undefined);
+
+  calls[0]!.emit({ type: 'usage', tokens: 1200, costUsd: 0.125 });
+  calls[0]!.emit({ type: 'usage', tokens: 500, costUsd: -1 });
+  calls[0]!.emit({ type: 'usage', tokens: 500, costUsd: Number.NaN });
+  calls[0]!.emit({ type: 'end' });
+
+  const afterFirst = service.get(created.id)!;
+  assert.equal(afterFirst.costUsd, 0.125);
+
+  const turn2 = randomUUID();
+  service.command({ action: 'send', id: created.id, previous: afterFirst.turnId, text: 'turn 2', turnId: turn2 });
+  calls[1]!.emit({ type: 'usage', tokens: 2400, costUsd: 0.375 });
+  calls[1]!.emit({ type: 'end' });
+
+  const afterSecond = service.get(created.id)!;
+  assert.equal(afterSecond.costUsd, 0.5);
+
+  // Verify persisted value survives a fresh ChatService instance on the same DB.
+  const reloaded = new ChatService(db, { 'claude-code': provider }, () => {});
+  t.after(() => reloaded.close());
+  assert.equal(reloaded.get(created.id)?.costUsd, 0.5);
+});

@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { quoteText, matchesChat, mergeChatPage, fileMention, slashMention, messageKeys } from '../src/chatTools.ts';
+import { contextWeight } from '@agentvan/shared';
+import { chatContextBanner, quoteText, matchesChat, mergeChatPage, fileMention, slashMention, messageKeys } from '../src/chatTools.ts';
 
 test('reply and activity identity survives prepending older turns and streaming edits', () => {
   const items = [{ turnKey: 'a' }, { text: 'first' }, { text: 'second' }, { turnKey: 'b' }, { text: 'live' }];
@@ -43,4 +44,62 @@ test('phone refresh replaces the overlapping tail without losing loaded history'
   assert.deepEqual(mergeChatPage(merged, next), merged);
   const other = { turnId: 'd', messages: [{ turnKey: 'd' }] };
   assert.equal(mergeChatPage(merged, other), other);
+});
+
+test('chatContextBanner matches heavy-context and compact rules for idle Claude chats only', () => {
+  const now = Date.parse('2026-12-24T12:00:00.000Z');
+  const ago = (minutes) => new Date(now - minutes * 60_000).toISOString();
+  const baseChat = { agent: 'claude-code', status: 'ready', sessionId: 's1' };
+
+  const expiredSession = { id: 's1', contextTokens: 120_000, lastActivityAt: ago(70), lastModelCallAt: ago(70) };
+  const expiredWeight = contextWeight(expiredSession, now);
+  assert.equal(
+    chatContextBanner({ chat: baseChat, session: expiredSession, weight: expiredWeight, acknowledgedAt: undefined, compactDismissedAt: undefined, stamp: expiredSession.lastModelCallAt }),
+    'notice',
+  );
+  // Dismissing for the current idle stamp hides the notice until the next model call.
+  assert.equal(
+    chatContextBanner({ chat: baseChat, session: expiredSession, weight: expiredWeight, acknowledgedAt: expiredSession.lastModelCallAt, compactDismissedAt: undefined, stamp: expiredSession.lastModelCallAt }),
+    null,
+  );
+  // Hidden while working, archived, missing session, or for non-Claude agents.
+  assert.equal(
+    chatContextBanner({ chat: { ...baseChat, status: 'working' }, session: expiredSession, weight: expiredWeight, acknowledgedAt: undefined, compactDismissedAt: undefined, stamp: expiredSession.lastModelCallAt }),
+    null,
+  );
+  assert.equal(
+    chatContextBanner({ chat: { ...baseChat, archived: true }, session: expiredSession, weight: expiredWeight, acknowledgedAt: undefined, compactDismissedAt: undefined, stamp: expiredSession.lastModelCallAt }),
+    null,
+  );
+  assert.equal(
+    chatContextBanner({ chat: { ...baseChat, agent: 'codex' }, session: expiredSession, weight: expiredWeight, acknowledgedAt: undefined, compactDismissedAt: undefined, stamp: expiredSession.lastModelCallAt }),
+    null,
+  );
+  assert.equal(
+    chatContextBanner({ chat: { ...baseChat, status: 'error', sessionId: undefined }, session: expiredSession, weight: expiredWeight, acknowledgedAt: undefined, compactDismissedAt: undefined, stamp: expiredSession.lastModelCallAt }),
+    null,
+  );
+
+  // Valid cache + >=150k tokens triggers compact suggestion until dismissed for the current size band.
+  const heavySession = { id: 's1', contextTokens: 160_000, lastActivityAt: ago(5), lastModelCallAt: ago(5) };
+  const heavyWeight = contextWeight(heavySession, now);
+  assert.equal(
+    chatContextBanner({ chat: baseChat, session: heavySession, weight: heavyWeight, acknowledgedAt: undefined, compactDismissedAt: undefined, stamp: heavySession.lastModelCallAt }),
+    'compact',
+  );
+  assert.equal(
+    chatContextBanner({ chat: baseChat, session: heavySession, weight: heavyWeight, acknowledgedAt: undefined, compactDismissedAt: 160_000, stamp: heavySession.lastModelCallAt }),
+    null,
+  );
+  // Closing cache window (>=40m idle, >=100k tokens) shows compact suggestion tied to acknowledgedAt.
+  const closingSession = { id: 's1', contextTokens: 110_000, lastActivityAt: ago(45), lastModelCallAt: ago(45) };
+  const closingWeight = contextWeight(closingSession, now);
+  assert.equal(
+    chatContextBanner({ chat: baseChat, session: closingSession, weight: closingWeight, acknowledgedAt: undefined, compactDismissedAt: 110_000, stamp: closingSession.lastModelCallAt }),
+    'compact',
+  );
+  assert.equal(
+    chatContextBanner({ chat: baseChat, session: closingSession, weight: closingWeight, acknowledgedAt: closingSession.lastModelCallAt, compactDismissedAt: undefined, stamp: closingSession.lastModelCallAt }),
+    null,
+  );
 });

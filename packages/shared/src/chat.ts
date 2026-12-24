@@ -87,6 +87,8 @@ export interface SessionChatPreview {
 export interface ChatSummary {
   turnStartedAt?: string;
   dailyUsage?: import('./index.ts').DailyUsage;
+  /** Cumulative reported cost in USD across turns in this chat, when reported by the provider. */
+  costUsd?: number;
   archived?: boolean;
   /** Independent continuation, never the provider session this chat owns. */
   source?: ChatSource;

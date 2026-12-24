@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import type { PhoneChatPage } from '@agentvan/shared';
+import { compactDismissalHolds, type ChatSummary, type ContextWeight, type PhoneChatPage, type SessionDTO } from '@agentvan/shared';
 
 export function useChatPins() {
   const key = 'agentvan.chatPins';
@@ -68,4 +68,27 @@ export function mergeChatPage(previous: PhoneChatPage | undefined, next: PhoneCh
   const index = previous.messages.findIndex(m => m.turnKey === first);
   if (index <= 0) return next;
   return { ...next, before: previous.before, messages: [...previous.messages.slice(0, index), ...next.messages] };
+}
+
+/**
+ * Decides which context banner (if any) to show for an active chat, matching TerminalPane's
+ * heavy-context / cache-expiry / compact rules while using live chat status instead of terminal state.
+ */
+export function chatContextBanner(params: {
+  chat: Pick<ChatSummary, 'agent' | 'status' | 'archived' | 'sessionId'> | undefined;
+  session: Pick<SessionDTO, 'id' | 'contextTokens' | 'lastActivityAt' | 'lastModelCallAt'> | undefined;
+  weight: ContextWeight | null;
+  acknowledgedAt: string | undefined;
+  compactDismissedAt: number | undefined;
+  stamp: string;
+}): 'notice' | 'compact' | null {
+  const { chat, session, weight, acknowledgedAt, compactDismissedAt, stamp } = params;
+  if (!chat || !session || !weight) return null;
+  if (chat.agent !== 'claude-code' || chat.archived) return null;
+  if (chat.status === 'working' || chat.status === 'approval' || chat.status === 'stopping') return null;
+  if (chat.status === 'error' && !chat.sessionId) return null;
+  if (weight.level === 'warn' && acknowledgedAt !== stamp) return 'notice';
+  if (weight.compact === 'closing' && acknowledgedAt !== stamp) return 'compact';
+  if (weight.compact === 'now' && !compactDismissalHolds(compactDismissedAt, weight.tokens)) return 'compact';
+  return null;
 }
