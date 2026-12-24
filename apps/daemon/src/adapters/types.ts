@@ -3,6 +3,7 @@ import type {
   AgentModelChoice,
   CodexDisplayMode,
   ContextReport,
+  DailyUsage,
   EventEnvelope,
   LaunchOptionsDTO,
   LaunchProfile,
@@ -17,6 +18,10 @@ import type {
 
 /** Session summary derived incrementally from the transcript. Agent-independent. */
 export interface TranscriptSummary {
+  dailyUsage?: DailyUsage;
+  usageIndexed?: boolean;
+  previousTokens?: number;
+  recentUsageIds?: string[];
   /** Native Codex child identity and cumulative usage from the rollout. */
   codexSubagent?: { id: string; parentId: string; role?: string; tokens?: number; activity?: string };
   usage?: ProviderUsage;

@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import type { AgentEvent, AgentModelChoice, TranscriptItem } from '@agentvan/shared';
 import Database from 'better-sqlite3';
+import { recordMessage, tokenSum } from '../../daily-usage.ts';
 import { googlePermissionHook } from '../../mobile/approvals.ts';
 import { googleMatcher } from '../../mobile/google.ts';
 import { readNewLines } from '../../tail.ts';
@@ -205,6 +206,7 @@ export function foldLine(summary: TranscriptSummary, line: string): TranscriptIt
   }
 
   if (type === 'PLANNER_RESPONSE') {
+    recordMessage(summary, at, id, tokenSum(obj.input_tokens, obj.cache_read_tokens, obj.output_tokens));
     if (typeof obj.model === 'string' && obj.model.trim()) {
       summary.model = obj.model.trim();
     }

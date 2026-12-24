@@ -268,6 +268,7 @@ const MIGRATIONS: string[] = [
     folded, content='', contentless_delete=1, tokenize='trigram'
   );
   `,
+  `ALTER TABLE sessions ADD COLUMN turn_started_at TEXT;`,
 ];
 
 // Only index fields visible on the summary card. A damaged cache entry must not prevent startup.

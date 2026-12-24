@@ -475,6 +475,11 @@ test('failed acceptance check triggers leader triage, runs scoped repair, and re
   assert.deepEqual(workerCalls.slice(2), ['repair:first']);
   assert.equal(review.reworks, 1);
   assert.equal(review.reviews, 1);
+  const summary = service.summaries().find(run => run.id === id)!;
+  assert.equal(summary.dailyUsage?.tokens, 25 + 2 * 40 + 30 + 40);
+  assert.equal(summary.dailyUsage?.costUsd, 0.03);
+  assert.equal(summary.dailyUsage?.partialCost, true);
+  assert.equal(summary.waitingSince, review.waitingSince);
 
   await service.action(id, { action: 'apply', revision: review.revision });
   const done = await wait(service, id, 'done');

@@ -20,6 +20,7 @@ import {
   type WorkPlan,
 } from '@agentvan/shared';
 import type { DB } from '../db.ts';
+import { addUsage } from '../daily-usage.ts';
 import type { IntegrationAccounts } from '../integrations/accounts.ts';
 import { withAccountReads } from '../integrations/agent-read.ts';
 import { command } from './process.ts';
@@ -134,6 +135,8 @@ function computeDecision(r: InternalRun): PendingDecision | null {
 
 function toSummary(r: OrchestrationRun): OrchestrationRunSummary {
   return {
+    dailyUsage: r.dailyUsage,
+    waitingSince: r.waitingSince,
     id: r.id,
     cwd: r.cwd,
     goal: r.goal,
@@ -146,7 +149,18 @@ function toSummary(r: OrchestrationRun): OrchestrationRunSummary {
   };
 }
 
+function recordUsage(r: OrchestrationRun, usage: Pick<RunUsage, 'tokens' | 'reportedUsd'>, at: string) {
+  addUsage(r, at, usage.tokens, usage.reportedUsd);
+  if (r.dailyUsage && usage.tokens && usage.reportedUsd == null) r.dailyUsage.partialCost = true;
+}
+
 function normalizeRun(r: InternalRun): InternalRun {
+  // Earlier runs have no per-call timestamps. Only attribute their totals
+  // when the entire run fits within one local day.
+  if (!r.dailyUsage && r.usage?.length &&
+      new Date(r.createdAt).setHours(0, 0, 0, 0) === new Date(r.updatedAt).setHours(0, 0, 0, 0)) {
+    for (const usage of r.usage) recordUsage(r, usage, r.updatedAt);
+  }
   r.maxTaskDurationSec ??= DEFAULT_MAX_TASK_DURATION_SEC;
   r.maxRetries ??= DEFAULT_MAX_RETRIES;
   r.maxPaidUsd = r.maxPaidUsd ?? null;
@@ -529,6 +543,7 @@ export class Orchestrator {
     const accountAssignments = this.accounts?.validateAssignments(input.accountAssignments, input.allowed);
     const r = normalizeRun({
       ...input,
+      dailyUsage: undefined,
       maxTaskDurationSec: input.maxTaskDurationSec ?? DEFAULT_MAX_TASK_DURATION_SEC,
       maxRetries: input.maxRetries ?? DEFAULT_MAX_RETRIES,
       maxPaidUsd: input.maxPaidUsd ?? null,
@@ -608,6 +623,7 @@ export class Orchestrator {
           onProgress: (progress) => this.updateActivity(r, activityKey, progress),
         });
         r.usage.push({ ...assignment, ...result.usage });
+        recordUsage(r, result.usage, new Date().toISOString());
         this.endActivity(r, activityKey, phase === 'worker' || phase === 'repair' ? 'prepared' : 'done', 'Turn completed', result.text);
         return result.text;
       } catch (error) {

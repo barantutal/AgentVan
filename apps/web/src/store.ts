@@ -1,6 +1,7 @@
 import {
   DEFAULT_ACTIVE_TAB_WINDOW_MINUTES,
   isShellTerminal,
+  LAUNCH_AGENTS,
   type ChatAgent,
   type ChatSummary,
   type EpisodeInfoDTO,
@@ -24,6 +25,7 @@ import { ApiError, api, wsUrl } from './api.ts';
 import { activeAgentTabs } from './sessionSwitching.ts';
 import { newChatAgent } from './newSession.ts';
 import { notificationState, showNotification } from './notifications.ts';
+import { launchProjects, menuBarRows, quickLaunchRequest, todayLabel, type MenuBarBridge } from './menuBar.ts';
 
 /** Search match to highlight in a transcript, chat, or memory view */
 export interface Find {
@@ -1082,6 +1084,101 @@ export function announceNotificationSupport(): void {
   events.send(JSON.stringify(message));
 }
 
+// Subscribe only after this connection's first snapshot. A reconnect must never
+// republish stale approvals while the daemon is still sending initial state.
+function syncMenuBar(bridge: MenuBarBridge) {
+  let last = '';
+  let stopped = false;
+  let launching = false;
+  let installed: LaunchAgent[] | undefined;
+  let clock: ReturnType<typeof setTimeout>;
+  let projectCache: ReturnType<typeof launchProjects> = [];
+  let previousChats: State['chats'] | undefined;
+  let previousTerminals: State['terminals'] | undefined;
+  function publish(state: State) {
+    const now = Date.now();
+    const rows = menuBarRows(state, now);
+    if (previousChats !== state.chats || previousTerminals !== state.terminals) {
+      projectCache = launchProjects(state);
+      previousChats = state.chats;
+      previousTerminals = state.terminals;
+    }
+    const projects = projectCache.map(({ id, label }) => ({ id, label }));
+    const details = { today: todayLabel(state, now), projects, installed };
+    // Idle workspaces need only one wake-up at local midnight.
+    const midnight = new Date(now).setHours(24, 0, 0, 0);
+    clearTimeout(clock);
+    clock = setTimeout(() => publish(useStore.getState()), Math.min(midnight - now, rows.length ? 30_000 : Infinity));
+    const key = JSON.stringify([rows, details]);
+    if (last === key) return;
+    last = key;
+    bridge.update(rows, details);
+  }
+  async function launch(agent: LaunchAgent, project?: string) {
+    if (launching || !LAUNCH_AGENTS.includes(agent) || (installed && !installed.includes(agent))) return;
+    const state = useStore.getState();
+    if (state.launcher) return;
+    launching = true;
+    let cwd: string | undefined;
+    try {
+      if (project) {
+        cwd = launchProjects(state).find(p => p.id === project)?.cwd;
+        if (!cwd) return state.openLauncher({ agent, note: 'Select a project to start this agent.' });
+      } else {
+        cwd = await window.agentvanDesktop?.pickDirectory?.() ?? undefined;
+        if (!cwd || stopped) return;
+      }
+      const terminal = await state.openAgentTerminal(quickLaunchRequest(agent, cwd, useStore.getState().settings), null);
+      if (terminal.closedAt) throw new Error('The terminal closed during startup.');
+      const current = useStore.getState();
+      if (current.mode === 'grid') current.setMode('tabs');
+      if (current.tabFilter === 'hidden' || current.tabFilter === 'pinned') current.setTabFilter('all');
+    } catch (error) {
+      if (!stopped) state.openLauncher({ agent, cwd, note: error instanceof Error ? error.message : 'Could not start agent.' });
+    } finally {
+      launching = false;
+    }
+  }
+  const offOpen = bridge.onOpen(target => {
+    if (target.kind === 'launch') return void launch(target.agent, target.project);
+    const { kind, id } = target;
+    const state = useStore.getState();
+    if (!menuBarRows(state).some(row => row.kind === kind && row.id === id)) return;
+    if (kind === 'orchestration') return state.openOrchestrator({ id });
+    if (kind === 'terminal') {
+      const terminal = state.terminals[id];
+      if (!terminal) return;
+      if (state.mode === 'grid') state.setMode('tabs');
+      // activate() handles groups, pins and shell tabs. Preserve an active
+      // filter when it already contains the target, including hidden workers.
+      if (!selectedTabGroup(state)) {
+        const hidden = new Set(state.hiddenTabs);
+        const minutes = state.settings?.activeTabWindowMinutes ?? DEFAULT_ACTIVE_TAB_WINDOW_MINUTES;
+        if (state.tabFilter === 'active' && !activeAgentTabs([terminal], state.sessions, hidden, minutes, Date.now()).length) {
+          state.setTabFilter(hidden.has(id) ? 'hidden' : 'all');
+        } else if (state.tabFilter === 'all' && hidden.has(id)) state.setTabFilter('hidden');
+      }
+    }
+    state.activate({ kind, id });
+  });
+  const unsubscribe = useStore.subscribe((state, prev) => {
+    if (state.sessions !== prev.sessions || state.terminals !== prev.terminals ||
+        state.chats !== prev.chats || state.orchestrationRuns !== prev.orchestrationRuns) publish(state);
+  });
+  publish(useStore.getState());
+  void api.agents().then(list => {
+    if (stopped) return;
+    installed = list.filter(a => a.installed).map(a => a.kind);
+    publish(useStore.getState());
+  }).catch(() => {}); // The regular launcher can still report detection failures.
+  return () => {
+    stopped = true;
+    clearTimeout(clock);
+    unsubscribe();
+    offOpen();
+  };
+}
+
 /** Connects to the event stream; retries with increasing delays if the connection drops. */
 export function connect(): void {
   if (started) return;
@@ -1107,6 +1204,8 @@ export function connect(): void {
 
   const open = () => {
     const socket = new WebSocket(wsUrl('/ws/events'));
+    const menuBar = globalThis.window?.agentvanDesktop?.menuBar;
+    let stopMenuBar: (() => void) | undefined;
     events = socket;
     socket.onopen = () => {
       delay = 500;
@@ -1119,12 +1218,16 @@ export function connect(): void {
     };
     socket.onmessage = (event) => {
       try {
-        applyMessage(JSON.parse(String(event.data)) as ServerMessage);
+        const message = JSON.parse(String(event.data)) as ServerMessage;
+        applyMessage(message);
+        if (menuBar && !stopMenuBar && message.type === 'snapshot') stopMenuBar = syncMenuBar(menuBar);
       } catch {
         // unrecognized message
       }
     };
     socket.onclose = () => {
+      stopMenuBar?.();
+      menuBar?.update(null);
       useStore.setState({ connected: false });
       // Was the connection refused because we're unauthorized, or because the daemon is down?
       void api

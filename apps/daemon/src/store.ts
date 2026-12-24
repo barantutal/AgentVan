@@ -16,6 +16,7 @@ import type { TranscriptSummary } from './adapters/types.ts';
 import type { DB } from './db.ts';
 
 export interface SessionRow {
+  turnStartedAt?: string;
   id: string;
   agentKind: AgentKind;
   projectCwd: string | null;
@@ -37,6 +38,7 @@ export interface SessionRow {
 }
 
 interface RawSession {
+  turn_started_at: string | null;
   id: string;
   agent_kind: string;
   project_cwd: string | null;
@@ -87,6 +89,7 @@ const parseJson = <T>(text: string | null): T | null => {
 
 function toRow(r: RawSession): SessionRow {
   return {
+    turnStartedAt: r.turn_started_at ?? undefined,
     id: r.id,
     agentKind: r.agent_kind,
     projectCwd: r.project_cwd,
@@ -110,6 +113,8 @@ function toRow(r: RawSession): SessionRow {
 export function toSessionDTO(row: SessionRow): SessionDTO {
   const s = row.summary;
   return {
+    turnStartedAt: row.turnStartedAt,
+    dailyUsage: s?.dailyUsage,
     id: row.id,
     agentKind: row.agentKind,
     projectCwd: row.summary?.cwd || row.projectCwd || row.cwd || null,
@@ -223,11 +228,12 @@ export class Store extends EventEmitter<{ change: [ServerMessage] }> {
       .prepare(
         `INSERT INTO sessions (id, agent_kind, project_cwd, cwd, terminal_id, origin, status, unread, attention, hook_seen,
                                last_event_at, ended_at, transcript_path, transcript_offset, summary,
-                               last_activity_at, created_at)
+                               last_activity_at, created_at, turn_started_at)
          VALUES (@id, @agent_kind, @project_cwd, @cwd, @terminal_id, @origin, @status, @unread, @attention, @hook_seen,
                  @last_event_at, @ended_at, @transcript_path, @transcript_offset, @summary,
-                 @last_activity_at, @created_at)
+                 @last_activity_at, @created_at, @turn_started_at)
          ON CONFLICT(id) DO UPDATE SET
+           turn_started_at = excluded.turn_started_at,
            project_cwd = excluded.project_cwd, cwd = excluded.cwd, terminal_id = excluded.terminal_id, origin = excluded.origin,
            status = excluded.status, unread = excluded.unread, attention = excluded.attention,
            hook_seen = excluded.hook_seen, last_event_at = excluded.last_event_at, ended_at = excluded.ended_at,
@@ -236,6 +242,7 @@ export class Store extends EventEmitter<{ change: [ServerMessage] }> {
       )
       .run({
         id: row.id,
+        turn_started_at: row.turnStartedAt ?? null,
         agent_kind: row.agentKind,
         project_cwd: row.projectCwd,
         cwd: row.cwd,

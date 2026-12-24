@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import readline from 'node:readline';
 import type { TranscriptItem } from '@agentvan/shared';
 import type { TranscriptSummary } from '../types.ts';
+import { addUsage, counterDelta, recordMessage, tokenSum } from '../../daily-usage.ts';
 
 // Transcript mapping: docs/01-adapter-and-event-model.md, section 7.2.
 // The format is not an official API; unknown types and fields are silently skipped (K9).
@@ -71,7 +72,7 @@ interface Record_ {
     id?: string;
     model?: string;
     content?: string | Block[];
-    usage?: { input_tokens?: number; cache_read_input_tokens?: number; cache_creation_input_tokens?: number };
+    usage?: { input_tokens?: number; output_tokens?: number; cache_read_input_tokens?: number; cache_creation_input_tokens?: number };
   };
 }
 
@@ -253,6 +254,8 @@ export function foldLine(summary: TranscriptSummary, line: string): TranscriptIt
       if (model && model !== '<synthetic>' && !rec.isSidechain) summary.model = model;
       const usage = rec.isSidechain ? undefined : rec.message?.usage;
       if (usage) {
+        if (model !== '<synthetic>') recordMessage(summary, rec.timestamp, rec.message?.id ?? rec.uuid,
+          tokenSum(usage.input_tokens, usage.output_tokens, usage.cache_read_input_tokens, usage.cache_creation_input_tokens));
         const total =
           (usage.input_tokens ?? 0) + (usage.cache_read_input_tokens ?? 0) + (usage.cache_creation_input_tokens ?? 0);
         if (total > 0) {
@@ -273,7 +276,11 @@ export function foldLine(summary: TranscriptSummary, line: string): TranscriptIt
       if (typeof rec.aiTitle === 'string' && rec.aiTitle) summary.title = rec.aiTitle;
       return [];
     case 'cost-state':
-      if (typeof rec.totalCostUSD === 'number') summary.costUsd = rec.totalCostUSD;
+      if (typeof rec.totalCostUSD === 'number' && Number.isFinite(rec.totalCostUSD) && rec.totalCostUSD >= 0) {
+        const delta = counterDelta(rec.totalCostUSD, summary.costUsd);
+        if (delta || summary.costUsd == null) addUsage(summary, rec.timestamp ?? summary.lastModelCallAt ?? summary.lastActivityAt, null, delta);
+        summary.costUsd = rec.totalCostUSD;
+      }
       return [];
     case 'permission-mode':
       if (typeof rec.permissionMode === 'string') summary.permissionMode = rec.permissionMode;

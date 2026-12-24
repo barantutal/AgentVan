@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { GEMINI_MODEL_CHOICES, type AgentEvent, type AgentModelChoice, type TranscriptItem } from '@agentvan/shared';
+import { recordMessage, tokenSum } from '../../daily-usage.ts';
 import { googlePermissionHook } from '../../mobile/approvals.ts';
 import { googleMatcher } from '../../mobile/google.ts';
 import { readNewLines } from '../../tail.ts';
@@ -154,6 +155,8 @@ export function foldMessage(summary: TranscriptSummary, msg: Record<string, unkn
   }
 
   if (rawType === 'gemini' || rawType === 'assistant' || rawType === 'model') {
+    if (tokens) recordMessage(summary, at, id, tokenSum(tokens.total) ??
+      tokenSum(tokens.input ?? tokens.prompt, tokens.output ?? tokens.candidates, tokens.thoughts, tokens.tool));
     if (text) {
       const clipped = clip(text);
       summary.messageCount += 1;
@@ -576,6 +579,8 @@ export function createGeminiAdapter(opts: GeminiAdapterOptions): AgentAdapter {
       if (filePath.toLowerCase().endsWith('.json')) {
         // Monolithic JSON files are rewritten in place on every turn; re-read from scratch when size changes.
         Object.assign(summary, emptySummary());
+        delete summary.dailyUsage;
+        delete summary.recentUsageIds;
         const raw = await fs.promises.readFile(filePath, 'utf8');
         const items = foldConversationJson(summary, raw);
         summary.cwd ??= resolveProjectCwd(filePath, opts.knownProjects);

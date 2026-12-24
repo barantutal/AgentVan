@@ -170,6 +170,10 @@ export function claudeProtocol(
       }
     } else if (msg.type === 'result') {
       if (msg.session_id !== chat.id) return end('Claude returned a different session.');
+      const tokens = usageTokenSum(msg.usage);
+      if (!result && (tokens || typeof msg.total_cost_usd === 'number')) {
+        emit({ type: 'usage', tokens: tokens || undefined, costUsd: msg.total_cost_usd });
+      }
       result = true;
       if (stopping) {
         if (acknowledged) end();

@@ -13,6 +13,7 @@ import type { TranscriptSummary } from '../adapters/types.ts';
 import { indexedTranscript } from '../search.ts';
 import type { SessionSource } from './source.ts';
 import type { DB } from '../db.ts';
+import { addUsage } from '../daily-usage.ts';
 import { filesInProject } from './paths.ts';
 import { defaultMode, preferences, projectIdentity, projectRule, remember, remembered } from './preferences.ts';
 import { AnswerFiles, resolveAnswers } from './questions.ts';
@@ -29,6 +30,7 @@ export interface ChatRuntime {
   close(): void;
 }
 export type ChatEvent =
+  | { type: 'usage'; tokens?: number; costUsd?: number }
   | { type: 'session'; id: string }
   | { type: 'text'; text: string; separate?: boolean }
   | { type: 'edited'; paths: string[] }
@@ -691,6 +693,10 @@ export class ChatService {
 
   private receive(live: Live, event: ChatEvent) {
     if (this.live.get(live.chat.id) !== live) return;
+    if (event.type === 'usage') {
+      addUsage(live.chat, now(), event.tokens, event.costUsd);
+      return;
+    }
     if (event.type === 'end') return this.finish(live, event.error);
     if (live.chat.status === 'stopping') return;
     if (event.type === 'session') {
@@ -1201,7 +1207,8 @@ export class ChatService {
     }
     const context = restartingCodex ? this.excerpts(chat.id, '') : '';
     if (!restartingCodex) chat.codexProfile = codexProfile;
-    const user: TranscriptItem = { kind: 'user', id: cmd.turnId, text: cmd.text, at: now() };
+    chat.turnStartedAt = now();
+    const user: TranscriptItem = { kind: 'user', id: cmd.turnId, text: cmd.text, at: chat.turnStartedAt };
     const live: Live = { chat, startedAt: Date.now(), restartingCodex, project: phoneGrant || portable ? undefined : projectIdentity(chat.cwd, agent), uploads: new AnswerFiles(this.uploadRoot),
       queue: [], tools: new Map(), blocked: new Map(), subagents: new Map(), subagentItems: new Map(), subagentMetricChecks: new Map(),
       turn: { queued, id: cmd.turnId, items: [user], history, permission: chat.permission, claudeProfile, codexProfile, antigravityProfile,

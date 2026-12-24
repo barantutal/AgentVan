@@ -38,6 +38,7 @@
 | | |
 | --- | --- |
 | **Multi-agent workspace** | Run Claude Code, Codex, Gemini CLI and Antigravity CLI side by side in persistent `tmux` terminals, or switch to structured project chats. |
+| **[macOS menu bar](docs/guide.md#macos-menu-bar)** | Start agents in recent projects, see elapsed time and pending approvals, and track daily tokens and reported costs with the window closed. |
 | **Worktrees & orchestration** | Coordinate parallel agents across isolated Git worktrees, search past sessions and review diffs before applying changes. |
 | **Context & local memory** | Inspect token growth and cache rewrites per turn, and approve agent-proposed project rules stored locally on your machine. |
 | **Private mobile companion** | Reply to shared chats, approve commands and review Git diffs from iPhone, iPad or a mobile browser over Tailscale. |

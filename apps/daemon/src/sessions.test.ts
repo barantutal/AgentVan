@@ -129,6 +129,7 @@ test('migration repairs existing history from transcript or terminal metadata an
     DROP TRIGGER episodes_update;
     DROP TRIGGER episodes_delete;
     DROP TABLE episodes_fts;
+    ALTER TABLE sessions DROP COLUMN turn_started_at;
     ALTER TABLE sessions DROP COLUMN project_cwd;
     INSERT INTO episodes (session_id, status, content, created_at, updated_at)
       VALUES ('task-101', 'ready', '{"title":"Önceki sonuç"}', '2026-01-01', '2026-01-01');
@@ -150,6 +151,26 @@ test('migration repairs existing history from transcript or terminal metadata an
   db.close();
   db = openDb(file);
   assert.equal(toSessionDTO(new Store(db).getSession('task-101')!).projectCwd, PROJECT);
+});
+
+test('a terminal measures the current turn across tool calls and approval waits', t => {
+  const db = openDb(':memory:');
+  t.after(() => db.close());
+  const store = new Store(db);
+  const sessions = new SessionService(store);
+  const start = event('turn', PROJECT);
+  const dto = () => toSessionDTO(store.getSession('turn')!);
+  sessions.handleEvent(start);
+  const since = '2026-11-01T10:03:00.000Z';
+  sessions.handleEvent({ ...start, at: since, event: { kind: 'attention.needed', reason: 'permission' } });
+  assert.equal(dto().attention?.since, since);
+  sessions.handleEvent({ ...start, at: '2026-11-01T10:04:00.000Z', event: { kind: 'tool.finished', tool: 'Edit', ok: true } });
+  assert.equal(dto().turnStartedAt, AT);
+  sessions.handleEvent({ ...start, at: '2026-11-01T10:05:00.000Z', event: { kind: 'turn.ended' } });
+  assert.equal(dto().turnStartedAt, undefined);
+  const next = '2026-11-01T11:00:00.000Z';
+  sessions.handleEvent({ ...start, at: next });
+  assert.equal(dto().turnStartedAt, next);
 });
 
 test('Codex rollout boundaries recover missed hooks without replaying old completions or interrupts', (t) => {

@@ -117,6 +117,9 @@ export class Indexer {
     const row = this.store.getSession(sessionId);
 
     let offset = row?.transcriptPath === file ? row.transcriptOffset : 0;
+    // Upgrade the usage counters once for active files, without rescanning older history.
+    const upgrade = offset > 0 && !row?.summary?.usageIndexed && stat.mtimeMs >= new Date().setHours(0, 0, 0, 0);
+    if (upgrade) offset = 0;
     let summary = offset > 0 && row?.summary ? row.summary : emptySummary();
     if (stat.size === offset) return;
     if (stat.size < offset) {
@@ -124,14 +127,12 @@ export class Indexer {
       offset = 0;
       summary = emptySummary();
     }
-    // Reading from the start: this session's search entries are rebuilt.
-    if (offset === 0) this.search.removeSession(sessionId);
-
+    let reset = offset === 0;
     let items: TranscriptItem[] = [];
     let next: number;
     if (this.adapter.readTranscript) {
       const result = await this.adapter.readTranscript(file, summary, offset);
-      if (result.reset && offset > 0) this.search.removeSession(sessionId);
+      if (result.reset) reset = true;
       items = result.items;
       next = result.nextOffset;
     } else {
@@ -140,7 +141,12 @@ export class Indexer {
       });
     }
     if (next === offset) return;
-    this.search.add(sessionId, items);
+    summary.usageIndexed = true;
+    // Keep an unchanged file's search index intact during the usage upgrade.
+    if (!upgrade || next !== row?.transcriptOffset) {
+      if (reset) this.search.removeSession(sessionId);
+      this.search.add(sessionId, items);
+    }
 
     this.sessions.applyTranscript({
       sessionId,
