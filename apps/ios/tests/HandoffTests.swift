@@ -11,6 +11,7 @@ import Foundation
         var readOnly = false
         var checks = 0
         var writes = 0
+        var sessionMissing = false
         var launches = [Data]()
         var opened: UUID?
 
@@ -33,6 +34,7 @@ import Foundation
             let fields = try JSONDecoder().decode([String: String].self, from: payload!)
             precondition(fields["project"] == "B" && fields["ticket"] == "once")
             if path == "api/handoff-git" {
+                if sessionMissing { throw HandoffError.session(url) }
                 if fields["patch"] != nil { writes += 1 } else { checks += 1 }
                 return try respond(["applied": fields["patch"] != nil])
             }
@@ -61,6 +63,10 @@ import Foundation
         precondition(!flow.reviewed && flow.diff == nil)
         await flow.review()
         flow.reviewed = true
+        sessionMissing = true
+        await flow.send()
+        precondition(flow.canSend && !flow.checkFiles && writes == 0 && launches.isEmpty)
+        sessionMissing = false
         await flow.send()
         precondition(flow.applied && writes == 1 && launches.count == 1 && opened == nil)
         await flow.send()
@@ -79,6 +85,38 @@ import Foundation
         for bad in ["", "  ／command", "!run", "bad\u{202e}", "bad\\", String(repeating: "🚀", count: 2001)] {
             precondition(!HandoffDraft.valid(bad))
         }
+        func cookie(_ host: String, path: String = "/", name: String = "__Host-agentvan_phone") -> HTTPCookie {
+            HTTPCookie(properties: [.name: name, .value: "test", .domain: host, .path: path, .secure: "TRUE"])!
+        }
+        let sourceCookie = cookie("a.example.ts.net")
+        let wrong = [cookie("b.example.ts.net"), cookie("a.example.ts.net", name: "other")]
+        var reads = 0
+        let recovered = try await MachineSession.cookie(for: route.source) {
+            reads += 1
+            return reads == 3 ? wrong + [sourceCookie] : []
+        }
+        precondition(recovered === sourceCookie && reads == 3)
+        let cancelled = Task { @MainActor in
+            try await MachineSession.cookie(for: route.source) { preconditionFailure() }
+        }
+        cancelled.cancel()
+        do { _ = try await cancelled.value; preconditionFailure() } catch is CancellationError {}
+        reads = 0
+        let missing = HandoffFlow(route: route, request: { url, _, _ in
+            _ = try await MachineSession.cookie(for: url) { reads += 1; return wrong }
+            preconditionFailure()
+        }) { _ in preconditionFailure() }
+        await missing.prepare()
+        precondition(reads == 3)
+        precondition(missing.error.contains("a.example.ts.net") && !missing.error.contains("Pair this phone"))
+        var rejected = 0
+        let revoked = HandoffFlow(route: route, request: { url, path, payload in
+            if url == route.destination { rejected += 1; throw HandoffError.unpaired(url) }
+            return try await request(url, path, payload)
+        }) { _ in preconditionFailure() }
+        await revoked.prepare()
+        precondition(rejected == 1)
+        precondition(revoked.error.contains("b.example.ts.net") && revoked.error.contains("Pair this phone"))
         print("iOS handoff tests passed")
     }
 }

@@ -81,10 +81,8 @@ private final class MachineRequest: NSObject, URLSessionTaskDelegate {
     }
 
     @MainActor static func fetch(_ url: URL, store: WKWebsiteDataStore, path: String, body: Data? = nil) async throws -> Data {
-        let cookies = await store.httpCookieStore.allCookies()
-        guard let cookie = cookies.first(where: {
-            $0.name == "__Host-agentvan_phone" && $0.domain == url.host && $0.path == "/" && $0.isSecure
-        }) else { throw URLError(.userAuthenticationRequired) }
+        let cookie = try await MachineSession.cookie(for: url) { await store.httpCookieStore.allCookies() }
+        if body != nil && UIApplication.shared.applicationState != .active { throw HandoffError.access }
         var request = URLRequest(url: url.appending(path: path), timeoutInterval: 10)
         request.httpShouldHandleCookies = false
         request.allHTTPHeaderFields = HTTPCookie.requestHeaderFields(with: [cookie])
@@ -101,7 +99,7 @@ private final class MachineRequest: NSObject, URLSessionTaskDelegate {
         defer { session.invalidateAndCancel() }
         let (bytes, response) = try await session.bytes(for: request, delegate: MachineRequest())
         let status = (response as? HTTPURLResponse)?.statusCode
-        if status == 401 { throw URLError(.userAuthenticationRequired) }
+        if status == 401 { throw HandoffError.unpaired(url) }
         if status == 404 { throw URLError(.unsupportedURL) }
         if status == 403 { throw HandoffError.access }
         if status == 409 { throw HandoffError.changed }
@@ -248,13 +246,18 @@ private final class Connection: NSObject, ObservableObject, WKNavigationDelegate
         if confirmed { action?() }
     }
     private let defaults = UserDefaults.standard
+    // Retain the same store for the web view and background reads when switching machines.
+    private var machineStores: [URL: WKWebsiteDataStore] = [:]
 
     private func store(for url: URL) -> WKWebsiteDataStore {
+        if let existing = machineStores[url] { return existing }
         if defaults.string(forKey: "legacyStore") == url.absoluteString { return .default() }
         let key = "store." + url.absoluteString
         let id = defaults.string(forKey: key).flatMap(UUID.init(uuidString:)) ?? UUID()
         defaults.set(id.uuidString, forKey: key)
-        return WKWebsiteDataStore(forIdentifier: id)
+        let storage = WKWebsiteDataStore(forIdentifier: id)
+        machineStores[url] = storage
+        return storage
     }
 
     private func saveMachines() {
@@ -313,12 +316,15 @@ private final class Connection: NSObject, ObservableObject, WKNavigationDelegate
                     others[url] = overview
                 case .failure(let error):
                     others[url] = nil
-                    switch (error as? URLError)?.code {
-                    case .userAuthenticationRequired: problems[url] = "Pair again"
-                    case .unsupportedURL: problems[url] = "Update desktop"
+                    nextRead[url] = Date().addingTimeInterval(20)
+                    switch error {
+                    case HandoffError.session:
+                        problems[url] = "Open to check session"
+                        nextRead[url] = Date().addingTimeInterval(4)
+                    case HandoffError.unpaired: problems[url] = "Pair again"
+                    case let e as URLError where e.code == .unsupportedURL: problems[url] = "Update desktop"
                     default: problems[url] = "Offline"
                     }
-                    nextRead[url] = Date().addingTimeInterval(20)
                 }
                 publishCounts()
             }
@@ -707,6 +713,7 @@ private final class Connection: NSObject, ObservableObject, WKNavigationDelegate
         origin = nil
         defaults.removeObject(forKey: "server")
         let storage = web.configuration.websiteDataStore
+        machineStores[url] = nil
         defaults.removeObject(forKey: "store." + url.absoluteString)
         if defaults.string(forKey: "legacyStore") == url.absoluteString { defaults.removeObject(forKey: "legacyStore") }
         storage.removeData(ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(), modifiedSince: .distantPast) {}
@@ -877,10 +884,6 @@ private struct HelpLinks: View {
         Link("Support", destination: URL(string: "https://barantutal.github.io/AgentVan/support/")!)
         Link("Privacy Policy", destination: URL(string: "https://barantutal.github.io/AgentVan/privacy/")!)
     }
-}
-
-extension URL {
-    var machineName: String { (host ?? "") + (port.map { ":" + String($0) } ?? "") }
 }
 
 private struct Home: View {
