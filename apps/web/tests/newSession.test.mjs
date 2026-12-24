@@ -1,6 +1,13 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { chatDefaults, chatToolProfile, newChatAgent, sessionChatPane } from '../src/newSession.ts';
+import { antigravityHandoff, chatDefaults, chatToolProfile, newChatAgent, sessionChatPane } from '../src/newSession.ts';
+
+test('Antigravity handoff uses new chat tools with review and respects read only', () => {
+  assert.deepEqual(antigravityHandoff('auto'), { antigravityProfile: 'full', permission: 'supervised' });
+  assert.deepEqual(antigravityHandoff('ask', 'core'), { antigravityProfile: 'core', permission: 'supervised' });
+  assert.deepEqual(antigravityHandoff('full', 'files'), { antigravityProfile: 'files', permission: 'ask' });
+  assert.deepEqual(antigravityHandoff('deny-edits', 'full'), { antigravityProfile: 'files', permission: 'deny-edits' });
+});
 
 const installed = ['claude-code', 'codex', 'antigravity'];
 const settings = { launchSurface: 'chat', launchAgent: 'claude-code', launchModel: 'sonnet' };

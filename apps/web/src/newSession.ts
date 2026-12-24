@@ -23,6 +23,13 @@ export function chatToolProfile(isNew: boolean, permission: ChatPermission, sele
   return selected ?? (isNew ? 'full' : 'files');
 }
 
+export function antigravityHandoff(source: ChatPermission | undefined, selected?: ChatToolProfile) {
+  const antigravityProfile = chatToolProfile(true, source ?? 'ask', selected);
+  const permission: ChatPermission = source === 'deny-edits' ? 'deny-edits'
+    : antigravityProfile === 'files' ? 'ask' : 'supervised';
+  return { antigravityProfile, permission };
+}
+
 /** Chat-owned native sessions return to their writer. A CLI session gets a reviewable draft. */
 export function sessionChatPane(session: SessionDTO | null, chats: Record<string, ChatSummary>) {
   const linked = session && (chats[session.id] ?? Object.values(chats).find(c => c.sessionId === session.id));
