@@ -73,8 +73,18 @@ export interface Attention {
   since: string;
 }
 
+/** Latest local calendar day with metered activity. Missing values are unknown. */
+export interface DailyUsage {
+  midnight: number;
+  tokens?: number;
+  costUsd?: number;
+  partialCost?: boolean;
+}
+
 export interface SessionDTO {
   id: string;
+  turnStartedAt?: string;
+  dailyUsage?: DailyUsage;
   agentKind: AgentKind;
   /** Stable starting project/workspace, used to group History independently of the current cwd. */
   projectCwd: string | null;
@@ -1118,6 +1128,8 @@ export type OrchestrationPhase =
   | 'cancelled';
 
 export interface OrchestrationRunSummary {
+  dailyUsage?: DailyUsage;
+  waitingSince?: number | null;
   workspaces?: string[];
   id: string;
   cwd: string;
@@ -1130,6 +1142,7 @@ export interface OrchestrationRunSummary {
 }
 
 export interface OrchestrationRun extends RunOptions {
+  dailyUsage?: DailyUsage;
   id: string;
   phase: OrchestrationPhase;
   createdAt: string;

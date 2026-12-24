@@ -8,7 +8,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, net, powerMonitor, safeStorage, session, shell } from 'electron';
+import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeImage, net, powerMonitor, safeStorage, session, shell, Tray } from 'electron';
+import { activityMenu } from './menu-bar.js';
 import { machineClient } from './machines.js';
 import { checkDependencies } from './dependencies.js';
 import { daemonEnv } from './environment.js';
@@ -48,6 +49,8 @@ let updateController = null;
 let resumeUpdateRetryTimer = null;
 /** @type {string | null} */
 let pendingSettingsTab = null;
+/** @type {Electron.Tray | null} */
+let menuBar = null;
 
 // --- environment ---
 
@@ -260,7 +263,7 @@ function openPanelSettings(tab) {
 
 /**
  * Validates that an IPC request originates from our own authenticated panel window.
- * @param {Electron.IpcMainInvokeEvent} event
+ * @param {Electron.IpcMainInvokeEvent | Electron.IpcMainEvent} event
  */
 function assertTrustedPanelSender(event) {
   const win = panel.current();
@@ -300,6 +303,13 @@ function createWindow() {
   });
 
   const contents = win.webContents;
+  const clearActivity = () => {
+    if (menuBar && !quitting) updateMenuBar(null);
+  };
+  contents.on('did-start-navigation', (details) => {
+    if (details.isMainFrame && !details.isSameDocument) clearActivity();
+  });
+  contents.on('render-process-gone', clearActivity);
   // Links leading outside the panel open in the default browser.
   contents.setWindowOpenHandler(({ url }) => {
     openExternal(url);
@@ -357,6 +367,25 @@ function triggerMenuCheckForUpdates() {
   if (updateController) {
     void updateController.checkForUpdates({ manual: true });
   }
+}
+
+function updateMenuBar(rows, details) {
+  if (!menuBar) {
+    // Load both pixel densities at the same point size. macOS tints the alpha mask.
+    const icon = nativeImage.createFromPath(path.join(here, 'menuBarTemplate.png'));
+    icon.setTemplateImage(true);
+    menuBar = new Tray(icon);
+  }
+  const { title, tooltip, template } = activityMenu(rows, showWindow, (target) => {
+    showWindow();
+    const contents = panel.current()?.webContents;
+    if (contents && !contents.isLoadingMainFrame() && contents.getURL().startsWith(base + '/')) {
+      contents.send('agentvan:menuBar:open', target);
+    }
+  }, details);
+  menuBar.setTitle(title);
+  menuBar.setToolTip(tooltip);
+  menuBar.setContextMenu(Menu.buildFromTemplate(template));
 }
 
 function buildMenu() {
@@ -622,6 +651,18 @@ async function start() {
   });
 
   ipcMain.on('agentvan:focus', () => showWindow());
+  if (process.platform === 'darwin') {
+    ipcMain.on('agentvan:menuBar:update', (event, rows, details) => {
+      if (quitting || event.senderFrame !== event.sender.mainFrame) return;
+      try {
+        assertTrustedPanelSender(event);
+      } catch {
+        return;
+      }
+      updateMenuBar(rows, details);
+    });
+    app.once('will-quit', () => menuBar?.destroy());
+  }
   // The launcher's project directory is chosen with the native folder picker; returns null if cancelled.
   ipcMain.handle('agentvan:pickDirectory', async (_event, /** @type {unknown} */ defaultPath) => {
     /** @type {Electron.OpenDialogOptions} */

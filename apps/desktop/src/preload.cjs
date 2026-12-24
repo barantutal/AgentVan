@@ -21,6 +21,10 @@ function subscribe(channel, listener) {
 }
 
 contextBridge.exposeInMainWorld('agentvanDesktop', {
+  menuBar: process.platform === 'darwin' ? {
+    update: (rows, details) => ipcRenderer.send('agentvan:menuBar:update', rows, details),
+    onOpen: (listener) => subscribe('agentvan:menuBar:open', listener),
+  } : undefined,
   machines: (input) => ipcRenderer.invoke('agentvan:machines', input),
   focus: () => ipcRenderer.send('agentvan:focus'),
   pathForFile: (file) => webUtils.getPathForFile(file),

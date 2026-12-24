@@ -94,6 +94,20 @@ npm run desktop:dist:linux  # Package Linux x64 (.deb and .tar.gz in apps/deskto
 - **macOS signing:** Official GitHub Releases are Developer ID signed and Apple notarized. Local builds without a Developer ID certificate automatically fall back to ad-hoc signing (`apps/desktop/scripts/adhoc-sign.cjs`); if you transfer an unsigned local build to another Mac, allow it via **System Settings → Privacy & Security → Open Anyway** or run `xattr -dr com.apple.quarantine AgentVan.app`.
 - **Automatic updates (macOS, Desktop 1.3.0+):** Signed macOS releases from GitHub Releases automatically check for stable updates 30 seconds after launch and every 6 hours, download in the background, and check for active chats/approvals/orchestrations before restarting. Manage preferences in **Settings → Updates** or via **AgentVan → Check for Updates…**. If you use Desktop 1.2.1 or earlier, install 1.3.0 manually once from GitHub Releases. Homebrew users continue to upgrade through Homebrew. See [Desktop Auto Update](21-desktop-auto-update.md).
 
+### macOS menu bar
+
+Launch AgentVan Desktop once and close its window. The menu bar stays available until you quit with **⌘Q**. For example, **▶ 3  ! 2** means three jobs are running and two need your input.
+
+Click the icon to see local agent terminals, chats and orchestration runs grouped by status. **Waiting for you** lists approvals, questions and orchestration decisions first. Selecting a row opens the matching session so you can review the full request before acting. The menu never approves an action.
+
+Choose **Start Agent → agent name → project** to launch a fresh terminal with your saved model, profile and permission defaults where supported. Up to five folders from open agent terminals and recent unarchived chats appear here. **Choose Folder…** opens the macOS folder picker. The new session starts with an empty prompt.
+
+**Running** shows elapsed time for the current terminal or chat turn, or the entire orchestration run. **Waiting for you** shows how long each request has been waiting. Times update in the background.
+
+**Today** adds reported token counts and USD costs since local midnight for AgentVan terminals, linked chats and orchestration runs on this Mac. Completed work still counts. A linked chat and its transcript count once. Some providers only report tokens. **Partial** means some measured usage has no reported cost. **Cost unavailable** means no dollar amount was reported. Provider estimates may differ from your actual bill, especially on subscriptions.
+
+Each active terminal, chat or run counts once. The Dock badge also tracks unread terminal results and errors, so the counts can differ. The menu bar shows just the icon when idle and a dash when the connection drops.
+
 ### Scripts Reference
 
 | Command | Description |

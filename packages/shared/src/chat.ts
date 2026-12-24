@@ -85,6 +85,8 @@ export interface SessionChatPreview {
 }
 
 export interface ChatSummary {
+  turnStartedAt?: string;
+  dailyUsage?: import('./index.ts').DailyUsage;
   archived?: boolean;
   /** Independent continuation, never the provider session this chat owns. */
   source?: ChatSource;

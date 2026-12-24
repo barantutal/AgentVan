@@ -8,6 +8,7 @@ import readline from 'node:readline';
 import { promisify } from 'node:util';
 import type { AgentEvent, TranscriptItem } from '@agentvan/shared';
 import { usageWindow } from '../usage.ts';
+import { addUsage, counterDelta } from '../../daily-usage.ts';
 import { formatSubagentActivity } from '../../chat/subagents.ts';
 import { emptySummary, type AgentAdapter, type TranscriptSummary } from '../types.ts';
 import { defaultBinDirs, findBin } from '../../util.ts';
@@ -44,6 +45,11 @@ export function foldLine(summary: TranscriptSummary, line: string): TranscriptIt
     if (typeof p.cwd === 'string') summary.cwd ??= p.cwd;
   } else if (r.type === 'event_msg') {
     const total = p.type === 'token_count' && p.info?.total_token_usage?.total_tokens;
+    if (Number.isSafeInteger(total) && total >= 0) {
+      const delta = counterDelta(total, summary.previousTokens);
+      if (delta) addUsage(summary, at, delta);
+      summary.previousTokens = total;
+    }
     if (summary.codexSubagent && Number.isSafeInteger(total) && total > 0) {
       summary.codexSubagent.tokens = total;
     }

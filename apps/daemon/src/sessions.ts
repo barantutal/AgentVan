@@ -131,6 +131,7 @@ export class SessionService {
     row.projectCwd ??= row.summary?.cwd || o.cwd;
     row.cwd = o.cwd;
     row.status = o.restoreCreatedAt ? 'unknown' : 'starting';
+    row.turnStartedAt = undefined;
     if (!o.restoreCreatedAt) {
       row.lastActivityAt = at;
       row.unread = false;
@@ -223,6 +224,11 @@ export class SessionService {
     row.status = next.status;
     row.unread = next.unread;
     row.attention = next.attention;
+    if (env.event.kind === 'turn.started' && (!env.turnId || this.turnStarts.get(id)?.key !== env.turnId)) {
+      row.turnStartedAt = env.at;
+    } else if (next.status !== 'working' && next.status !== 'needs_permission') {
+      row.turnStartedAt = undefined;
+    } else if (next.status === 'working') row.turnStartedAt ??= env.at;
     if (env.event.kind === 'session.ended') row.endedAt = env.at;
     if (env.event.kind === 'session.started' && next.status !== 'ended') row.endedAt = null;
 
@@ -366,6 +372,7 @@ export class SessionService {
       if (row.status === 'needs_permission') return;
       this.rememberTurn(row.id, turn.id);
       row.status = 'working';
+      row.turnStartedAt = turn.at;
       row.unread = false;
     } else {
       if (turn.id && current && turn.id !== current) return;
