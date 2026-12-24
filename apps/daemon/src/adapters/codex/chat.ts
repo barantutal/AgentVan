@@ -397,7 +397,7 @@ export function codexProtocol(chat: ChatSummary, text: string, send: Send, emit:
     start() {
       if (started) return;
       started = true;
-      call('init', 'initialize', { clientInfo: { name: 'agentvan', version: '1.4.0' } });
+      call('init', 'initialize', { clientInfo: { name: 'agentvan', version: '1.5.0' } });
     },
     receive,
     steer(messageId: string, text: string) {
