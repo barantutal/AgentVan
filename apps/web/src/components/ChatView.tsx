@@ -28,7 +28,11 @@ import { useChatShortcuts } from './ChatShortcuts.tsx';
 import { UsageLimits } from './ProviderCommands.tsx';
 import { ContinueOnPhone } from './MobilePanel.tsx';
 import { SmartHandoffCard } from './SmartHandoff.tsx';
+import { SmartRoutingPanel } from './SmartRoutingPanel.tsx';
 import { chatLimitTrigger } from '../smartHandoff.ts';
+import type { RankedChatRoute } from '../smartRouting.ts';
+import { computeSmartRouteApplyTransition, formatApplyFailure } from '../smartRoutingView.ts';
+import { canSuggestChatRoute, useSmartRouting } from '../useSmartRouting.ts';
 
 
 const column = 'mx-auto w-full max-w-[clamp(48rem,76cqi,76rem)] px-3 @min-[560px]/chat:px-5';
@@ -563,6 +567,79 @@ export function ChatView({
     (!pending || (pending.tool === 'AskUserQuestion' && pending.blocking === false));
   const ready = !!(id || override || project.data) && available(agent) && !missingSession && !disabled && !running && !locked && !!(id || cwd.trim());
   const canSend = (input: string) => ready && (!!input.trim() || !!draft.files.length) && input.length <= 64000;
+  const suggestTrigger = useRef<HTMLButtonElement>(null);
+  const canSuggest = canSuggestChatRoute({
+    isNewChat: !id,
+    hasOrigin: Boolean(origin),
+    isSeededHandoff: Boolean(initialPrompt),
+    hasAttachments: draft.files.length > 0,
+    draftText: text,
+    connected,
+    availableAgents: installed,
+  });
+  const routing = useSmartRouting({
+    eligible: canSuggest,
+    draftText: text,
+    cwd: cwd.trim(),
+    availableAgents: installed,
+    current: {
+      agent,
+      model: activeChoice.model,
+      effort: activeChoice.effort,
+      fast: activeChoice.fast,
+    },
+    settings: {
+      permission,
+      toolProfile,
+    },
+  });
+  const [applyingSuggestion, setApplyingSuggestion] = useState(false);
+  const [applyError, setApplyError] = useState('');
+  useEffect(() => {
+    setApplyError('');
+  }, [routing.state.revision, routing.state.task]);
+
+  async function handleApplySuggestion(route: RankedChatRoute, expectedRevision: number) {
+    setApplyingSuggestion(true);
+    setApplyError('');
+    try {
+      const checked = routing.verifyApply(route, expectedRevision);
+      if (!checked.ok) {
+        setApplyError(formatApplyFailure(checked.reason));
+        return;
+      }
+      const { selection } = checked;
+      const trimmedCwd = cwd.trim();
+      if (selection.agent !== agent && trimmedCwd) {
+        try {
+          await api.chatPreferences({ action: 'read', cwd: trimmedCwd, agent: selection.agent });
+        } catch {
+          setApplyError(formatApplyFailure('preferences_unavailable'));
+          return;
+        }
+        // Recheck eligibility and revision after the async target project preference lookup.
+        const rechecked = routing.verifyApply(route, expectedRevision);
+        if (!rechecked.ok) {
+          setApplyError(formatApplyFailure(rechecked.reason));
+          return;
+        }
+      }
+
+      const transition = computeSmartRouteApplyTransition(agent, selection, trimmedCwd);
+      if (transition.switchedAgent) {
+        setLimits(undefined);
+        setSelected(transition.agent);
+        if (transition.mode) setMode({ turnId: undefined, key: transition.mode.key, value: transition.mode.value });
+        if (transition.tools) setTools({ turnId: undefined, key: transition.tools.key, value: transition.tools.value });
+      }
+      setChoice(transition.choice);
+      setError('');
+      routing.dismiss();
+      requestAnimationFrame(() => input.current?.focus());
+    } finally {
+      setApplyingSuggestion(false);
+    }
+  }
   const modelTrigger = useRef<HTMLButtonElement>(null);
   const permissionSelect = useRef<HTMLSelectElement>(null);
   const toolsSelect = useRef<HTMLSelectElement>(null);
@@ -1001,6 +1078,27 @@ export function ChatView({
             {retry && <button disabled={disabled} className={button} onClick={() => void command(retry)}>Retry</button>}
           </div>}
           {limits?.agent === agent && <UsageLimits key={limits.key} agent={agent} close={() => setLimits(undefined)} />}
+          {canSuggest && (
+            <SmartRoutingPanel
+              state={routing.state}
+              applying={applyingSuggestion}
+              applyError={applyError}
+              triggerRef={suggestTrigger}
+              onOverrideTask={task => {
+                setApplyError('');
+                routing.overrideTask(task);
+              }}
+              onApply={(route, rev) => void handleApplySuggestion(route, rev)}
+              onRefresh={() => {
+                setApplyError('');
+                void routing.refresh();
+              }}
+              onDismiss={() => {
+                setApplyError('');
+                routing.dismiss();
+              }}
+            />
+          )}
           {!id && !origin && <PromptTemplates draft={text} attached={!!draft.files.length} locked={locked}
             ready={ready} insert={value => { shortcuts.reset(); setText(value); input.current?.focus(); }} start={submit} />}
           <div className={'relative rounded-2xl border bg-bg p-3 shadow-sm transition-colors focus-within:border-accent/70 focus-within:ring-3 focus-within:ring-accent/10 @min-[900px]/chat:p-4 ' + (dragging ? 'border-accent' : 'border-border')}
@@ -1062,6 +1160,25 @@ export function ChatView({
                 allowDefaultModel={agent !== 'antigravity' || !chat.model}
                 allowDefaultEffort={agent !== 'antigravity' || !chat.effort || activeChoice.model !== chat.model}
               /> : <span className="truncate px-1 text-xs text-muted">{label}</span>}
+              {canSuggest && (
+                <button
+                  ref={suggestTrigger}
+                  type="button"
+                  aria-expanded={routing.state.status !== 'idle'}
+                  aria-controls="smart-routing-panel"
+                  disabled={locked || routing.state.status === 'loading'}
+                  onClick={() => {
+                    setApplyError('');
+                    if (routing.state.status === 'idle') void routing.suggest();
+                    else routing.dismiss();
+                  }}
+                  title="Suggest an agent and model based on your draft and current usage limits"
+                  className="flex shrink-0 items-center gap-1.5 rounded-lg border border-border bg-panel px-2.5 py-1.5 text-xs font-medium text-muted hover:bg-raised hover:text-text focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent aria-expanded:border-accent/70 aria-expanded:text-text disabled:opacity-50"
+                >
+                  <Icon name="sessions" size={13} className="text-accent" />
+                  <span>{routing.state.status === 'loading' ? 'Checking…' : 'Suggest agent'}</span>
+                </button>
+              )}
               <div className="ml-auto flex shrink-0 items-center gap-2">
                 {running && !!text.trim() && <>
                   {steerable && <button className={button} title={'Send to the current ' + label + ' turn'} disabled={!canDirect} onClick={() => direct('steer')}>Steer</button>}

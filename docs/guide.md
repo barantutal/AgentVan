@@ -203,6 +203,7 @@ Open **Chats** to return to the last conversation you opened on this device. If 
 - **Full access** requires a separate confirmation. Codex can run commands outside the sandbox, change files and use the network without prompts. This mode lasts one turn and returns to **Supervised** before any queued message. Other modes persist for follow-ups.
 - **Project permissions** (sliders beside the permission mode) sets the default for new chats with this agent in the selected folder. Choose **App default** to reset it. Existing conversations keep their mode.
 - **Always allow in project** appears for eligible single-file edits and a limited set of exact Codex commands. Confirm only in trusted projects. Saved commands can run outside the sandbox even if scripts change. Use **Project permissions → Revoke** to require review again.
+- **Suggest agent** appears beside the model picker in plain, local, text-only new chats after you enter a draft. Click it to check installed Chat agents, advertised reasoning effort levels and current Claude Code / Codex usage windows without sending your prompt, project path or files in the lookup. Review the rationale, optionally override the detected task type without another lookup, then choose **Apply** to update the draft selection (preserving your draft text, read-only mode, permissions and tool profile) or **Keep current**. **Send** remains a separate action. See [Smart Agent Routing](22-smart-agent-routing.md).
 - **Fable** uses Claude Code's `fable` model alias. Access depends on the local Claude account.
 
 **Continue a session in Chat.** Select an agent terminal or History entry, then click **Continue in chat** in the header. Existing chats reopen directly. For eligible Claude Code and Codex sessions, review recent messages and send a follow-up to create an independent copy with native history in the same folder. The original session remains available. **Reopen last chat** returns to a previous continuation.
@@ -554,7 +555,7 @@ Overall roadmap and architectural overview: [PLAN.md](../PLAN.md).
 | [docs/19-chat-release.md](19-chat-release.md) | Phase 5 session defaults, upgrade, rollback and release checks |
 | [docs/20-mobile-apps.md](20-mobile-apps.md) | iOS and Android builds, QR pairing, dictation, widgets and offline delivery |
 | [docs/21-desktop-auto-update.md](21-desktop-auto-update.md) | macOS Desktop auto-updates, active-session safety, Homebrew handling, privacy, and release pipeline |
-| [docs/22-smart-agent-routing.md](22-smart-agent-routing.md) | Proposal for agent and model suggestions before the first Chat message |
+| [docs/22-smart-agent-routing.md](22-smart-agent-routing.md) | Task and usage-aware agent and model suggestions before the first Chat message |
 
 ---
 
