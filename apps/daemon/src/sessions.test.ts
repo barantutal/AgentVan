@@ -129,6 +129,7 @@ test('migration repairs existing history from transcript or terminal metadata an
     DROP TRIGGER episodes_update;
     DROP TRIGGER episodes_delete;
     DROP TABLE episodes_fts;
+    ALTER TABLE sessions DROP COLUMN last_error;
     ALTER TABLE sessions DROP COLUMN turn_started_at;
     ALTER TABLE sessions DROP COLUMN project_cwd;
     INSERT INTO episodes (session_id, status, content, created_at, updated_at)
@@ -171,6 +172,31 @@ test('a terminal measures the current turn across tool calls and approval waits'
   const next = '2026-11-01T11:00:00.000Z';
   sessions.handleEvent({ ...start, at: next });
   assert.equal(dto().turnStartedAt, next);
+});
+
+test('turn.failed classifies usage limits on SessionDTO and clears on the next turn', t => {
+  const db = openDb(':memory:');
+  t.after(() => db.close());
+  const store = new Store(db);
+  const sessions = new SessionService(store);
+  const base = event('limit-sess', PROJECT);
+  const dto = () => toSessionDTO(store.getSession('limit-sess')!);
+
+  sessions.handleEvent(base);
+  sessions.handleEvent({
+    ...base,
+    at: '2026-11-01T10:02:00.000Z',
+    event: { kind: 'turn.failed', error: "You've hit your usage limit" },
+  });
+  assert.equal(dto().status, 'error');
+  assert.equal(dto().lastError?.kind, 'usage_limit');
+
+  sessions.handleEvent({
+    ...base,
+    at: '2026-11-01T10:05:00.000Z',
+    event: { kind: 'turn.started', prompt: 'retry' },
+  });
+  assert.equal(dto().lastError, undefined);
 });
 
 test('Codex rollout boundaries recover missed hooks without replaying old completions or interrupts', (t) => {

@@ -101,9 +101,9 @@ test('Codex skill invocation resolves only the enabled path in the confirmed pro
 });
 
 test('Codex distinguishes depleted workspace credits from a usage limit without copying diagnostics', () => {
-  for (const [message, expected] of [
-    ['Your workspace is out of credits. Add credits to continue.', /workspace is out of credits/i],
-    ["You've hit your usage limit.", /usage limit.*reset/i],
+  for (const [message, expected, expectedKind] of [
+    ['Your workspace is out of credits. Add credits to continue.', /workspace is out of credits/i, 'credits_depleted'],
+    ["You've hit your usage limit.", /usage limit.*reset/i, 'usage_limit'],
   ] as const) {
     const { begin, notify, events } = fixture();
     begin();
@@ -111,6 +111,7 @@ test('Codex distinguishes depleted workspace credits from a usage limit without 
     notify('turn/completed', { turn: { id: 'turn', status: 'failed', error } });
     const end = events.at(-1)!;
     assert.equal(end.type, 'end');
+    assert.equal(end.errorKind, expectedKind);
     assert.match(end.error!, expected);
     assert.doesNotMatch(end.error!, /private/);
   }
@@ -134,6 +135,7 @@ test('Codex uses a terminal error for the active turn when completion lacks deta
   notify('turn/completed', { turn: { id: 'turn', status: 'failed', error: null } });
   const end = events.at(-1)!;
   assert.equal(end.type, 'end');
+  assert.equal(end.errorKind, undefined);
   assert.match(end.error!, /rate limit/i);
   assert.doesNotMatch(end.error!, /credits|usage limit/i);
 });
@@ -148,7 +150,10 @@ test('Codex completion takes precedence over earlier error notifications', () =>
     const end = events.at(-1)!;
     assert.equal(end.type, 'end');
     if (status === 'completed') assert.equal(end.error, undefined);
-    else assert.match(end.error!, /context window/i);
+    else {
+      assert.equal(end.errorKind, undefined);
+      assert.match(end.error!, /context window/i);
+    }
   }
 });
 

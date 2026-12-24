@@ -1,4 +1,4 @@
-import { type AgentEvent, type AgentKind, type EventEnvelope, isShellTerminal } from '@agentvan/shared';
+import { classifyLimitError, type AgentEvent, type AgentKind, type EventEnvelope, isShellTerminal } from '@agentvan/shared';
 import type { TranscriptSummary } from './adapters/types.ts';
 import { applyInterrupt, applyUserAnswered, reduceStatus, type StatusState } from './status.ts';
 import type { SessionRow, Store } from './store.ts';
@@ -137,6 +137,7 @@ export class SessionService {
       row.unread = false;
     }
     row.attention = null;
+    row.lastError = null;
     row.endedAt = null;
     row.lastEventAt = at;
     this.store.saveSession(row);
@@ -256,6 +257,22 @@ export class SessionService {
     } else if (next.status === 'working') row.turnStartedAt ??= env.at;
     if (env.event.kind === 'session.ended') row.endedAt = env.at;
     if (env.event.kind === 'session.started' && next.status !== 'ended') row.endedAt = null;
+    if (env.event.kind === 'turn.failed') {
+      const rawMessage = typeof env.event.error === 'string' && env.event.error.trim()
+        ? env.event.error.trim().slice(0, 500)
+        : 'The turn failed.';
+      row.lastError = {
+        kind: classifyLimitError(rawMessage) ?? 'other',
+        message: rawMessage,
+        at: env.at,
+      };
+    } else if (
+      env.event.kind === 'turn.started' ||
+      env.event.kind === 'turn.ended' ||
+      env.event.kind === 'session.ended'
+    ) {
+      row.lastError = null;
+    }
 
     this.store.appendEvent({
       sessionId: id,

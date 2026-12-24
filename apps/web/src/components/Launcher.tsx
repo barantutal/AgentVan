@@ -11,6 +11,7 @@ import {
   DEFAULT_LAUNCH_PROFILE,
   EFFORT_CHOICES,
   GEMINI_MODEL_CHOICES,
+  type HandoffPackage,
   type LaunchAgent,
   type LaunchOptionsDTO,
   type LaunchProfile,
@@ -40,6 +41,7 @@ import { ContextNotice } from './ContextNotice.tsx';
 import { Dropdown, MenuHeading, MenuOption, MenuSeparator } from './Dropdown.tsx';
 import { Icon } from './Icon.tsx';
 import { LoadPicker } from './LoadPicker.tsx';
+import { HandoffChecklist } from './SmartHandoff.tsx';
 import { TabGroupDot } from './TabGroups.tsx';
 
 // The launcher keeps the project and prompt prominent, with session settings in a toolbar.
@@ -192,6 +194,9 @@ export function Launcher({ preset }: { preset: LauncherPreset }) {
   const dialogRef = useRef<HTMLDialogElement>(null);
   const [initialCwd] = useState(cwd);
   const [draft, setDraft] = useState<'loading' | 'ready' | 'empty' | 'failed'>(handoff ? 'loading' : 'ready');
+  const [handoffPkg, setHandoffPkg] = useState<HandoffPackage | null>(null);
+  const [canSummarizeHandoff, setCanSummarizeHandoff] = useState(false);
+  const [summarizingHandoff, setSummarizingHandoff] = useState(false);
 
   useEffect(() => {
     if (!handoff) return;
@@ -200,6 +205,8 @@ export function Launcher({ preset }: { preset: LauncherPreset }) {
       if (cancelled) return;
       if (result.cwd !== initialCwd) throw new Error('Project directory changed. Reopen Switch Agent to refresh.');
       setPrompt(result.prompt);
+      setHandoffPkg(result.package ?? null);
+      setCanSummarizeHandoff(Boolean(result.canSummarize));
       setDraft(result.prompt ? 'ready' : 'empty');
     }).catch(err => {
       if (cancelled) return;
@@ -208,6 +215,24 @@ export function Launcher({ preset }: { preset: LauncherPreset }) {
     });
     return () => { cancelled = true; };
   }, [handoff, initialCwd]);
+
+  const summarizeHandoff = async () => {
+    if (!handoff || summarizingHandoff || busy) return;
+    setSummarizingHandoff(true);
+    setError(null);
+    try {
+      const result = await api.summarizeSessionHandoff(handoff.id, agent);
+      if (result.cwd !== initialCwd) throw new Error('Project directory changed. Reopen Switch Agent to refresh.');
+      setPrompt(result.prompt);
+      setHandoffPkg(result.package);
+      setCanSummarizeHandoff(result.canSummarize);
+      setDraft(result.prompt ? 'ready' : 'empty');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not generate AI handoff summary.');
+    } finally {
+      setSummarizingHandoff(false);
+    }
+  };
 
   useEffect(() => {
     if (!claude) return;
@@ -375,7 +400,7 @@ export function Launcher({ preset }: { preset: LauncherPreset }) {
     }
   };
 
-  const canStart = !busy && !picking && Boolean(cwd.trim()) &&
+  const canStart = !busy && !picking && !summarizingHandoff && Boolean(cwd.trim()) &&
     (!handoff || (draft !== 'loading' && draft !== 'failed' && !selectedAgentMissing && Boolean(prompt.trim())));
 
   const submit = async (event?: FormEvent, text = prompt) => {
@@ -472,6 +497,30 @@ export function Launcher({ preset }: { preset: LauncherPreset }) {
         {!shell && !resuming && !handoff && <PromptTemplates draft={prompt} locked={busy || picking}
           ready={canStart && !selectedAgentMissing} insert={setPrompt} start={text => submit(undefined, text)} />}
 
+        {handoff && handoffPkg && (
+          <div className="space-y-2 rounded-lg border border-border bg-raised/60 p-3 text-xs">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="font-medium text-text">
+                {handoffPkg.aiSummarized ? 'AI handoff summary' : 'Handoff context'}
+              </span>
+              {canSummarizeHandoff && (
+                <button
+                  type="button"
+                  disabled={busy || summarizingHandoff}
+                  onClick={() => void summarizeHandoff()}
+                  className="font-medium text-accent hover:underline disabled:opacity-50"
+                >
+                  {summarizingHandoff ? 'Summarizing…' : handoffPkg.aiSummarized ? 'Refresh AI summary' : 'Generate AI summary'}
+                </button>
+              )}
+            </div>
+            <HandoffChecklist pkg={handoffPkg} compact />
+            {handoffPkg.aiSummarized && handoffPkg.summaryProvider && (
+              <p className="text-[11px] text-faint">Summarized with {handoffPkg.summaryProvider}</p>
+            )}
+          </div>
+        )}
+
         {/* ② Prompt and ③ configuration toolbar */}
         {!shell && (
           <div className="rounded-lg border border-border bg-bg focus-within:border-accent/60">
@@ -481,7 +530,7 @@ export function Launcher({ preset }: { preset: LauncherPreset }) {
                 value={prompt}
                 onChange={(e) => setPrompt(e.target.value)}
                 rows={preset.prompt || handoff ? 12 : 5}
-                readOnly={draft === 'loading' || draft === 'failed'}
+                readOnly={draft === 'loading' || draft === 'failed' || summarizingHandoff}
                 data-autofocus={Boolean(initialCwd) || undefined}
                 placeholder={handoff
                   ? draft === 'loading' ? 'Preparing local handoff…' : 'Describe the work to continue…'

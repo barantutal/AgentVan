@@ -36,6 +36,7 @@ import {
   type ProjectConfigChange,
   type EpisodeResponse,
   type EventsClientMessage,
+  type LaunchAgent,
   type LaunchRequest,
   type MemoryActionRequest,
   type MemoryBulkRequest,
@@ -64,7 +65,7 @@ import { CodePreviewError, readCodePreview } from './code-preview.ts';
 import { CodeSearchService } from './code-search.ts';
 import type { Config } from './config.ts';
 import type { EpisodeService } from './episodes.ts';
-import { handoffPrompt, workspaceStatus } from './handoff.ts';
+import { buildHandoffPackage, handoffPrompt, workspaceStatus } from './handoff.ts';
 import type { Indexer } from './indexer.ts';
 import type { McpContext, McpServer } from './mcp.ts';
 import { MemoryError, type MemoryStore, slugify } from './memory-store.ts';
@@ -75,6 +76,7 @@ import type { Notifier } from './notifier.ts';
 import { isEffort, isModel, isSummaryModel, SettingsError, type Settings } from './settings.ts';
 import { SleepController, SleepError } from './sleep.ts';
 import { type Store, toSessionDTO } from './store.ts';
+import { type LlmRunner, summarizeItems, SummarizerError } from './summarizer.ts';
 import { LaunchError, type TerminalManager } from './terminals.ts';
 import { saveTerminalFile, TERMINAL_FILE_LIMIT } from './terminal-files.ts';
 import { UnifiedSearchService } from './unified-search.ts';
@@ -98,6 +100,7 @@ export interface ServerDeps {
   adapters: Map<string, AgentAdapter>;
   search: SearchIndex;
   episodes: EpisodeService;
+  summarizer?: LlmRunner | null;
   memory: MemoryStore;
   mcp: McpServer;
   settings: Settings;
@@ -357,6 +360,16 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
     },
   );
 
+  const canSummarizeHandoff = (sourceAgent: LaunchAgent, excludeSource: boolean): boolean => {
+    const runner = deps.summarizer;
+    if (!runner || runner.available === false) return false;
+    if (excludeSource && runner.hasProviderExcluding) return runner.hasProviderExcluding([sourceAgent]);
+    return true;
+  };
+
+  const validTargetAgent = (raw: unknown): LaunchAgent | undefined =>
+    typeof raw === 'string' && (LAUNCH_AGENTS as readonly string[]).includes(raw) ? (raw as LaunchAgent) : undefined;
+
   app.get<{ Params: { id: string; view: string }; Querystring: { file?: string } }>(
     '/api/chats/:id/:view', async (req, reply) => {
       reply.header('cache-control', 'no-store');
@@ -364,13 +377,47 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
       const { id, view } = req.params;
       try {
         if (view === 'changes') return await deps.chats.changes(id, req.query.file);
-        if (view === 'handoff') return await deps.chats.handoff(id);
+        if (view === 'handoff') {
+          const chat = deps.chats.get(id);
+          const episode = chat.sessionId ? episodes?.get(chat.sessionId)?.episode ?? null : null;
+          const result = await deps.chats.handoff(id, episode);
+          const excludeSource = Boolean(deps.chats.lastErrorKind(id));
+          return { ...result, canSummarize: canSummarizeHandoff(chat.agent, excludeSource) };
+        }
         if (view === 'machine-handoff') return deps.chats.machineHandoff(id);
         if (view === 'machine-patch') return await deps.chats.machinePatch(id);
         return reply.code(404).send({ error: 'Unknown chat view.' });
       } catch (err) {
         if (err instanceof ChatError || err instanceof ReviewError || err instanceof HandoffGitError)
           return reply.code(409).send({ error: err.message });
+        throw err;
+      }
+    });
+
+  app.post<{ Params: { id: string }; Body: { targetAgent?: unknown } | undefined }>(
+    '/api/chats/:id/handoff/summarize', async (req, reply) => {
+      reply.header('cache-control', 'no-store');
+      if (!deps.chats) return reply.code(503).send({ error: 'Chat is unavailable.' });
+      if (!deps.summarizer || deps.summarizer.available === false) {
+        return reply.code(400).send({ error: 'No supported coding agent CLI is available to summarize this handoff.' });
+      }
+      const targetAgent = validTargetAgent(req.body?.targetAgent);
+      try {
+        const { chat, items, errorKind } = deps.chats.handoffItems(req.params.id);
+        const excludeSource = Boolean(errorKind);
+        const { content, model } = await summarizeItems(deps.summarizer, items, {
+          preferProvider: targetAgent,
+          excludeProviders: excludeSource ? [chat.agent] : undefined,
+        });
+        const result = await deps.chats.handoff(
+          req.params.id,
+          { content, stale: false, model },
+          { aiSummarized: true, summaryProvider: model },
+        );
+        return { ...result, canSummarize: canSummarizeHandoff(chat.agent, excludeSource) };
+      } catch (err) {
+        if (err instanceof ChatError) return reply.code(409).send({ error: err.message });
+        if (err instanceof SummarizerError) return reply.code(400).send({ error: err.message });
         throw err;
       }
     });
@@ -511,9 +558,70 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
     const { cwd } = toSessionDTO(row);
     if (!cwd) return reply.code(400).send({ error: 'This session has no project directory.' });
     const status = await workspaceStatus(cwd);
-    const prompt = handoffPrompt(search.handoffMessages(row.id), episodes.get(row.id).episode, status);
-    return { cwd, prompt };
+    const sourceAgent = (LAUNCH_AGENTS as readonly string[]).includes(row.agentKind)
+      ? (row.agentKind as LaunchAgent)
+      : 'claude-code';
+    const episode = episodes.get(row.id).episode;
+    const pkg = buildHandoffPackage({
+      sourceKind: 'session',
+      sourceId: row.id,
+      sourceAgent,
+      cwd,
+      messages: search.handoffMessages(row.id),
+      episode,
+      gitStatus: status,
+    });
+    const excludeSource = row.lastError?.kind === 'usage_limit' || row.lastError?.kind === 'credits_depleted';
+    return { cwd, prompt: pkg.prompt, package: pkg, canSummarize: canSummarizeHandoff(sourceAgent, excludeSource) };
   });
+
+  app.post<{ Params: { id: string }; Body: { targetAgent?: unknown } | undefined }>(
+    '/api/sessions/:id/handoff/summarize', async (req, reply) => {
+      reply.header('cache-control', 'no-store');
+      if (!deps.summarizer || deps.summarizer.available === false) {
+        return reply.code(400).send({ error: 'No supported coding agent CLI is available to summarize this handoff.' });
+      }
+      const row = store.getSession(req.params.id);
+      if (!row || !adapters.has(row.agentKind)) return reply.code(404).send({ error: 'Session not found.' });
+      const { cwd } = toSessionDTO(row);
+      if (!cwd) return reply.code(400).send({ error: 'This session has no project directory.' });
+      const sourceAgent = (LAUNCH_AGENTS as readonly string[]).includes(row.agentKind)
+        ? (row.agentKind as LaunchAgent)
+        : 'claude-code';
+      const targetAgent = validTargetAgent(req.body?.targetAgent);
+      const excludeSource = row.lastError?.kind === 'usage_limit' || row.lastError?.kind === 'credits_depleted';
+      try {
+        const adapter = adapters.get(row.agentKind);
+        const items = row.transcriptPath && adapter?.readItems
+          ? (await adapter.readItems(row.transcriptPath, { limit: 1_000_000 })).items
+          : search.handoffMessages(row.id).map((m, i) => ({
+              id: `msg-${i}`,
+              kind: m.kind,
+              text: m.text,
+              at: null,
+            }));
+        const { content, model } = await summarizeItems(deps.summarizer, items, {
+          preferProvider: targetAgent,
+          excludeProviders: excludeSource ? [sourceAgent] : undefined,
+        });
+        const status = await workspaceStatus(cwd);
+        const pkg = buildHandoffPackage({
+          sourceKind: 'session',
+          sourceId: row.id,
+          sourceAgent,
+          cwd,
+          messages: search.handoffMessages(row.id),
+          episode: { content, stale: false, model },
+          gitStatus: status,
+          aiSummarized: true,
+          summaryProvider: model,
+        });
+        return { cwd, prompt: pkg.prompt, package: pkg, canSummarize: canSummarizeHandoff(sourceAgent, excludeSource) };
+      } catch (err) {
+        if (err instanceof SummarizerError) return reply.code(400).send({ error: err.message });
+        throw err;
+      }
+    });
 
   app.get(
     '/api/sessions/:id/transcript',

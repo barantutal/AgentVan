@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import type { EpisodeDTO } from '@agentvan/shared';
+import type { EpisodeDTO, HandoffPackage, LaunchAgent } from '@agentvan/shared';
 import type { SearchIndex } from './search.ts';
 import { maskSecrets } from './summarizer.ts';
 import { shellQuote } from './util.ts';
@@ -126,4 +126,128 @@ export function handoffPrompt(
   if (status) sections.push('Git status at handoff (may include unrelated changes)\n' + excerpt(status, 1300));
   sections.push('Check what remains against the latest user request. If the next step is unclear or the task is complete, ask before making further changes.');
   return sections.join('\n\n');
+}
+
+/** Extracts relative file paths from `git status --porcelain=v1 --branch` output. */
+export function parseGitStatusFiles(status: string): string[] {
+  if (!status) return [];
+  const files: string[] = [];
+  for (const rawLine of status.split('\n')) {
+    const line = rawLine.trimEnd();
+    if (!line || line.startsWith('## ')) continue;
+    if (line.length < 4) continue;
+    let file = line.slice(3).trim();
+    const renameIdx = file.lastIndexOf(' -> ');
+    if (renameIdx !== -1) file = file.slice(renameIdx + 4).trim();
+    if (file) files.push(maskSecrets(file).text.replaceAll('\0', ''));
+  }
+  return files;
+}
+
+function cleanSnippet(raw: string, maxChars: number): string {
+  const safe = maskSecrets(raw).text.replaceAll('\0', '').replace(/\s+/g, ' ').trim();
+  if (!safe) return '';
+  return safe.length > maxChars ? `${safe.slice(0, maxChars - 1)}…` : safe;
+}
+
+export interface BuildHandoffPackageInput {
+  sourceKind: 'chat' | 'session';
+  sourceId: string;
+  sourceAgent: LaunchAgent;
+  turnId?: string;
+  cwd: string;
+  messages: ReturnType<SearchIndex['handoffMessages']>;
+  episode: Pick<EpisodeDTO, 'content' | 'stale' | 'model'> | null;
+  gitStatus: string;
+  editedFiles?: string[];
+  aiSummarized?: boolean;
+  summaryProvider?: string;
+}
+
+/**
+ * Builds a structured 5-section HandoffPackage alongside the reviewable prompt.
+ * Never leaks raw secrets and always stays consistent with `handoffPrompt`.
+ */
+export function buildHandoffPackage(input: BuildHandoffPackageInput): HandoffPackage {
+  const {
+    sourceKind,
+    sourceId,
+    sourceAgent,
+    turnId,
+    cwd,
+    messages,
+    episode,
+    gitStatus,
+    editedFiles = [],
+  } = input;
+  const summary = episode?.content ?? null;
+  const firstUser = messages.find(m => m.kind === 'user');
+  const lastUser = messages.findLast(m => m.kind === 'user');
+  const assistantMessages = messages.filter(m => m.kind === 'assistant');
+
+  const rawTitle = summary?.title || firstUser?.text || '';
+  const title = cleanSnippet(rawTitle.replace(/^Handoff · /, ''), 90);
+  const goal = summary?.goal
+    ? cleanSnippet(summary.goal, 320)
+    : firstUser
+      ? cleanSnippet(firstUser.text, 320)
+      : '';
+
+  const fileSet = new Set<string>();
+  const addFile = (raw: string) => {
+    const clean = cleanSnippet(raw, 200);
+    if (clean && !fileSet.has(clean)) fileSet.add(clean);
+  };
+  for (const f of editedFiles) addFile(f);
+  for (const f of summary?.files ?? []) addFile(f);
+  for (const f of parseGitStatusFiles(gitStatus)) addFile(f);
+  const modifiedFiles = Array.from(fileSet).slice(0, 20);
+
+  const completedSteps = summary?.done.length
+    ? summary.done.map(item => cleanSnippet(item, 280)).filter(Boolean)
+    : assistantMessages
+        .slice(-3)
+        .map(m => cleanSnippet(m.text.split('\n').find(l => l.trim()) ?? m.text, 220))
+        .filter(Boolean);
+
+  const remainingWork = summary?.open.length
+    ? summary.open.map(item => cleanSnippet(item, 280)).filter(Boolean)
+    : lastUser
+      ? [cleanSnippet(lastUser.text, 280)].filter(Boolean)
+      : [];
+
+  const decisions = (summary?.decisions ?? [])
+    .map(item => cleanSnippet(item, 280))
+    .filter(Boolean);
+
+  const aiSummarized = input.aiSummarized ?? Boolean(summary && !episode?.stale);
+  const summaryProvider = input.summaryProvider ?? (aiSummarized ? (episode?.model ?? undefined) : undefined);
+
+  const prompt = handoffPrompt(messages, episode, gitStatus);
+
+  return {
+    sourceKind,
+    sourceId,
+    sourceAgent,
+    ...(turnId ? { turnId } : {}),
+    cwd,
+    aiSummarized,
+    ...(summaryProvider ? { summaryProvider } : {}),
+    structured: {
+      title,
+      goal,
+      modifiedFiles,
+      completedSteps,
+      remainingWork,
+      decisions,
+    },
+    sections: {
+      summary: Boolean(goal || title),
+      files: modifiedFiles.length > 0,
+      completed: completedSteps.length > 0,
+      remaining: remainingWork.length > 0,
+      decisions: decisions.length > 0,
+    },
+    prompt,
+  };
 }

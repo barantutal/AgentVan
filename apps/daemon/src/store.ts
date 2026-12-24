@@ -8,6 +8,7 @@ import type {
   PermissionMode,
   ServerMessage,
   SessionDTO,
+  SessionErrorDTO,
   SessionStatus,
   TerminalDTO,
 } from '@agentvan/shared';
@@ -34,6 +35,7 @@ export interface SessionRow {
   transcriptPath: string | null;
   transcriptOffset: number;
   summary: TranscriptSummary | null;
+  lastError?: SessionErrorDTO | null;
   createdAt: string;
 }
 
@@ -55,6 +57,7 @@ interface RawSession {
   transcript_path: string | null;
   transcript_offset: number;
   summary: string | null;
+  last_error: string | null;
   created_at: string;
 }
 
@@ -106,6 +109,7 @@ function toRow(r: RawSession): SessionRow {
     transcriptPath: r.transcript_path,
     transcriptOffset: r.transcript_offset,
     summary: parseJson<TranscriptSummary>(r.summary),
+    lastError: parseJson<SessionErrorDTO>(r.last_error),
     createdAt: r.created_at,
   };
 }
@@ -141,6 +145,7 @@ export function toSessionDTO(row: SessionRow): SessionDTO {
     lastModelCallAt: s?.lastModelCallAt ?? null,
     endedAt: row.endedAt,
     hasTranscript: Boolean(row.transcriptPath && s),
+    ...(row.lastError ? { lastError: row.lastError } : {}),
   };
 }
 
@@ -227,10 +232,10 @@ export class Store extends EventEmitter<{ change: [ServerMessage] }> {
     this.db
       .prepare(
         `INSERT INTO sessions (id, agent_kind, project_cwd, cwd, terminal_id, origin, status, unread, attention, hook_seen,
-                               last_event_at, ended_at, transcript_path, transcript_offset, summary,
+                               last_event_at, ended_at, transcript_path, transcript_offset, summary, last_error,
                                last_activity_at, created_at, turn_started_at)
          VALUES (@id, @agent_kind, @project_cwd, @cwd, @terminal_id, @origin, @status, @unread, @attention, @hook_seen,
-                 @last_event_at, @ended_at, @transcript_path, @transcript_offset, @summary,
+                 @last_event_at, @ended_at, @transcript_path, @transcript_offset, @summary, @last_error,
                  @last_activity_at, @created_at, @turn_started_at)
          ON CONFLICT(id) DO UPDATE SET
            turn_started_at = excluded.turn_started_at,
@@ -238,7 +243,7 @@ export class Store extends EventEmitter<{ change: [ServerMessage] }> {
            status = excluded.status, unread = excluded.unread, attention = excluded.attention,
            hook_seen = excluded.hook_seen, last_event_at = excluded.last_event_at, ended_at = excluded.ended_at,
            transcript_path = excluded.transcript_path, transcript_offset = excluded.transcript_offset,
-           summary = excluded.summary, last_activity_at = excluded.last_activity_at`,
+           summary = excluded.summary, last_error = excluded.last_error, last_activity_at = excluded.last_activity_at`,
       )
       .run({
         id: row.id,
@@ -257,6 +262,7 @@ export class Store extends EventEmitter<{ change: [ServerMessage] }> {
         transcript_path: row.transcriptPath,
         transcript_offset: row.transcriptOffset,
         summary: row.summary ? JSON.stringify(row.summary) : null,
+        last_error: row.lastError ? JSON.stringify(row.lastError) : null,
         last_activity_at: row.lastActivityAt,
         created_at: row.createdAt,
       });

@@ -1,7 +1,7 @@
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { createInterface } from 'node:readline';
-import { nativeChatCommand, type ChatRequest, type ChatSummary, type ChatToolProfile } from '@agentvan/shared';
+import { classifyLimitError, nativeChatCommand, type ChatRequest, type ChatSummary, type ChatToolProfile, type HandoffTriggerKind } from '@agentvan/shared';
 import { claudeCommands } from '../../chat/nativeCommands.ts';
 import type { ChatImage } from '../../chat/attachments.ts';
 import type { ChatEvent, ChatProvider } from '../../chat/service.ts';
@@ -95,6 +95,34 @@ function usageTokenSum(usage: any): number {
   );
 }
 
+function claudeResultFailure(msg: any, sawUsageLimit: boolean): { error: string; errorKind?: HandoffTriggerKind } {
+  const parts: string[] = [];
+  if (typeof msg.result === 'string') parts.push(msg.result);
+  if (typeof msg.error === 'string') parts.push(msg.error);
+  if (typeof msg.error?.message === 'string') parts.push(msg.error.message);
+  if (Array.isArray(msg.errors)) {
+    for (const entry of msg.errors) {
+      if (typeof entry === 'string') parts.push(entry);
+      else if (typeof entry?.message === 'string') parts.push(entry.message);
+    }
+  }
+  const combined = parts.join(' ');
+  const kind = classifyLimitError(combined) ?? (sawUsageLimit ? 'usage_limit' : undefined);
+  if (kind === 'credits_depleted') {
+    return {
+      error: 'Your Claude account is out of extra usage or credits. Check your billing or continue with another agent.',
+      errorKind: 'credits_depleted',
+    };
+  }
+  if (kind === 'usage_limit') {
+    return {
+      error: 'You’ve reached your Claude Code usage limit. Wait for the limit to reset or continue with another agent.',
+      errorKind: 'usage_limit',
+    };
+  }
+  return { error: 'Claude could not complete this turn. Check sign-in, model access and session availability.' };
+}
+
 export function claudeProtocol(
   chat: Pick<ChatSummary, 'id' | 'cwd' | 'claudeProfile' | 'permission'>,
   text: string,
@@ -110,6 +138,7 @@ export function claudeProtocol(
   let result = false;
   let ended = false;
   let streamed = false;
+  let sawUsageLimit = false;
   const command = nativeChatCommand('claude-code', text);
   let hasOutput = false;
   const edits = new Map<string, string>();
@@ -119,10 +148,10 @@ export function claudeProtocol(
   const childStreamed = new Set<string>();
   let ownsImage: ((file: string) => boolean) | undefined;
 
-  const end = (error?: string) => {
+  const end = (error?: string, errorKind?: HandoffTriggerKind) => {
     if (ended) return;
     ended = true;
-    emit({ type: 'end', error });
+    emit({ type: 'end', error, ...(errorKind ? { errorKind } : {}) });
   };
 
   const ensureSubagent = (id: string): TrackedSubagent => {
@@ -178,7 +207,8 @@ export function claudeProtocol(
       if (stopping) {
         if (acknowledged) end();
       } else if (msg.is_error || msg.subtype !== 'success') {
-        end('Claude could not complete this turn. Check sign-in, model access and session availability.');
+        const failure = claudeResultFailure(msg, sawUsageLimit);
+        end(failure.error, failure.errorKind);
       } else {
         if (command && !hasOutput && typeof msg.result === 'string' && msg.result) {
           emit({ type: 'text', text: msg.result.slice(0, 64000) });
@@ -189,7 +219,9 @@ export function claudeProtocol(
         end();
       }
     } else if (stopping) return;
-    else if (msg.type === 'system') {
+    else if (msg.type === 'rate_limit_event') {
+      if (msg.rate_limit_info?.status === 'rejected') sawUsageLimit = true;
+    } else if (msg.type === 'system') {
       const childId = typeof msg.task_id === 'string' && msg.task_id.trim() ? msg.task_id.trim() : undefined;
       if (msg.subtype === 'task_started') {
         const id = resolveSubagentId(msg.tool_use_id, msg.task_id);

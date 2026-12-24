@@ -5,7 +5,7 @@ import { EventEmitter } from 'node:events';
 import {
   canArchiveChat, codexAgentsEnabled, nativeChatCommand, phoneChatRestriction, phoneChatText, type ChatArchiveRequest,
   EFFORT_CHOICES, MODEL_CHOICES, type ChatAgent, type ChatChanges, type ChatFileInfo, type ChatPreferenceRequest, type ChatCommand, type ChatFrame, type ChatRequest,
-  type ChatSlashCommand, type ChatStatus, type ChatSubagent, type ChatSubagentStatus, type ChatSubagentTranscript, type ChatSummary, type ChatTurn, type TranscriptItem,
+  type ChatSlashCommand, type ChatStatus, type ChatSubagent, type ChatSubagentStatus, type ChatSubagentTranscript, type ChatSummary, type ChatTurn, type EpisodeDTO, type HandoffTriggerKind, type TranscriptItem,
 } from '@agentvan/shared';
 import { readAntigravitySubagentTranscript } from '../adapters/antigravity/subagents.ts';
 import { readClaudeSubagentTranscript } from '../adapters/claude-code/subagents.ts';
@@ -19,7 +19,7 @@ import { defaultMode, preferences, projectIdentity, projectRule, remember, remem
 import { AnswerFiles, resolveAnswers } from './questions.ts';
 import { checkout, fileDiff } from './changes.ts';
 import { exportGit } from './handoffGit.ts';
-import { handoffPrompt, machinePrompt, workspaceStatus } from '../handoff.ts';
+import { buildHandoffPackage, handoffPrompt, machinePrompt, workspaceStatus } from '../handoff.ts';
 import { prepareAttachments, AttachmentError, type ChatImage } from './attachments.ts';
 import { expandHome } from '../util.ts';
 
@@ -56,7 +56,7 @@ export type ChatEvent =
   | { type: 'commands'; commands: ChatSlashCommand[] }
   | { type: 'request'; request: ChatRequest; answer: (allow: boolean, answers?: string[][], automatic?: boolean, ownsImage?: (file: string) => boolean) => void }
   | { type: 'cancel'; id: string }
-  | { type: 'end'; error?: string };
+  | { type: 'end'; error?: string; errorKind?: HandoffTriggerKind };
 export type ChatProvider = (chat: ChatSummary, resume: boolean, text: string, emit: (event: ChatEvent) => void, images: ChatImage[]) => ChatRuntime;
 
 type Pending = Extract<ChatEvent, { type: 'request' }> & { timer: NodeJS.Timeout };
@@ -508,7 +508,7 @@ export class ChatService {
     this.publish(live, live.queue.length ? 'approval' : 'working');
   }
 
-  private finish(live: Live, error?: string) {
+  private finish(live: Live, error?: string, errorKind?: HandoffTriggerKind) {
     if (this.live.get(live.chat.id) !== live) return;
     this.live.delete(live.chat.id);
     clearTimeout(live.timeout);
@@ -516,6 +516,7 @@ export class ChatService {
     live.uploads.close();
     live.runtime?.close();
     if (error) live.turn.error = error;
+    if (errorKind) live.turn.errorKind = errorKind;
     const stopped = live.chat.status === 'stopping';
     if (stopped) live.turn.items.push({ kind: 'marker', id: randomUUID(), label: 'Stopped', at: now() });
     if (live.turn.subagents?.length) {
@@ -701,7 +702,7 @@ export class ChatService {
       }
       return;
     }
-    if (event.type === 'end') return this.finish(live, event.error);
+    if (event.type === 'end') return this.finish(live, event.error, event.errorKind);
     if (live.chat.status === 'stopping') return;
     if (event.type === 'session') {
       const mismatch = live.restartingCodex ? live.chat.sessionId === event.id :
@@ -861,13 +862,58 @@ export class ChatService {
     return tree;
   }
 
-  async handoff(id: string) {
+  private editedFiles(chat: ChatSummary): string[] {
+    const rows = this.db.prepare<[string], string>(
+      'SELECT path FROM chat_files WHERE chat_id = ? AND edited = 1 ORDER BY path',
+    ).pluck().all(chat.id);
+    return rows.map(file => {
+      const rel = path.relative(chat.cwd, file);
+      return rel && !rel.startsWith('..') && !path.isAbsolute(rel) ? rel : file;
+    });
+  }
+
+  lastErrorKind(id: string): HandoffTriggerKind | undefined {
+    const chat = this.get(id);
+    return this.readTurn(chat.turnId).errorKind;
+  }
+
+  handoffItems(id: string) {
+    const chat = this.get(id);
+    if (this.live.has(id)) throw new ChatError('Wait for this turn to finish before handing off.');
+    if (projectDirectory(chat.cwd) !== chat.cwd) throw new ChatError('The project folder has moved.');
+    const rows = this.db.prepare<[string], string>(
+      'SELECT data FROM chat_turns WHERE chat_id = ? ORDER BY rowid',
+    ).pluck().all(id);
+    const turns = rows.map(raw => JSON.parse(raw) as ChatTurn);
+    const items = turns.flatMap(turn => turn.items);
+    const errorKind = turns.at(-1)?.errorKind;
+    return { chat, turnId: chat.turnId, items, errorKind };
+  }
+
+  async handoff(
+    id: string,
+    episode: Pick<EpisodeDTO, 'content' | 'stale' | 'model'> | null = null,
+    opts: { aiSummarized?: boolean; summaryProvider?: string } = {},
+  ) {
     const chat = this.get(id);
     if (this.live.has(id)) throw new ChatError('Wait for this turn to finish before handing off.');
     if (projectDirectory(chat.cwd) !== chat.cwd) throw new ChatError('The project folder has moved.');
     const status = await workspaceStatus(chat.cwd);
     if (this.get(id).turnId !== chat.turnId) throw new ChatError(stale);
-    return { turnId: chat.turnId, prompt: this.excerpts(id, status) };
+    const pkg = buildHandoffPackage({
+      sourceKind: 'chat',
+      sourceId: chat.id,
+      sourceAgent: chat.agent,
+      turnId: chat.turnId,
+      cwd: chat.cwd,
+      messages: this.messages(this.excerptTurns(id)),
+      episode,
+      gitStatus: status,
+      editedFiles: this.editedFiles(chat),
+      aiSummarized: opts.aiSummarized,
+      summaryProvider: opts.summaryProvider,
+    });
+    return { turnId: chat.turnId, prompt: pkg.prompt, package: pkg };
   }
 
   async machinePatch(id: string) {
