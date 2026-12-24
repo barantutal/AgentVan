@@ -554,6 +554,7 @@ Overall roadmap and architectural overview: [PLAN.md](../PLAN.md).
 | [docs/19-chat-release.md](19-chat-release.md) | Phase 5 session defaults, upgrade, rollback and release checks |
 | [docs/20-mobile-apps.md](20-mobile-apps.md) | iOS and Android builds, QR pairing, dictation, widgets and offline delivery |
 | [docs/21-desktop-auto-update.md](21-desktop-auto-update.md) | macOS Desktop auto-updates, active-session safety, Homebrew handling, privacy, and release pipeline |
+| [docs/22-smart-agent-routing.md](22-smart-agent-routing.md) | Proposal for agent and model suggestions before the first Chat message |
 
 ---
 
