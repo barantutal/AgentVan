@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { phoneChatText, type ChatAgent, type ChatSummary, type MachineDraft, type PhoneChatOptions, type HandoffGit } from '@agentvan/shared';
 import { api } from '../api.ts';
-import { chatAgentLabel, useAgentModels } from '../chatModels.ts';
+import { chatAgentLabel, defaultModelChoice, splitModelChoices, useAgentModels } from '../chatModels.ts';
 import { machineCall, machineLabel, problem, type Machine, type Snapshot } from '../machines.ts';
 import { useStore } from '../store.ts';
 import { Icon } from './Icon.tsx';
@@ -201,6 +201,8 @@ export function MachineHandoff({ source, machines, states, cancel, opened }: Pro
 
   const choices = local ? localAgents ?? [] : options?.agents.map(a => a.agent) ?? [];
   const modelChoices = local ? models : options?.agents.find(a => a.agent === agent)?.models ?? [];
+  const localSplit = local ? splitModelChoices(models) : undefined;
+  const localDefault = local ? defaultModelChoice(models) : undefined;
   return <dialog ref={dialog} aria-label="Continue on another machine"
     onCancel={e => { e.preventDefault(); if (!busy) cancel(); }}
     className="fixed inset-0 m-auto max-h-[92vh] w-[660px] overflow-auto rounded-2xl border border-border bg-bg p-6 text-sm text-text shadow-2xl backdrop:bg-black/50">
@@ -232,8 +234,13 @@ export function MachineHandoff({ source, machines, states, cancel, opened }: Pro
             {choices.map(a => <option key={a} value={a}>{chatAgentLabel(a)}</option>)}
           </select>
           <select className={field} aria-label="Destination model" disabled={frozen} value={model} onChange={e => setModel(e.target.value)}>
-            <option value="">Default model</option>
-            {modelChoices.map(m => <option key={m.value} value={m.value}>{m.label}</option>)}
+            <option value="">{localDefault ? `Default (${localDefault.label})` : 'Default model'}</option>
+            {localSplit ? <>
+              {localSplit.primary.map(m => <option key={m.value} value={m.value}>{m.label}</option>)}
+              {localSplit.legacy.length > 0 && <optgroup label="Older versions">
+                {localSplit.legacy.map(m => <option key={m.value} value={m.value}>{m.label}</option>)}
+              </optgroup>}
+            </> : modelChoices.map(m => <option key={m.value} value={m.value}>{m.label}</option>)}
           </select>
         </div>
         {local ? <button className={secondary + ' w-full break-all text-left'} disabled={frozen} onClick={pick}>

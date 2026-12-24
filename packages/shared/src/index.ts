@@ -8,6 +8,12 @@ export interface AgentModelChoice {
   efforts: string[];
   /** The model offers a faster service tier */
   fast?: boolean;
+  /** Older / legacy model version tucked under an expandable section in pickers */
+  legacy?: boolean;
+  /** True when this choice is what the CLI's default model currently resolves to */
+  isDefault?: boolean;
+  /** Concrete versioned model ID reported by the CLI (e.g. `claude-opus-5-6`) */
+  resolvedModel?: string;
 }
 export interface AgentStatusDTO { kind: LaunchAgent; installed: boolean; version?: string }
 

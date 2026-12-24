@@ -16,14 +16,21 @@ import {
   type LaunchProfile,
   type LoadSelection,
   matchProfile,
-  MODEL_CHOICES,
   type PermissionMode,
   profileSelection,
   type SettingsDTO,
 } from '@agentvan/shared';
 import { type FormEvent, type KeyboardEvent, type ReactNode, useEffect, useRef, useState } from 'react';
 import { api } from '../api.ts';
-import { cachedAgentModels, fetchAgentModels } from '../chatModels.ts';
+import {
+  cachedAgentModels,
+  chatEffort,
+  CLAUDE_FALLBACK_MODELS,
+  defaultModelChoice,
+  fetchAgentModels,
+  findModelChoice,
+  splitModelChoices,
+} from '../chatModels.ts';
 import { IS_MAC } from '../format.ts';
 import { type LauncherPreset, useStore } from '../store.ts';
 import { AgentLogo } from './AgentLogo.tsx';
@@ -156,9 +163,14 @@ export function Launcher({ preset }: { preset: LauncherPreset }) {
   const codex = agent === 'codex';
   const gemini = agent === 'gemini';
   const antigravity = agent === 'antigravity';
+  const [claudeModels, setClaudeModels] = useState<AgentModelChoice[]>(() => {
+    const cached = cachedAgentModels('claude-code');
+    return cached.length ? cached : CLAUDE_FALLBACK_MODELS;
+  });
   const [codexModels, setCodexModels] = useState<AgentModelChoice[]>(() => cachedAgentModels('codex'));
   const [geminiModels, setGeminiModels] = useState<AgentModelChoice[]>([...GEMINI_MODEL_CHOICES]);
   const [antigravityModels, setAntigravityModels] = useState<AgentModelChoice[]>(() => cachedAgentModels('antigravity'));
+  const [showOlderModels, setShowOlderModels] = useState(false);
   const [settings, setSettings] = useState<SettingsDTO | null>(storeSettings);
   const [cwd, setCwd] = useState(() => preset.cwd ?? localStorage.getItem(LAST_CWD) ?? '');
   const [model, setModel] = useState(claude ? initialDefaults.launchModel : '');
@@ -196,6 +208,13 @@ export function Launcher({ preset }: { preset: LauncherPreset }) {
     });
     return () => { cancelled = true; };
   }, [handoff, initialCwd]);
+
+  useEffect(() => {
+    if (!claude) return;
+    void fetchAgentModels('claude-code').then((list) => {
+      if (list.length) setClaudeModels(list);
+    });
+  }, [claude]);
 
   useEffect(() => {
     if (codex) void fetchAgentModels('codex').then(setCodexModels);
@@ -275,17 +294,24 @@ export function Launcher({ preset }: { preset: LauncherPreset }) {
   }, [cwd, claude]);
 
   // Model and effort choices for the selected agent
-  const modelChoices: ReadonlyArray<{ value: string; label: string }> = claude
-    ? MODEL_CHOICES
+  const modelChoices: ReadonlyArray<AgentModelChoice> = claude
+    ? claudeModels
     : codex
       ? codexModels
       : gemini
         ? geminiModels
         : antigravityModels;
+  const { primary: primaryModels, legacy: legacyModels } = splitModelChoices(modelChoices);
+  const selectedModelChoice = findModelChoice(modelChoices, model);
+  const defaultChoice = defaultModelChoice(modelChoices);
   const selectedAntigravityModel = antigravity ? antigravityModels.find((m) => m.value === model) : undefined;
   const codexModelEfforts = codexModels.find((m) => m.value === model)?.efforts;
   const effortChoices: string[] = claude
-    ? EFFORT_CHOICES.map((e) => e.value)
+    ? selectedModelChoice
+      ? selectedModelChoice.efforts
+      : defaultChoice?.efforts.length
+        ? defaultChoice.efforts
+        : EFFORT_CHOICES.map((e) => e.value)
     : codex
       ? codexModelEfforts?.length
         ? codexModelEfforts
@@ -296,7 +322,9 @@ export function Launcher({ preset }: { preset: LauncherPreset }) {
   // Model IDs can be typed for Codex, and for the others when their model list could not be read.
   const freeModel = codex || !modelChoices.length;
   const agentLabel = AGENTS.find((a) => a.value === agent)?.label ?? agent;
-  const modelText = model ? (modelChoices.find((m) => m.value === model)?.label ?? model) : 'Default model';
+  const modelText = model
+    ? (selectedModelChoice?.label ?? model)
+    : (defaultChoice ? `Default (${defaultChoice.label})` : 'Default model');
   const modelChip = effort && effortChoices.length ? `${modelText} · ${effortLabel(effort)}` : modelText;
   const modes = MODES[agent];
   const modeLabel = modes.find((m) => m.value === mode)?.label ?? 'CLI default';
@@ -315,6 +343,10 @@ export function Launcher({ preset }: { preset: LauncherPreset }) {
 
   const pickModel = (value: string) => {
     setModel(value);
+    if (claude) {
+      const nextEfforts = effortChoicesFor('claude-code', value, claudeModels, codexModels, antigravityModels);
+      setEffort((prev) => chatEffort(nextEfforts, prev));
+    }
     if (codex) setEffort('');
     if (antigravity) {
       const choice = antigravityModels.find((m) => m.value === value);
@@ -501,21 +533,57 @@ export function Launcher({ preset }: { preset: LauncherPreset }) {
 
               <ToolbarDivider />
 
-              <Dropdown label="Model" trigger={<ChipLabel>{modelChip}</ChipLabel>} triggerClassName={chip} menuClassName="w-72">
+              <Dropdown
+                label="Model"
+                trigger={<ChipLabel>{modelChip}</ChipLabel>}
+                triggerClassName={chip}
+                menuClassName="w-72"
+                onOpenChange={(opened) => setShowOlderModels(opened && Boolean(selectedModelChoice?.legacy))}
+              >
                 {(hide) => (
                   <>
                     <MenuHeading>Model</MenuHeading>
-                    {modelChoices.map((m) => (
+                    {primaryModels.map((m) => (
                       <MenuOption
                         key={m.value}
-                        selected={model === m.value}
+                        selected={Boolean(model) && selectedModelChoice?.value === m.value}
                         label={m.label}
                         onSelect={() => {
                           pickModel(m.value);
-                          if (!effortChoicesFor(agent, m.value, codexModels, antigravityModels).length) hide();
+                          if (!effortChoicesFor(agent, m.value, claudeModels, codexModels, antigravityModels).length) hide();
                         }}
                       />
                     ))}
+                    {legacyModels.length > 0 && (
+                      <div className="mt-0.5 border-t border-border/60 pt-0.5">
+                        <button
+                          type="button"
+                          role="menuitem"
+                          data-menu-item
+                          aria-expanded={showOlderModels}
+                          onClick={() => setShowOlderModels((v) => !v)}
+                          className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs text-muted hover:bg-hover hover:text-text focus-visible:bg-hover focus-visible:outline-none"
+                        >
+                          <span className="flex size-4 shrink-0 items-center justify-center">
+                            <Icon name="chevron" size={11} className={`transition-transform ${showOlderModels ? 'rotate-90' : ''}`} />
+                          </span>
+                          <span className="flex-1">Older versions</span>
+                          <span className="tabular-nums text-[11px] text-faint">{legacyModels.length}</span>
+                        </button>
+                        {showOlderModels &&
+                          legacyModels.map((m) => (
+                            <MenuOption
+                              key={m.value}
+                              selected={Boolean(model) && selectedModelChoice?.value === m.value}
+                              label={m.label}
+                              onSelect={() => {
+                                pickModel(m.value);
+                                if (!effortChoicesFor(agent, m.value, claudeModels, codexModels, antigravityModels).length) hide();
+                              }}
+                            />
+                          ))}
+                      </div>
+                    )}
                     {freeModel && (
                       <div className="px-2 py-1.5">
                         <input
@@ -565,6 +633,7 @@ export function Launcher({ preset }: { preset: LauncherPreset }) {
                     <MenuOption
                       selected={!model && !effort}
                       label={`${agentLabel} default`}
+                      meta={defaultChoice?.label}
                       hint={effortChoices.length || claude || codex ? 'Uses the model and effort set in the CLI.' : 'Uses the model set in the CLI.'}
                       onSelect={() => {
                         setModel('');
@@ -831,10 +900,15 @@ function agentHint(agent: Agent, settings: SettingsDTO | null): string {
 function effortChoicesFor(
   agent: Agent,
   model: string,
+  claudeModels: AgentModelChoice[],
   codexModels: AgentModelChoice[],
   antigravityModels: AgentModelChoice[],
 ): string[] {
-  if (agent === 'claude-code') return EFFORT_CHOICES.map((e) => e.value);
+  if (agent === 'claude-code') {
+    const choice = findModelChoice(claudeModels, model);
+    if (choice) return choice.efforts;
+    return defaultModelChoice(claudeModels)?.efforts ?? EFFORT_CHOICES.map((e) => e.value);
+  }
   if (agent === 'codex') {
     const efforts = codexModels.find((m) => m.value === model)?.efforts;
     return efforts?.length ? efforts : EFFORT_CHOICES.map((e) => e.value);

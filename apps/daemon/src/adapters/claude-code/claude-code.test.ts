@@ -7,6 +7,7 @@ import { readNewLines } from '../../tail.ts';
 import { emptySummary } from '../types.ts';
 import { parseHook } from './hooks.ts';
 import { listNativeMemory, parseFrontmatter } from './memory.ts';
+import { parseClaudeModels, readClaudeModelsCache, writeClaudeModelsCache } from './models.ts';
 import { foldLine, readItems } from './transcript.ts';
 
 const AT = '2026-11-17T09:00:00.000Z';
@@ -288,4 +289,106 @@ test('memory directory: index is measured, entries are read, projects without me
   assert.equal(memory?.type, 'feedback');
   assert.equal(memory?.originSessionId, 'abc');
   assert.deepEqual(memory?.links, ['other'], 'the same link is counted once');
+});
+
+// --- model catalog ---
+
+test('parseClaudeModels marks default, preserves primary vs legacy versions and effort levels', () => {
+  const models = parseClaudeModels([
+    {
+      value: 'default',
+      resolvedModel: 'claude-opus-5-6',
+      displayName: 'Default (recommended)',
+      description: 'Opus 5.6 · For complex work and everyday tasks',
+      supportedEffortLevels: ['low', 'medium', 'high', 'xhigh', 'max'],
+    },
+    {
+      value: 'opus',
+      resolvedModel: 'claude-opus-5-6',
+      displayName: 'Opus 5.6',
+      supportedEffortLevels: ['low', 'medium', 'high', 'xhigh', 'max'],
+    },
+    {
+      value: 'claude-fable-5-2',
+      resolvedModel: 'claude-fable-5-2',
+      displayName: 'Fable 5.2',
+      supportsFastMode: true,
+      supportedEffortLevels: ['low', 'medium', 'high', 'xhigh', 'max'],
+    },
+    {
+      value: 'claude-opus-5-5',
+      resolvedModel: 'claude-opus-5-5',
+      displayName: 'Opus 5.5',
+      overflow: true,
+      supportedEffortLevels: ['low', 'medium', 'high', 'xhigh', 'max'],
+    },
+    {
+      value: 'claude-haiku-4-5-20251001',
+      resolvedModel: 'claude-haiku-4-5-20251001',
+      displayName: 'Haiku 4.5',
+      overflow: true,
+    },
+    {
+      value: '--invalid-flag',
+      displayName: 'Bad',
+    },
+  ]);
+
+  assert.equal(models.length, 4);
+  assert.deepEqual(models[0], {
+    value: 'opus',
+    label: 'Opus 5.6',
+    efforts: ['low', 'medium', 'high', 'xhigh', 'max'],
+    resolvedModel: 'claude-opus-5-6',
+    isDefault: true,
+  });
+  assert.equal(models[1]?.value, 'claude-fable-5-2');
+  assert.equal(models[1]?.legacy, undefined);
+  assert.equal(models[1]?.fast, undefined);
+  assert.equal(models[2]?.value, 'claude-opus-5-5');
+  assert.equal(models[2]?.legacy, true);
+  assert.deepEqual(models[3], {
+    value: 'claude-haiku-4-5-20251001',
+    label: 'Haiku 4.5',
+    efforts: [],
+    legacy: true,
+    resolvedModel: 'claude-haiku-4-5-20251001',
+  });
+});
+
+test('parseClaudeModels synthesizes default entry when resolvedModel is not in listed entries', () => {
+  const models = parseClaudeModels([
+    {
+      value: 'default',
+      resolvedModel: 'claude-custom-9-0',
+      displayName: 'Default (recommended)',
+      description: 'Custom 9.0 · Pinned in settings',
+      supportedEffortLevels: ['high'],
+    },
+    {
+      value: 'sonnet',
+      resolvedModel: 'claude-sonnet-5-6',
+      displayName: 'Sonnet 5.6',
+      supportedEffortLevels: ['low', 'medium', 'high'],
+    },
+  ]);
+
+  assert.deepEqual(models[0], {
+    value: 'claude-custom-9-0',
+    label: 'Custom 9.0',
+    efforts: ['high'],
+    resolvedModel: 'claude-custom-9-0',
+    isDefault: true,
+  });
+});
+
+test('claude models disk cache round-trips legacy, isDefault and resolvedModel flags', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agentvan-claude-models-'));
+  const cacheFile = path.join(dir, 'claude-models.json');
+  const list = [
+    { value: 'opus', label: 'Opus 5.6', efforts: ['low', 'high'], isDefault: true, resolvedModel: 'claude-opus-5-6' },
+    { value: 'claude-opus-5-5', label: 'Opus 5.5', efforts: ['low', 'high'], legacy: true, resolvedModel: 'claude-opus-5-5' },
+  ];
+  writeClaudeModelsCache(cacheFile, list);
+  assert.deepEqual(readClaudeModelsCache(cacheFile), list);
 });
