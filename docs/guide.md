@@ -102,7 +102,7 @@ In the desktop and web left rail, the circular three-part indicator directly abo
 - **Lower right:** Antigravity
 - **Lower left:** Claude
 
-Each arc uses green above 30% remaining, orange above 10% through 30%, red at 10% and below, and gray when a CLI is not installed, unavailable, offline, or its reading is older than ten minutes. Hover or focus the icon for a text summary, or click it to open **Provider limits** with the enlarged ring, limiting window or Antigravity model group, local reset times, **Refresh**, and an expandable **All limits** breakdown.
+Each arc uses green above 30% remaining, orange above 10% through 30%, red at 10% and below, and gray when a CLI is not installed, unavailable, offline, or its reading is older than ten minutes. Hover or focus the icon for a text summary, or click it to open **Provider limits** with the enlarged ring, limiting window or Antigravity model group, local reset times, **Refresh**, and an expandable **All limits** breakdown. For Antigravity, the ring prioritizes the **Gemini Models** quota group when present; other model pools (such as Claude and GPT models) remain visible under **All limits**.
 
 Readings refresh every five minutes while the window is visible (and on opening or returning to the window if at least one minute old). Checking invokes local provider CLIs (`codex`, `claude`, and `agy usage --json`), which may contact their services. Older or incompatible CLI versions fall back to gray. See [docs/23-provider-quota-ring.md](23-provider-quota-ring.md).
 
