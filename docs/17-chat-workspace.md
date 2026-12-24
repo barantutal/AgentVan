@@ -32,6 +32,8 @@ Choose **Review in terminal launcher** to open the same folder and editable draf
 
 Choose an installed chat agent and model. Sending starts a separate thread in the same directory. Only the reviewed message is submitted as the first prompt. The daemon checks the source turn, directory and target agent. A changed source turn requires a fresh draft. Delivery retries reuse the same message ID. **Original chat** and **Context → Linked chats** connect the threads across reloads.
 
+For a local handoff to Antigravity, choose a tool profile before sending. **Full** is the default tool set. Full, Lean and Core use **Supervised** so you can review command requests. **Files** uses **Ask before edits** and blocks shell commands. A read-only source stays read-only with Files selected.
+
 ### Across machines
 
 The [desktop handoff](guide.md#cross-machine-handoff) prepares a separate, text-only draft. For a remote source, the paired interface limits excerpts to visible chat text. The desktop checks the source turn, grant, permissions and original draft again before submitting the edited message. The new chat uses the destination’s folder and installed agent. A local folder is pinned by project identity. A remote folder is pinned by its sharing grant. The first turn uses restricted tools and skips saved approval rules.

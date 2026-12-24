@@ -152,6 +152,43 @@ test('selectLimitingQuota picks minimum remaining pct and breaks ties by shorter
   );
   assert.equal(afterReset.limiting?.group, 'Group B');
   assert.equal(afterReset.limiting?.remainingPct, 80);
+
+  // For Antigravity, Gemini model group limits drive the ring when present,
+  // while third-party pools (e.g. Claude and GPT models) remain available in All limits.
+  const antigravityPreferred = selectLimitingQuota(
+    [
+      { group: 'Claude and GPT models', minutes: 10080, remainingPct: 0.8, resetsAt: IN_2D },
+      { group: 'Claude and GPT models', minutes: 300, remainingPct: 100 },
+      { group: 'Gemini Models', minutes: 300, remainingPct: 43, resetsAt: IN_1H },
+      { group: 'Gemini Models', minutes: 10080, remainingPct: 40, resetsAt: IN_2D },
+    ],
+    NOW,
+    'antigravity',
+  );
+  assert.equal(antigravityPreferred.limiting?.group, 'Gemini Models');
+  assert.equal(antigravityPreferred.limiting?.minutes, 10080);
+  assert.equal(antigravityPreferred.limiting?.remainingPct, 40);
+  assert.deepEqual(
+    antigravityPreferred.active.map((l) => [l.group, l.remainingPct]),
+    [
+      ['Gemini Models', 40],
+      ['Gemini Models', 43],
+      ['Claude and GPT models', 0.8],
+      ['Claude and GPT models', 100],
+    ],
+  );
+
+  // If no Gemini group is reported, Antigravity falls back to the lowest active limit.
+  const antigravityFallback = selectLimitingQuota(
+    [
+      { group: 'Group A', minutes: 300, remainingPct: 24, resetsAt: IN_1H },
+      { group: 'Group B', minutes: 10080, remainingPct: 80, resetsAt: IN_2D },
+    ],
+    NOW,
+    'antigravity',
+  );
+  assert.equal(antigravityFallback.limiting?.group, 'Group A');
+  assert.equal(antigravityFallback.limiting?.remainingPct, 24);
 });
 
 test('buildQuotaSnapshot handles all-gray states, partial results, stale expiry and shared check times', () => {
@@ -233,4 +270,30 @@ test('buildQuotaSnapshot handles all-gray states, partial results, stale expiry 
   assert.equal(staleSnap.slots[1].statusText, 'Stale');
   assert.equal(staleSnap.slots[1].stale, true);
   assert.equal(staleSnap.sharedCheckedAt, null);
+
+  // Antigravity snapshot prefers Gemini Models for the ring arc while keeping Claude/GPT in All limits.
+  const geminiState = emptyProviderQuotaState();
+  geminiState.codex.installed = false;
+  geminiState['claude-code'].installed = false;
+  geminiState.antigravity = {
+    installed: true,
+    loading: false,
+    observation: {
+      limits: [
+        { group: 'Claude and GPT models', minutes: 10080, remainingPct: 0.7, resetsAt: IN_2D },
+        { group: 'Gemini Models', minutes: 10080, remainingPct: 40, resetsAt: IN_2D },
+        { group: 'Gemini Models', minutes: 300, remainingPct: 43, resetsAt: IN_1H },
+      ],
+      partial: false,
+      fetchedAt: NOW - 1_000,
+      cycleId: 2,
+    },
+    error: null,
+    lastAttemptAt: NOW - 1_000,
+  };
+  const geminiSnap = buildQuotaSnapshot(geminiState, { connected: true, discoveryReady: true, now: NOW });
+  assert.equal(geminiSnap.slots[1].tone, 'available');
+  assert.equal(geminiSnap.slots[1].percentText, '40% left');
+  assert.equal(geminiSnap.slots[1].detailText, 'Gemini Models · Weekly');
+  assert.equal(geminiSnap.slots[1].limits.length, 3);
 });
