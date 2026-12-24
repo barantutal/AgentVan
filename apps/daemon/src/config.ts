@@ -23,24 +23,15 @@ export interface Config {
   /** AgentVan's memory store (a git repository) */
   memoryDir: string;
   summaries: SummaryConfig;
-  /** Whether to extract memory proposals from summaries */
-  extraction: { auto: boolean };
 }
 
 export interface SummaryConfig {
-  /** Summarize automatically when a session ends or stays idle for long */
-  auto: boolean;
   /** `claude --model` value */
   model: string;
-  /** An open session idle for this many minutes gets summarized */
-  idleMinutes: number;
-  /** Sessions with fewer user messages than this are not summarized automatically */
-  minUserMessages: number;
 }
 
 interface FileConfig {
   summaries?: Partial<SummaryConfig>;
-  extraction?: { auto?: boolean };
 }
 
 function readFileConfig(file: string): FileConfig {
@@ -54,13 +45,9 @@ function readFileConfig(file: string): FileConfig {
 
 function summaryConfig(file: FileConfig, env: NodeJS.ProcessEnv): SummaryConfig {
   const f = file.summaries ?? {};
-  const envAuto = env.AGENTVAN_SUMMARIES ?? env.KERVAN_SUMMARIES;
   const envModel = env.AGENTVAN_SUMMARY_MODEL ?? env.KERVAN_SUMMARY_MODEL;
   return {
-    auto: envAuto ? envAuto !== 'off' && envAuto !== '0' : f.auto !== false,
     model: envModel ?? (typeof f.model === 'string' && f.model ? f.model : 'haiku'),
-    idleMinutes: typeof f.idleMinutes === 'number' && f.idleMinutes >= 1 ? f.idleMinutes : 15,
-    minUserMessages: typeof f.minUserMessages === 'number' && f.minUserMessages >= 1 ? f.minUserMessages : 2,
   };
 }
 
@@ -110,7 +97,6 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   if (dev) allowedOrigins.push('http://127.0.0.1:5173', 'http://localhost:5173');
 
   const webDistEnv = env.AGENTVAN_WEB_DIST ?? env.KERVAN_WEB_DIST;
-  const extractionEnv = env.AGENTVAN_EXTRACTION ?? env.KERVAN_EXTRACTION;
 
   return {
     home,
@@ -127,8 +113,5 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     allowedOrigins,
     memoryDir: path.join(home, 'memory'),
     summaries: summaryConfig(fileConfig, env),
-    extraction: {
-      auto: extractionEnv ? extractionEnv !== 'off' && extractionEnv !== '0' : fileConfig.extraction?.auto !== false,
-    },
   };
 }

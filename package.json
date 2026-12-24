@@ -35,7 +35,7 @@
     "build:cli": "npm run build && npm run bundle -w agentvan",
     "start": "npm run build && npm run start -w @agentvan/daemon",
     "desktop": "npm run build && npm run start -w @agentvan/desktop",
-    "desktop:preview": "npm run build && AGENTVAN_HOME=\"$HOME/.agentvan-chat-preview\" AGENTVAN_PORT=4787 AGENTVAN_ANTIGRAVITY_PLUGIN_DIR=\"$HOME/.agentvan-chat-preview/agy-plugin\" AGENTVAN_TMUX_SOCKET=agentvan-chat-preview AGENTVAN_WEB_DIST=\"$PWD/apps/web/dist\" AGENTVAN_SUMMARIES=off AGENTVAN_EXTRACTION=off electron apps/desktop --user-data-dir=\"$HOME/.agentvan-chat-preview/electron\"",
+    "desktop:preview": "npm run build && AGENTVAN_HOME=\"$HOME/.agentvan-chat-preview\" AGENTVAN_PORT=4787 AGENTVAN_ANTIGRAVITY_PLUGIN_DIR=\"$HOME/.agentvan-chat-preview/agy-plugin\" AGENTVAN_TMUX_SOCKET=agentvan-chat-preview AGENTVAN_WEB_DIST=\"$PWD/apps/web/dist\" electron apps/desktop --user-data-dir=\"$HOME/.agentvan-chat-preview/electron\"",
     "desktop:dist": "npm run build && npm run dist -w @agentvan/desktop",
     "desktop:dist:linux": "npm run build && npm run dist:linux -w @agentvan/desktop",
     "typecheck": "npm run typecheck --workspaces --if-present",

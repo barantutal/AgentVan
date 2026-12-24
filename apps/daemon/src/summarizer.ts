@@ -238,7 +238,7 @@ export interface LlmResult {
   model?: string;
 }
 
-/** One-shot, tool-less, schema-bound model call. Used by summarization and proposal extraction. */
+/** One-shot, tool-less, schema-bound model call. */
 export interface LlmRunner {
   readonly model: string;
   /** Optional dynamic availability check (defaults to true when omitted). */
@@ -592,7 +592,7 @@ export class AntigravityCliRunner implements LlmRunner {
 /**
  * Selects among installed CLI runners according to live Settings (`summaryProvider` + `summaryModel`).
  * Supports Claude Code, OpenAI Codex, Google Gemini CLI, and Google Antigravity CLI so
- * summarization and memory extraction work even when Claude Code is not installed.
+ * summarization works even when Claude Code is not installed.
  */
 export class MultiCliRunner implements LlmRunner {
   constructor(

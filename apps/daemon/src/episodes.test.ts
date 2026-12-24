@@ -6,7 +6,6 @@ import path from 'node:path';
 import { test } from 'node:test';
 import type { EpisodeContent, TranscriptItem } from '@agentvan/shared';
 import { type AgentAdapter, emptySummary } from './adapters/types.ts';
-import type { SummaryConfig } from './config.ts';
 import { openDb } from './db.ts';
 import { EpisodeService } from './episodes.ts';
 import { MemoryStore, renderEpisode, slugify } from './memory-store.ts';
@@ -150,9 +149,7 @@ class FakeSummarizer implements LlmRunner {
   }
 }
 
-const CONFIG: SummaryConfig = { auto: true, model: 'fake', idleMinutes: 15, minUserMessages: 2 };
-
-function fixture(config: SummaryConfig = CONFIG) {
+function fixture() {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agentvan-ep-'));
   const cwd = path.join(dir, 'app');
   fs.mkdirSync(cwd);
@@ -167,7 +164,7 @@ function fixture(config: SummaryConfig = CONFIG) {
   const summarizer = new FakeSummarizer();
   const memory = new MemoryStore(path.join(dir, 'memory'));
   const make = () =>
-    new EpisodeService(db, store, search, new Map([['claude-code', adapter]]), memory, summarizer, config);
+    new EpisodeService(db, store, search, new Map([['claude-code', adapter]]), memory, summarizer);
   const episodes = make();
 
   const addSession = (id: string, items: TranscriptItem[], over: Partial<SessionRow> = {}) => {
@@ -210,10 +207,12 @@ const TWO_TURNS = [user('u1', 'run the hook experiments'), assistant('a1', 'done
 test('manual request: file is written, record becomes ready, commit is made', async () => {
   const f = fixture();
   f.addSession('s1', TWO_TURNS);
+  assert.equal(f.summarizer.prompts.length, 0);
   assert.deepEqual(f.episodes.request('s1'), { ok: true, reason: null });
   // With an empty queue the job starts right away.
   assert.equal(f.episodes.get('s1').episode?.state, 'running');
   await f.episodes.idle();
+  assert.equal(f.summarizer.prompts.length, 1);
 
   const { episode, eligible } = f.episodes.get('s1');
   assert.equal(eligible, true);
@@ -287,7 +286,7 @@ test("request with a model: another model's summary is rewritten from scratch, t
   await f.episodes.idle();
   assert.equal(f.summarizer.prompts.length, 2, 'the model is not called while an up-to-date opus summary exists');
 
-  // The next automatic summary goes back to the default model.
+  // The next request without a model goes back to the default model.
   f.append('s1', [user('u3', 'devam'), assistant('a3', 'tamam')]);
   f.episodes.request('s1');
   await f.episodes.idle();
@@ -339,48 +338,6 @@ test('a request for an ineligible session states the reason', () => {
   assert.deepEqual(f.episodes.request('empty'), { ok: false, reason: 'The session has no messages to summarize.' });
   assert.deepEqual(f.episodes.request('missing'), { ok: false, reason: 'Session not found.' });
   assert.equal(f.episodes.get('empty').eligible, false);
-});
-
-test('automatic sweep: short, old and still active sessions are skipped; an ended session is summarized', async () => {
-  const f = fixture();
-  const old = '2026-01-01T00:00:00.000Z';
-  const justNow = new Date().toISOString();
-  const settled = new Date(Date.now() - 60_000).toISOString();
-  const with_ = (at: string) => ({ summary: { ...emptySummary(), startedAt: at, lastActivityAt: at }, createdAt: at, endedAt: at });
-
-  f.addSession('short', [user('u1', 'one turn'), assistant('a1', 'ok')], with_(settled));
-  f.addSession('old', TWO_TURNS, with_(old));
-  f.addSession('just-ended', TWO_TURNS, with_(justNow)); // transcript has not settled yet
-  f.addSession('open', TWO_TURNS, { ...with_(settled), status: 'waiting', endedAt: null }); // idle time not reached
-  f.addSession('ended', TWO_TURNS, with_(settled));
-
-  // Move the "after the feature was enabled" cutoff before the test data.
-  f.db.prepare("UPDATE meta SET value = ? WHERE key = 'summaries_since'").run('2026-06-01T00:00:00.000Z');
-  const episodes = f.make();
-  episodes.sweep();
-  await episodes.idle();
-
-  assert.equal(f.summarizer.prompts.length, 1);
-  assert.deepEqual(episodes.list().map((e) => [e.sessionId, e.state]), [['ended', 'ready']]);
-
-  // A second sweep does not summarize the same session again.
-  episodes.sweep();
-  await episodes.idle();
-  assert.equal(f.summarizer.prompts.length, 1);
-});
-
-test('with auto off the sweep does nothing, a manual request still works', async () => {
-  const f = fixture({ ...CONFIG, auto: false });
-  const settled = new Date(Date.now() - 60_000).toISOString();
-  f.addSession('s1', TWO_TURNS, { summary: { ...emptySummary(), lastActivityAt: settled }, endedAt: settled });
-  f.db.prepare("UPDATE meta SET value = ? WHERE key = 'summaries_since'").run('2026-06-01T00:00:00.000Z');
-  const episodes = f.make();
-  episodes.sweep();
-  await episodes.idle();
-  assert.equal(f.summarizer.prompts.length, 0);
-  assert.equal(episodes.request('s1').ok, true);
-  await episodes.idle();
-  assert.equal(f.summarizer.prompts.length, 1);
 });
 
 test('a second session in the same repo uses the existing project; a subdirectory maps to the same project', async () => {
@@ -455,50 +412,4 @@ test('MultiCliRunner: falls back to non-Claude CLIs, switches providers live, an
   assert.equal(multi.available, false);
   assert.equal(multi.activeProvider, null);
   await assert.rejects(() => multi.run({ system: 's', schema: {}, prompt: 'p' }), /not installed/);
-});
-
-test('EpisodeService: dynamic config and extractEnabled toggles take effect without restart', async () => {
-  const f = fixture();
-  const settled = new Date(Date.now() - 60_000).toISOString();
-  f.addSession('s1', TWO_TURNS, { summary: { ...emptySummary(), lastActivityAt: settled }, endedAt: settled });
-  f.db.prepare("UPDATE meta SET value = ? WHERE key = 'summaries_since'").run('2026-06-01T00:00:00.000Z');
-
-  let auto = false;
-  let extractOn = false;
-  let extractedCount = 0;
-  const fakeExtractor = {
-    async extract() {
-      extractedCount += 1;
-      return 0;
-    },
-  };
-  const episodes = new EpisodeService(
-    f.db,
-    f.store,
-    f.search,
-    f.adapters,
-    f.memory,
-    f.summarizer,
-    () => ({ ...CONFIG, auto }),
-    fakeExtractor as never,
-    () => extractOn,
-  );
-
-  // Auto disabled: sweep skips.
-  episodes.sweep();
-  await episodes.idle();
-  assert.equal(f.summarizer.prompts.length, 0);
-
-  // Flip auto on, keep extraction off: sweep summarizes without extracting.
-  auto = true;
-  episodes.sweep();
-  await episodes.idle();
-  assert.equal(f.summarizer.prompts.length, 1);
-  assert.equal(extractedCount, 0);
-
-  // Flip extraction on and re-request with another model: extraction runs.
-  extractOn = true;
-  episodes.request('s1', 'sonnet');
-  await episodes.idle();
-  assert.equal(extractedCount, 1);
 });

@@ -145,7 +145,7 @@ export async function checkDependencies(env) {
     {
       id: 'claude',
       name: 'Claude Code',
-      purpose: 'Coding agent CLI (also powers optional background summaries and memory extraction).',
+      purpose: 'Coding agent CLI (also powers on-demand session summaries).',
       required: false,
       agent: true,
       found: claude,

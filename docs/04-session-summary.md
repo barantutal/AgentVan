@@ -16,7 +16,6 @@ Claude Code 2.1.326, with Haiku 5.5.
 | O4 | Can structured output be obtained | Yes. With `--json-schema`, the response arrives in the `structured_output` field conforming to the schema |
 | O5 | Does the summary call leave its own transcript | Not with `--no-session-persistence`. Only an empty `memory` folder is created in the project directory |
 | O6 | Duration and cost on real sessions | A three-turn session: 12 seconds, $0.002. This project's session with 48 messages and 580,000 tokens of context: 44 seconds, $0.012, in a single chunk |
-| O7 | Automatic triggering | Queued 9 seconds after the session closed, ready 9 seconds later |
 
 ## 2. Decisions
 
@@ -26,7 +25,7 @@ Claude Code 2.1.326, with Haiku 5.5.
 | S2 | **The default model is Haiku** (`claude --model haiku`) | Summarizing is a single-call job with a known structure. Changed via `AGENTVAN_SUMMARY_MODEL` or `config.json` |
 | S3 | **The model returns schema-conforming JSON, not free text**; the daemon writes the Markdown | The five fixed headings don't depend on the model's formatting fidelity. This is how A3 in 02 was closed: headings are fixed in code, content is in the user's language |
 | S4 | **There is one summary per session, updated in a rolling fashion** | When a session is resumed, only the new part and the previous summary are given to the model. The file name doesn't change |
-| S5 | **History is not summarized automatically** | No unapproved model calls are made for the 190 sessions that predate the feature being turned on. An old session is summarized manually from the panel |
+| S5 | **Summaries run on request** | Ending a session or leaving it idle does not consume model quota. |
 | S6 | **Input is not truncated, it is chunked** | A session over 60,000 characters is split into chunks; each chunk is given together with the summary of the previous one. At most 12 chunks are processed per run; the rest continues right after |
 | S7 | **Tool outputs are not given to the model**; only the tool call's name and a short summary | Most of the volume is there, and it carries unvetted text such as web pages and file contents |
 | S8 | **Secrets are masked in two places:** in the text sent to the model and in the summary returned by it | The summary file is permanent and enters git history |
@@ -56,19 +55,7 @@ The transcript text is passed on standard input. The call runs in the `~/.agentv
 
 ## 4. When to summarize
 
-| Trigger | Condition |
-|---|---|
-| Session ended | Evaluated 9 seconds after the end (so the transcript can be written to disk and indexed) |
-| Open session went quiet | 15 minutes after the last activity; caught by the per-minute scan |
-| User asked | The "Summarize" or "Update" button in the transcript view; most of the limits below don't apply |
-
-Automatic summarizing is skipped when:
-
-- The session has fewer than two user messages.
-- The session's last activity predates the feature being turned on (S5).
-- The session is currently working or starting.
-- The summary is current: no new messages since the last summary.
-- The previous three attempts failed. Waits of 10, 20 and 30 minutes are applied between attempts.
+Use **Summarize** or **Update** in the transcript view. Starting a new session from a summary can also request one. A session needs at least one indexed user message.
 
 ## 5. Input
 
@@ -119,10 +106,7 @@ The schema has six fields: `title`, `goal`, `done`, `decisions`, `open`, `files`
 
 | Setting | Default | Where |
 |---|---|---|
-| Automatic summarizing | On | `AGENTVAN_SUMMARIES=off` or `summaries.auto: false` in `config.json` |
 | Model | `haiku` | `AGENTVAN_SUMMARY_MODEL` or `summaries.model` |
-| Idle time | 15 minutes | `summaries.idleMinutes` |
-| Minimum user messages | 2 | `summaries.minUserMessages` |
 
 The `config.json` file lives under `~/.agentvan` and is optional.
 
