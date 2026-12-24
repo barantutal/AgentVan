@@ -73,6 +73,7 @@ import { isEffort, isModel, isSummaryModel, SettingsError, type Settings } from 
 import { SleepController, SleepError } from './sleep.ts';
 import { type Store, toSessionDTO } from './store.ts';
 import { LaunchError, type TerminalManager } from './terminals.ts';
+import { saveTerminalFile, TERMINAL_FILE_LIMIT } from './terminal-files.ts';
 import { UnifiedSearchService } from './unified-search.ts';
 import { expandHome } from './util.ts';
 
@@ -127,6 +128,9 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
       done(err, undefined);
     }
   });
+
+  // Raw file bytes (terminal file drops).
+  app.addContentTypeParser('application/octet-stream', { parseAs: 'buffer' }, (_req, body, done) => done(null, body));
 
   const allowedHosts = new Set(config.allowedOrigins.map((o) => new URL(o).host));
   const hasToken = (req: FastifyRequest) => {
@@ -433,6 +437,21 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
       return reply.code(500).send({ error: 'Could not launch the terminal.' });
     }
   });
+
+  // Copies a file dropped onto a terminal when the panel can't give the agent a readable path.
+  app.post<{ Querystring: { name?: string } }>(
+    '/api/terminal-files',
+    { bodyLimit: TERMINAL_FILE_LIMIT },
+    async (req, reply) => {
+      if (!Buffer.isBuffer(req.body) || req.body.length === 0) return reply.code(400).send({ error: 'Empty file.' });
+      try {
+        return { path: await saveTerminalFile(config.home, req.query.name, req.body) };
+      } catch (err) {
+        console.error('[terminals] could not save dropped file:', err);
+        return reply.code(500).send({ error: 'Could not save the file.' });
+      }
+    },
+  );
 
   app.delete('/api/terminals/:id', async (req: FastifyRequest<{ Params: { id: string } }>, reply) => {
     if (!TERMINAL_ID.test(req.params.id)) return reply.code(400).send({ error: 'invalid id' });
