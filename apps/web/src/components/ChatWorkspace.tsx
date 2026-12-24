@@ -1,7 +1,16 @@
 import { isShellTerminal, type ChatAgent, type ChatChanges, type ChatCommand, type ChatSummary } from '@agentvan/shared';
 import { useEffect, useState } from 'react';
 import { api, ApiError } from '../api.ts';
-import { agents, chatAgentLabel, defaultModelChoice, splitModelChoices, useAgentModels } from '../chatModels.ts';
+import {
+  agents,
+  chatAgentLabel,
+  chatEffort,
+  defaultModelChoice,
+  effortChoices,
+  effortLabel,
+  splitModelChoices,
+  useAgentModels,
+} from '../chatModels.ts';
 import { chatCostUsd, formatContext, formatCost } from '../format.ts';
 import { useStore } from '../store.ts';
 import { Icon } from './Icon.tsx';
@@ -155,10 +164,12 @@ function Handoff({
   const targets = installed?.filter(a => a !== chat.agent) ?? [];
   const [selected, select] = useState<ChatAgent | undefined>(preferredTarget);
   const [model, setModel] = useState('');
+  const [effort, setEffort] = useState('');
   useEffect(() => {
     if (preferredTarget && preferredTarget !== chat.agent) {
       select(preferredTarget);
       setModel('');
+      setEffort('');
     }
   }, [preferredTarget, chat.agent]);
   const agent = selected ?? targets[0] ?? (chat.agent === 'claude-code' ? 'codex' : 'claude-code');
@@ -167,6 +178,8 @@ function Handoff({
   const models = useAgentModels(agent, visible && available);
   const { primary: primaryModels, legacy: legacyModels } = splitModelChoices(models);
   const defaultModel = defaultModelChoice(models);
+  const efforts = effortChoices(agent, models, model);
+  const activeEffort = chatEffort(efforts, effort);
   const [draft, setDraft] = useState<Awaited<ReturnType<typeof api.chatHandoff>>>();
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
@@ -195,8 +208,8 @@ function Handoff({
   }
   async function send() {
     if (!draft || busy || summarizing) return;
-    const cmd = retry ?? { action: 'create', agent, cwd: chat.cwd, model, text: draft.prompt,
-      turnId: crypto.randomUUID(), from: { id: chat.id, turnId: draft.turnId } };
+    const cmd = retry ?? { action: 'create', agent, cwd: chat.cwd, model, effort: activeEffort || undefined,
+      text: draft.prompt, turnId: crypto.randomUUID(), from: { id: chat.id, turnId: draft.turnId } };
     setBusy(true);
     setError('');
     try {
@@ -219,19 +232,30 @@ function Handoff({
       <Icon name="machines" size={16} />Continue on another machine
     </button>}
     <h3 className="text-sm font-semibold">{available ? 'Hand off to ' + label : 'Continue in a terminal'}</h3>
-    {!!targets.length && <div className="flex gap-2">
-      <select aria-label="Handoff agent" className="min-w-0 flex-1 rounded-md border border-border bg-panel p-2"
-        disabled={busy || summarizing || !!retry} value={agent} onChange={e => { select(e.target.value as ChatAgent); setModel(''); }}>
-        {targets.map(target => <option key={target} value={target}>{agents[target]}</option>)}
-      </select>
-      <select aria-label="Handoff model" className="min-w-0 flex-1 rounded-md border border-border bg-panel p-2"
-        disabled={busy || summarizing || !!retry} value={model} onChange={e => setModel(e.target.value)}>
-        <option value="">{defaultModel ? `Default (${defaultModel.label})` : 'Default model'}</option>
-        {primaryModels.map(m => <option key={m.value} value={m.value}>{m.label}</option>)}
-        {legacyModels.length > 0 && <optgroup label="Older versions">
-          {legacyModels.map(m => <option key={m.value} value={m.value}>{m.label}</option>)}
-        </optgroup>}
-      </select>
+    {!!targets.length && <div className="space-y-2">
+      <div className="flex gap-2">
+        <select aria-label="Handoff agent" className="min-w-0 flex-1 rounded-md border border-border bg-panel p-2"
+          disabled={busy || summarizing || !!retry} value={agent} onChange={e => { select(e.target.value as ChatAgent); setModel(''); setEffort(''); }}>
+          {targets.map(target => <option key={target} value={target}>{agents[target]}</option>)}
+        </select>
+        <select aria-label="Handoff model" className="min-w-0 flex-1 rounded-md border border-border bg-panel p-2"
+          disabled={busy || summarizing || !!retry} value={model} onChange={e => {
+            const next = e.target.value;
+            setModel(next);
+            setEffort(current => chatEffort(effortChoices(agent, models, next), current));
+          }}>
+          <option value="">{defaultModel ? `Default (${defaultModel.label})` : 'Default model'}</option>
+          {primaryModels.map(m => <option key={m.value} value={m.value}>{m.label}</option>)}
+          {legacyModels.length > 0 && <optgroup label="Older versions">
+            {legacyModels.map(m => <option key={m.value} value={m.value}>{m.label}</option>)}
+          </optgroup>}
+        </select>
+      </div>
+      {efforts.length > 0 && <select aria-label="Handoff effort" className="w-full rounded-md border border-border bg-panel p-2"
+        disabled={busy || summarizing || !!retry} value={activeEffort} onChange={e => setEffort(e.target.value)}>
+        <option value="">Default effort</option>
+        {efforts.map(level => <option key={level} value={level}>{effortLabel(level)} effort</option>)}
+      </select>}
     </div>}
     <p className="leading-relaxed text-muted">Start a separate session in this folder. Review the message below and remove sensitive details before sending.</p>
     {running && !retry ? <p>Wait for the current turn to finish.</p>

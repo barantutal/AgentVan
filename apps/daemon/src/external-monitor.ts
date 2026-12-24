@@ -174,7 +174,7 @@ export function classifyAgentProcess(args: string): { agentKind: LaunchAgent; se
   if (bin === 'agy') {
     if (
       hasAny('--version', '-v', '--help', '-h') ||
-      (firstSub && ['acp', 'models', 'mcp', 'plugin', 'plugins', 'login', 'logout'].includes(firstSub))
+      (firstSub && ['acp', 'models', 'usage', 'mcp', 'plugin', 'plugins', 'login', 'logout'].includes(firstSub))
     ) {
       return null;
     }

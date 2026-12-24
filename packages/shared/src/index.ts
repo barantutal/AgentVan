@@ -1343,6 +1343,18 @@ export interface UsageWindow {
   resetsAt: number;
 }
 
+export interface AntigravityUsageLimit {
+  group: string;
+  minutes: number;
+  remainingPct: number;
+  resetsAt?: number;
+}
+
+export interface AntigravityUsageReport {
+  limits: AntigravityUsageLimit[];
+  partial?: boolean;
+}
+
 export interface ProviderUsage {
   agent: 'claude-code' | 'codex';
   reportedAt: number;

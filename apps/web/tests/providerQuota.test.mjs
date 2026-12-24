@@ -1,0 +1,236 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import {
+  buildQuotaSnapshot,
+  emptyProviderQuotaState,
+  formatQuotaStatusText,
+  formatRemainingPct,
+  formatResetTime,
+  normalizeProviderLimits,
+  PROVIDER_QUOTA_SLOTS,
+  QUOTA_STALE_MS,
+  quotaTone,
+  selectLimitingQuota,
+} from '../src/providerQuota.ts';
+
+const NOW = Date.parse('2026-12-24T12:00:00Z');
+const IN_1H = NOW + 60 * 60_000;
+const IN_2D = NOW + 2 * 24 * 60 * 60_000;
+
+test('ring slot order stays fixed clockwise starting at 12 o clock', () => {
+  assert.deepEqual(
+    PROVIDER_QUOTA_SLOTS.map((s) => [s.agent, s.position, s.rotation]),
+    [
+      ['codex', 'Top', 0],
+      ['antigravity', 'Lower right', 120],
+      ['claude-code', 'Lower left', 240],
+    ],
+  );
+});
+
+test('color thresholds and percentage formatting cover exact boundaries', () => {
+  assert.equal(quotaTone(0), 'critical');
+  assert.equal(formatRemainingPct(0), '0% left');
+  assert.equal(formatQuotaStatusText(0), 'Limit reached');
+
+  assert.equal(quotaTone(0.5), 'critical');
+  assert.equal(formatRemainingPct(0.5), '<1% left');
+  assert.equal(formatQuotaStatusText(0.5), 'Critical');
+
+  assert.equal(quotaTone(10), 'critical');
+  assert.equal(formatRemainingPct(10), '10% left');
+  assert.equal(formatQuotaStatusText(10), 'Critical');
+
+  assert.equal(quotaTone(10.1), 'low');
+  assert.equal(formatRemainingPct(10.1), '10.1% left');
+  assert.equal(formatQuotaStatusText(10.1), 'Low');
+
+  assert.equal(quotaTone(10.04), 'low');
+  assert.equal(formatRemainingPct(10.04), '10.04% left');
+
+  assert.equal(quotaTone(30), 'low');
+  assert.equal(formatRemainingPct(30), '30% left');
+  assert.equal(formatQuotaStatusText(30), 'Low');
+
+  assert.equal(quotaTone(30.1), 'available');
+  assert.equal(formatRemainingPct(30.1), '30.1% left');
+  assert.equal(formatQuotaStatusText(30.1), 'Available');
+
+  assert.equal(quotaTone(30.04), 'available');
+  assert.equal(formatRemainingPct(30.04), '30.04% left');
+
+  assert.equal(quotaTone(100), 'available');
+  assert.equal(formatRemainingPct(100), '100% left');
+  assert.equal(formatQuotaStatusText(100), 'Available');
+
+  assert.equal(quotaTone(null), 'unavailable');
+});
+
+test('normalization converts used percentages, drops expired windows and preserves partial coverage', () => {
+  const codex = normalizeProviderLimits(
+    'codex',
+    {
+      windows: [
+        { minutes: 300, used: 18, resetsAt: IN_1H },
+        { minutes: 10080, used: 94, resetsAt: IN_2D },
+        { minutes: 300, used: 50, resetsAt: NOW - 1000 }, // expired -> dropped, not partial
+      ],
+    },
+    NOW,
+  );
+  assert.equal(codex.partial, false);
+  assert.deepEqual(codex.limits, [
+    { minutes: 300, remainingPct: 82, resetsAt: IN_1H },
+    { minutes: 10080, remainingPct: 6, resetsAt: IN_2D },
+  ]);
+
+  const codexInvalid = normalizeProviderLimits(
+    'codex',
+    {
+      windows: [
+        { minutes: 300, used: 20, resetsAt: IN_1H },
+        { minutes: 300, used: Number.NaN, resetsAt: IN_1H },
+      ],
+    },
+    NOW,
+  );
+  assert.equal(codexInvalid.partial, true);
+  assert.equal(codexInvalid.limits.length, 1);
+
+  const agy = normalizeProviderLimits(
+    'antigravity',
+    {
+      partial: true,
+      limits: [
+        { group: 'Group A', minutes: 300, remainingPct: 24, resetsAt: IN_1H },
+        { group: 'Group B', minutes: 10080, remainingPct: 100 },
+        { group: 'Expired Group', minutes: 300, remainingPct: 0, resetsAt: NOW },
+      ],
+    },
+    NOW,
+  );
+  assert.equal(agy.partial, true);
+  assert.deepEqual(agy.limits, [
+    { group: 'Group A', minutes: 300, remainingPct: 24, resetsAt: IN_1H },
+    { group: 'Group B', minutes: 10080, remainingPct: 100 },
+  ]);
+  assert.equal(formatResetTime(undefined, NOW), 'Reset unknown');
+});
+
+test('selectLimitingQuota picks minimum remaining pct and breaks ties by shorter window then group label', () => {
+  // 82% 5h vs 6% weekly -> 6% weekly wins.
+  const weeklyWins = selectLimitingQuota(
+    [
+      { minutes: 300, remainingPct: 82, resetsAt: IN_1H },
+      { minutes: 10080, remainingPct: 6, resetsAt: IN_2D },
+    ],
+    NOW,
+  );
+  assert.equal(weeklyWins.limiting?.minutes, 10080);
+  assert.equal(weeklyWins.limiting?.remainingPct, 6);
+
+  // Ties: shorter duration wins, then alphabetical group label.
+  const tied = selectLimitingQuota(
+    [
+      { group: 'Group B', minutes: 10080, remainingPct: 20, resetsAt: IN_2D },
+      { group: 'Group B', minutes: 300, remainingPct: 20, resetsAt: IN_1H },
+      { group: 'Group A', minutes: 300, remainingPct: 20, resetsAt: IN_1H },
+    ],
+    NOW,
+  );
+  assert.equal(tied.limiting?.group, 'Group A');
+  assert.equal(tied.limiting?.minutes, 300);
+  assert.equal(tied.active.length, 3);
+
+  // Expired limiting window is dropped and recomputed from remaining active windows.
+  const afterReset = selectLimitingQuota(
+    [
+      { group: 'Group A', minutes: 300, remainingPct: 2, resetsAt: NOW },
+      { group: 'Group B', minutes: 10080, remainingPct: 80, resetsAt: IN_2D },
+    ],
+    NOW,
+  );
+  assert.equal(afterReset.limiting?.group, 'Group B');
+  assert.equal(afterReset.limiting?.remainingPct, 80);
+});
+
+test('buildQuotaSnapshot handles all-gray states, partial results, stale expiry and shared check times', () => {
+  // Disconnected -> all gray Offline.
+  const offline = buildQuotaSnapshot(emptyProviderQuotaState(), {
+    connected: false,
+    discoveryReady: false,
+    now: NOW,
+  });
+  assert.deepEqual(
+    offline.slots.map((s) => [s.tone, s.statusText]),
+    [
+      ['unavailable', 'Offline'],
+      ['unavailable', 'Offline'],
+      ['unavailable', 'Offline'],
+    ],
+  );
+  assert.equal(offline.sharedCheckedAt, null);
+
+  // Connected, mixed results with one missing CLI, one partial Antigravity group and one red Claude window.
+  const state = emptyProviderQuotaState();
+  state.codex = {
+    installed: false,
+    loading: false,
+    observation: null,
+    error: null,
+    lastAttemptAt: null,
+  };
+  state.antigravity = {
+    installed: true,
+    loading: false,
+    observation: {
+      limits: [
+        { group: 'Group A', minutes: 300, remainingPct: 24 },
+        { group: 'Group B', minutes: 10080, remainingPct: 80, resetsAt: IN_2D },
+      ],
+      partial: true,
+      fetchedAt: NOW - 5_000,
+      cycleId: 1,
+    },
+    error: null,
+    lastAttemptAt: NOW - 5_000,
+  };
+  state['claude-code'] = {
+    installed: true,
+    loading: false,
+    observation: {
+      limits: [{ minutes: 300, remainingPct: 6, resetsAt: IN_1H }],
+      partial: false,
+      fetchedAt: NOW - 3_000,
+      cycleId: 1,
+    },
+    error: null,
+    lastAttemptAt: NOW - 3_000,
+  };
+
+  const snap = buildQuotaSnapshot(state, { connected: true, discoveryReady: true, now: NOW });
+  assert.equal(snap.slots[0].agent, 'codex');
+  assert.equal(snap.slots[0].tone, 'unavailable');
+  assert.equal(snap.slots[0].statusText, 'Not installed');
+  assert.equal(snap.slots[1].tone, 'low');
+  assert.equal(snap.slots[1].percentText, '24% left');
+  assert.equal(snap.slots[1].detailText, 'Group A · 5h');
+  assert.equal(snap.slots[1].resetText, 'Reset unknown');
+  assert.equal(snap.slots[1].partial, true);
+  assert.equal(snap.slots[1].limits.length, 2);
+  assert.equal(snap.slots[2].tone, 'critical');
+  assert.equal(snap.slots[2].percentText, '6% left');
+  assert.equal(snap.sharedCheckedAt, NOW - 3_000);
+  assert.equal(snap.summaryText, 'Codex not installed · Antigravity 24% left · Claude 6% left');
+
+  // At 10 minutes after fetchedAt, even unknown-reset Antigravity turns gray (Stale).
+  const staleSnap = buildQuotaSnapshot(state, {
+    connected: true,
+    discoveryReady: true,
+    now: NOW - 5_000 + QUOTA_STALE_MS,
+  });
+  assert.equal(staleSnap.slots[1].tone, 'unavailable');
+  assert.equal(staleSnap.slots[1].statusText, 'Stale');
+  assert.equal(staleSnap.slots[1].stale, true);
+  assert.equal(staleSnap.sharedCheckedAt, null);
+});

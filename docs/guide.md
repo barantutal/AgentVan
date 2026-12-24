@@ -94,6 +94,18 @@ npm run desktop:dist:linux  # Package Linux x64 (.deb and .tar.gz in apps/deskto
 - **macOS signing:** Official GitHub Releases are Developer ID signed and Apple notarized. Local builds without a Developer ID certificate automatically fall back to ad-hoc signing (`apps/desktop/scripts/adhoc-sign.cjs`); if you transfer an unsigned local build to another Mac, allow it via **System Settings → Privacy & Security → Open Anyway** or run `xattr -dr com.apple.quarantine AgentVan.app`.
 - **Automatic updates (macOS, Desktop 1.3.0+):** Signed macOS releases from GitHub Releases automatically check for stable updates 30 seconds after launch and every 6 hours, download in the background, and check for active chats/approvals/orchestrations before restarting. Manage preferences in **Settings → Updates** or via **AgentVan → Check for Updates…**. If you use Desktop 1.2.1 or earlier, install 1.3.0 manually once from GitHub Releases. Homebrew users continue to upgrade through Homebrew. See [Desktop Auto Update](21-desktop-auto-update.md).
 
+### Provider limits ring
+
+In the desktop and web left rail, the circular three-part indicator directly above **Keyboard shortcuts** (`?`) shows the lowest remaining quota reported by your local CLIs on this computer:
+
+- **Top:** Codex
+- **Lower right:** Antigravity
+- **Lower left:** Claude
+
+Each arc uses green above 30% remaining, orange above 10% through 30%, red at 10% and below, and gray when a CLI is not installed, unavailable, offline, or its reading is older than ten minutes. Hover or focus the icon for a text summary, or click it to open **Provider limits** with the enlarged ring, limiting window or Antigravity model group, local reset times, **Refresh**, and an expandable **All limits** breakdown.
+
+Readings refresh every five minutes while the window is visible (and on opening or returning to the window if at least one minute old). Checking invokes local provider CLIs (`codex`, `claude`, and `agy usage --json`), which may contact their services. Older or incompatible CLI versions fall back to gray. See [docs/23-provider-quota-ring.md](23-provider-quota-ring.md).
+
 ### macOS menu bar
 
 Launch AgentVan Desktop once and close its window. The menu bar stays available until you quit with **⌘Q**. For example, **▶ 3  ! 2** means three jobs are running and two need your input.
@@ -203,6 +215,7 @@ Open **Chats** to return to the last conversation you opened on this device. If 
 - **Full access** requires a separate confirmation. Codex can run commands outside the sandbox, change files and use the network without prompts. This mode lasts one turn and returns to **Supervised** before any queued message. Other modes persist for follow-ups.
 - **Project permissions** (sliders beside the permission mode) sets the default for new chats with this agent in the selected folder. Choose **App default** to reset it. Existing conversations keep their mode.
 - **Always allow in project** appears for eligible single-file edits and a limited set of exact Codex commands. Confirm only in trusted projects. Saved commands can run outside the sandbox even if scripts change. Use **Project permissions → Revoke** to require review again.
+- **Suggest agent** appears beside the model picker in plain, local, text-only new chats after you enter a draft. Click it to check installed Chat agents, advertised reasoning effort levels and current Claude Code / Codex usage windows without sending your prompt, project path or files in the lookup. Review the rationale, optionally override the detected task type without another lookup, then choose **Apply** to update the draft selection (preserving your draft text, read-only mode, permissions and tool profile) or **Keep current**. **Send** remains a separate action. See [Smart Agent Routing](22-smart-agent-routing.md).
 - **Fable** uses Claude Code's `fable` model alias. Access depends on the local Claude account.
 
 **Continue a session in Chat.** Select an agent terminal or History entry, then click **Continue in chat** in the header. Existing chats reopen directly. For eligible Claude Code and Codex sessions, review recent messages and send a follow-up to create an independent copy with native history in the same folder. The original session remains available. **Reopen last chat** returns to a previous continuation.
@@ -554,6 +567,8 @@ Overall roadmap and architectural overview: [PLAN.md](../PLAN.md).
 | [docs/19-chat-release.md](19-chat-release.md) | Phase 5 session defaults, upgrade, rollback and release checks |
 | [docs/20-mobile-apps.md](20-mobile-apps.md) | iOS and Android builds, QR pairing, dictation, widgets and offline delivery |
 | [docs/21-desktop-auto-update.md](21-desktop-auto-update.md) | macOS Desktop auto-updates, active-session safety, Homebrew handling, privacy, and release pipeline |
+| [docs/22-smart-agent-routing.md](22-smart-agent-routing.md) | Task and usage-aware agent and model suggestions before the first Chat message |
+| [docs/23-provider-quota-ring.md](23-provider-quota-ring.md) | Three-part provider quota ring in the desktop and web sidebar |
 
 ---
 

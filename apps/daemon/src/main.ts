@@ -212,7 +212,7 @@ async function main() {
     }
   });
   const app = await buildServer({
-    chatBins: { codex: detectedCodex.bin, 'claude-code': detected.bin },
+    chatBins: { codex: detectedCodex.bin, 'claude-code': detected.bin, antigravity: detectedAntigravity.bin },
     activity,
     chats,
     devices,

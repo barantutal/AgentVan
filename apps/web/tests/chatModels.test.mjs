@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
+  chatEffort,
   defaultModelChoice,
   effortChoices,
+  effortLabel,
   findModelChoice,
   modelMatchesQuery,
   splitModelChoices,
@@ -43,4 +45,13 @@ test('modelMatchesQuery finds older versions by label, value, or resolvedModel',
   assert.deepEqual(matches.map(m => m.label), ['Opus 5.5']);
   const byResolved = CLAUDE_MODELS.filter(m => modelMatchesQuery(m, 'claude-opus-5-6'));
   assert.deepEqual(byResolved.map(m => m.label), ['Opus 5.6']);
+});
+
+test('chatEffort keeps supported effort across model changes and clears unsupported ones', () => {
+  assert.equal(chatEffort(effortChoices('claude-code', CLAUDE_MODELS, 'sonnet'), 'xhigh'), 'xhigh');
+  assert.equal(chatEffort(effortChoices('claude-code', CLAUDE_MODELS, 'claude-opus-4-6'), 'xhigh'), '');
+  assert.equal(chatEffort(effortChoices('claude-code', CLAUDE_MODELS, 'claude-opus-4-6'), 'high'), 'high');
+  assert.equal(chatEffort(effortChoices('claude-code', CLAUDE_MODELS, 'claude-haiku-4-5-20251001'), 'high'), '');
+  assert.equal(effortLabel('xhigh'), 'Extra high');
+  assert.equal(effortLabel('minimal'), 'Minimal');
 });
