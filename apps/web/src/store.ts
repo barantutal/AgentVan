@@ -429,7 +429,13 @@ export const useStore = create<State>((set, get) => ({
     });
   },
   setRoutesProject(routesProject) {
-    set({ routesProject });
+    set((state) => ({
+      routesProject,
+      active:
+        state.active?.kind === 'routes'
+          ? { ...state.active, id: routesProject ?? '', project: routesProject ?? undefined }
+          : state.active,
+    }));
   },
   openRoutes(projectKey) {
     const state = get();

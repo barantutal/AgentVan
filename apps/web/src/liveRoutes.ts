@@ -496,6 +496,20 @@ export function filterProjectRoutes(routes: readonly RouteItem[], projectKey: st
 }
 
 /**
+ * Resolves which project key should be displayed in Live Routes:
+ * honors explicit ALL_PROJECTS_KEY, matches normalized project keys, or falls back to the top project.
+ */
+export function resolveActiveRoutesProject(
+  preferredProject: string | null | undefined,
+  projects: readonly RouteProjectGroup[],
+): string {
+  if (preferredProject === ALL_PROJECTS_KEY) return ALL_PROJECTS_KEY;
+  const normalized = normalizeProjectKey(preferredProject);
+  if (normalized && projects.some((p) => p.key === normalized)) return normalized;
+  return projects[0]?.key ?? ALL_PROJECTS_KEY;
+}
+
+/**
  * Keeps the map readable at 4-6 rows: after 6, collapses non-pending rows while keeping
  * every pending decision visible (and also keeping the currently selected row visible).
  */
@@ -767,8 +781,8 @@ export function writeProjectMode(
   projectKey: string,
   mode: WorkspaceMode,
 ): Record<string, WorkspaceMode> {
-  const key = normalizeProjectKey(projectKey) || ALL_PROJECTS_KEY;
-  if (current[key] === mode) return current;
+  const key = normalizeProjectKey(projectKey);
+  if (!key || key === ALL_PROJECTS_KEY || current[key] === mode) return current;
   const next = { ...current, [key]: mode };
   try {
     localStorage.setItem(PROJECT_MODES_KEY, JSON.stringify(next));

@@ -10,8 +10,10 @@ import {
   pendingQueueInfo,
   pickInitialRouteId,
   reconcileRouteSelection,
+  resolveActiveRoutesProject,
   resolveProjectMode,
   summarizeChatTurns,
+  writeProjectMode,
 } from '../src/liveRoutes.ts';
 
 function makeChat(overrides = {}) {
@@ -255,11 +257,11 @@ test('summarizeChatTurns counts verified events and extracts latest command/mess
   assert.equal(summary.latestMessage, 'All 8 payment tests passed.');
 });
 
-test('filterProjectRoutes and resolveProjectMode handle project scoping and fallback', () => {
-  const { routes } = collectLiveRoutes({
+test('filterProjectRoutes, resolveActiveRoutesProject, and writeProjectMode handle project switching cleanly', () => {
+  const { routes, projects } = collectLiveRoutes({
     chats: {
-      a: makeChat({ id: 'a', cwd: '/dev/alpha' }),
-      b: makeChat({ id: 'b', cwd: '/dev/beta' }),
+      a: makeChat({ id: 'a', cwd: '/dev/alpha', updatedAt: '2026-12-24T10:05:00.000Z' }),
+      b: makeChat({ id: 'b', cwd: '/dev/beta', updatedAt: '2026-12-24T10:01:00.000Z' }),
     },
     terminals: {},
     tabOrder: [],
@@ -269,6 +271,48 @@ test('filterProjectRoutes and resolveProjectMode handle project scoping and fall
   });
   assert.equal(filterProjectRoutes(routes, ALL_PROJECTS_KEY).length, 2);
   assert.equal(filterProjectRoutes(routes, '/dev/alpha').length, 1);
-  assert.equal(resolveProjectMode({ '/dev/alpha': 'routes' }, '/dev/alpha/', 'tabs'), 'routes');
-  assert.equal(resolveProjectMode({ '/dev/alpha': 'routes' }, '/dev/beta', 'tabs'), 'tabs');
+  assert.equal(filterProjectRoutes(routes, '/dev/beta').length, 1);
+
+  assert.equal(resolveActiveRoutesProject(ALL_PROJECTS_KEY, projects), ALL_PROJECTS_KEY);
+  assert.equal(resolveActiveRoutesProject('/dev/beta/', projects), '/dev/beta');
+  assert.equal(resolveActiveRoutesProject('/dev/nonexistent', projects), '/dev/alpha');
+  assert.equal(resolveActiveRoutesProject(null, projects), '/dev/alpha');
+
+  const modes = writeProjectMode({}, '/dev/alpha/', 'routes');
+  assert.equal(resolveProjectMode(modes, '/dev/alpha', 'tabs'), 'routes');
+  assert.equal(resolveProjectMode(modes, '/dev/beta', 'tabs'), 'tabs');
+  // ALL_PROJECTS_KEY is a cross-project filter and should not be persisted as a project directory.
+  assert.equal(writeProjectMode(modes, ALL_PROJECTS_KEY, 'routes'), modes);
+});
+
+test('partitionVisibleRoutes supports incremental page expansion for large projects', () => {
+  const chats = {};
+  for (let i = 0; i < 20; i++) {
+    chats[`c${i}`] = makeChat({
+      id: `c${i}`,
+      title: `Task ${i}`,
+      status: i === 0 ? 'approval' : 'ready',
+      updatedAt: `2026-12-24T10:${String(i).padStart(2, '0')}:00.000Z`,
+    });
+  }
+  const { routes } = collectLiveRoutes({
+    chats,
+    terminals: {},
+    tabOrder: [],
+    sessions: {},
+    removedHistory: new Set(),
+    orchestrationRuns: {},
+  });
+
+  const page1 = partitionVisibleRoutes(routes, false, 'chat:c0', 6);
+  assert.equal(page1.visible.length, 6);
+  assert.equal(page1.collapsed.length, 14);
+
+  const page2 = partitionVisibleRoutes(routes, false, 'chat:c0', 14);
+  assert.equal(page2.visible.length, 14);
+  assert.equal(page2.collapsed.length, 6);
+
+  const page3 = partitionVisibleRoutes(routes, false, 'chat:c0', 22);
+  assert.equal(page3.visible.length, 20);
+  assert.equal(page3.collapsed.length, 0);
 });

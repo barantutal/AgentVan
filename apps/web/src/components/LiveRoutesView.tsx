@@ -4,14 +4,15 @@ import { api, ApiError, wsUrl } from '../api.ts';
 import { relativeTime } from '../format.ts';
 import {
   ALL_PROJECTS_KEY,
+  MAX_VISIBLE_ROUTES,
   collectLiveRoutes,
   computeRouteTracks,
   describeChatRequest,
   filterProjectRoutes,
-  normalizeProjectKey,
   partitionVisibleRoutes,
   pendingQueueInfo,
   reconcileRouteSelection,
+  resolveActiveRoutesProject,
   routeStationMark,
   summarizeChatTurns,
   type RouteItem,
@@ -424,12 +425,10 @@ export function LiveRoutesView({
   );
 
   // Choose an active project key cleanly: preferredProject if valid (or ALL_PROJECTS_KEY), else top project.
-  const activeProjectKey = useMemo(() => {
-    if (preferredProject === ALL_PROJECTS_KEY) return ALL_PROJECTS_KEY;
-    const normalized = normalizeProjectKey(preferredProject);
-    if (normalized && projects.some((p) => p.key === normalized)) return normalized;
-    return projects[0]?.key ?? ALL_PROJECTS_KEY;
-  }, [preferredProject, projects]);
+  const activeProjectKey = useMemo(
+    () => resolveActiveRoutesProject(preferredProject, projects),
+    [preferredProject, projects],
+  );
 
   const projectRoutes = useMemo(
     () => filterProjectRoutes(allRoutes, activeProjectKey),
@@ -437,9 +436,14 @@ export function LiveRoutesView({
   );
 
   const [selectedId, setSelectedId] = useState<string | null>(null);
-  const [expanded, setExpanded] = useState(false);
+  const [visibleLimit, setVisibleLimit] = useState(MAX_VISIBLE_ROUTES);
   const [detailTab, setDetailTab] = useState<'request' | 'diff'>('request');
   const [traceSeq, setTraceSeq] = useState(0);
+
+  useEffect(() => {
+    setVisibleLimit(MAX_VISIBLE_ROUTES);
+    setDetailTab('request');
+  }, [activeProjectKey]);
 
   // Reconcile selection under the Single-Focus rule (never steal selection when a new approval arrives).
   const resolvedSelectedId = useMemo(
@@ -460,8 +464,8 @@ export function LiveRoutesView({
   );
 
   const { visible: visibleRoutes, collapsed: collapsedRoutes } = useMemo(
-    () => partitionVisibleRoutes(projectRoutes, expanded, resolvedSelectedId),
-    [projectRoutes, expanded, resolvedSelectedId],
+    () => partitionVisibleRoutes(projectRoutes, false, resolvedSelectedId, visibleLimit),
+    [projectRoutes, resolvedSelectedId, visibleLimit],
   );
 
   const queue = useMemo(
@@ -934,20 +938,31 @@ export function LiveRoutesView({
                   </div>
                 </div>
 
-                {(collapsedRoutes.length > 0 || expanded) && projectRoutes.length > 6 && (
-                  <div className="av-routes-collapse-row">
-                    <button
-                      type="button"
-                      className="av-routes-btn px-3 py-1.5 text-xs"
-                      aria-expanded={expanded}
-                      onClick={() => setExpanded((v) => !v)}
-                    >
-                      {expanded
-                        ? 'Show fewer agents'
-                        : `Show ${collapsedRoutes.length} more ${collapsedRoutes.length === 1 ? 'agent' : 'agents'}`}
-                    </button>
-                  </div>
-                )}
+                {(collapsedRoutes.length > 0 || visibleLimit > MAX_VISIBLE_ROUTES) &&
+                  projectRoutes.length > MAX_VISIBLE_ROUTES && (
+                    <div className="av-routes-collapse-row gap-2">
+                      {collapsedRoutes.length > 0 && (
+                        <button
+                          type="button"
+                          className="av-routes-btn px-3 py-1.5 text-xs"
+                          onClick={() => setVisibleLimit((n) => n + 8)}
+                        >
+                          {collapsedRoutes.length <= 8
+                            ? `Show ${collapsedRoutes.length} more ${collapsedRoutes.length === 1 ? 'agent' : 'agents'}`
+                            : `Show 8 more (${collapsedRoutes.length} hidden)`}
+                        </button>
+                      )}
+                      {visibleLimit > MAX_VISIBLE_ROUTES && (
+                        <button
+                          type="button"
+                          className="av-routes-btn px-3 py-1.5 text-xs"
+                          onClick={() => setVisibleLimit(MAX_VISIBLE_ROUTES)}
+                        >
+                          Show fewer
+                        </button>
+                      )}
+                    </div>
+                  )}
               </>
             )}
 

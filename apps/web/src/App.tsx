@@ -430,11 +430,12 @@ function Workspace() {
   };
 
   const currentProjectKey = useMemo(() => {
+    if ((mode === 'routes' || active?.kind === 'routes') && routesProject) return routesProject;
     if (activeTerminal) return normalizeProjectKey(activeTerminal.cwd);
     if (active?.kind === 'routes' && active.project) return normalizeProjectKey(active.project);
     if (routesProject) return routesProject;
     return undefined;
-  }, [activeTerminal, active, routesProject]);
+  }, [mode, activeTerminal, active, routesProject]);
 
   const routesAttentionCount = useMemo(() => {
     let count = 0;
@@ -616,7 +617,7 @@ function Workspace() {
     />
   ) : active?.kind === 'routes' ? (
     <LiveRoutesView
-      preferredProject={active.project ?? routesProject}
+      preferredProject={routesProject ?? active.project ?? null}
       onSelectProject={setRoutesProject}
       onOpenTerminal={openRouteTerminal}
       onOpenChat={openRouteChat}
