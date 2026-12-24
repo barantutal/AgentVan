@@ -78,6 +78,7 @@ export type DesktopUpdatePreferencesPatch = Partial<Pick<DesktopUpdatePreference
 export interface DesktopUpdateBridge {
   getStatus(): Promise<DesktopUpdateStatus>;
   checkForUpdates(): Promise<DesktopUpdateStatus>;
+  notifyOnline?(): Promise<DesktopUpdateStatus>;
   downloadUpdate(): Promise<DesktopUpdateStatus>;
   installUpdate(): Promise<{ ok: boolean; error?: string }>;
   postponeUpdate(): Promise<DesktopUpdateStatus>;
@@ -326,9 +327,14 @@ export const useUpdateStore = create<UpdateStoreState>((set, get) => ({
     const offOpen = bridge.onOpenSettings?.((tab) => {
       useStore.getState().setSettingsTab(tab);
     });
+    const onOnline = () => {
+      void bridge.notifyOnline?.().catch(() => {});
+    };
+    window.addEventListener('online', onOnline);
     return () => {
       offStatus();
       offOpen?.();
+      window.removeEventListener('online', onOnline);
     };
   },
 

@@ -117,13 +117,16 @@ export function savePreferences(filePath, prefs) {
  */
 export function classifyUpdateError(err, opts = {}) {
   const rawMessage = err instanceof Error ? err.message : String(err ?? '');
+  // GitHubProvider embeds the full Atom XML after `\nXML:\n` in feed parse errors; strip it so
+  // words inside release notes (e.g. "offline") never misclassify the actual failure.
+  const messageWithoutXml = rawMessage.split(/\r?\nXML:\r?\n/i)[0] ?? rawMessage;
   const code = /** @type {any} */ (err)?.code ?? '';
   const statusCode = /** @type {any} */ (err)?.statusCode;
-  const combined = `${code} ${rawMessage}`.toLowerCase();
+  const combined = `${code} ${messageWithoutXml}`.toLowerCase();
 
+  // Check explicit network/DNS error codes first (even when wrapped by GitHubProvider).
   if (
-    opts.isOnline?.() === false ||
-    /err_internet_disconnected|enotfound|eai_again|enetunreach|ehostunreach|network is unreachable|offline/.test(
+    /err_internet_disconnected|err_network_changed|err_name_not_resolved|err_address_unreachable|enotfound|eai_again|enetunreach|ehostunreach|network is unreachable/.test(
       combined,
     )
   ) {
@@ -133,7 +136,7 @@ export function classifyUpdateError(err, opts = {}) {
     };
   }
 
-  if (statusCode === 429 || (statusCode === 403 && /rate.?limit/i.test(combined)) || /rate.?limit|429/.test(combined)) {
+  if (statusCode === 429 || (statusCode === 403 && /rate.?limit/i.test(combined)) || /rate.?limit|\b429\b/.test(combined)) {
     return {
       code: 'rate-limit',
       message: 'GitHub rate limit reached. Please wait a few minutes and try again.',
@@ -166,7 +169,7 @@ export function classifyUpdateError(err, opts = {}) {
   }
 
   if (
-    /econnreset|etimedout|epipe|aborted|premature close|socket hang up|download.*interrupt|timeout/.test(
+    /econnreset|etimedout|epipe|aborted|premature close|socket hang up|download.*interrupt|timeout|err_connection_reset|err_connection_timed_out|err_timed_out/.test(
       combined,
     )
   ) {
@@ -178,11 +181,20 @@ export function classifyUpdateError(err, opts = {}) {
 
   if (
     (typeof statusCode === 'number' && statusCode >= 500) ||
-    /50[0234]|github|err_updater_latest_version_not_found|service unavailable|bad gateway/.test(combined)
+    /\b50[0234]\b|github|err_updater_latest_version_not_found|service unavailable|bad gateway/.test(combined)
   ) {
     return {
       code: 'github-unavailable',
       message: 'Could not reach GitHub Releases right now. Please try again later.',
+    };
+  }
+
+  // Only consult net.isOnline() as a last-resort hint when the error had no more specific cause,
+  // because Chromium's network status can falsely report offline on macOS after sleep or VPN changes.
+  if (opts.isOnline?.() === false) {
+    return {
+      code: 'offline',
+      message: 'No internet connection. Connect to the internet and try again.',
     };
   }
 
@@ -529,17 +541,9 @@ export function createUpdateController(opts) {
     if (activeDownload) return getStatus();
 
     const run = (async () => {
-      if (!isOnline()) {
-        lastCheckedAt = now().toISOString();
-        error = {
-          code: 'offline',
-          message: 'No internet connection. AgentVan will check again when you are back online.',
-        };
-        state = downloadedVersion ? (preferences.postponedVersion === downloadedVersion ? 'postponed' : 'downloaded') : 'offline';
-        emit();
-        return getStatus();
-      }
-
+      // Never short-circuit on `isOnline()`: Electron's `net.isOnline()` can falsely report offline
+      // on macOS after sleep/wake or with VPN/virtual interfaces. Attempt the actual request instead;
+      // real offline failures are classified cleanly by `classifyUpdateError`.
       // If an update is already downloaded and this is a background check, keep ready state unless manual.
       const hadDownloaded = downloadedVersion;
       const prevState = state;
@@ -635,17 +639,6 @@ export function createUpdateController(opts) {
     if (state !== 'available' && !(state === 'error' && latestVersion)) return getStatus();
 
     const run = (async () => {
-      if (!isOnline()) {
-        error = {
-          code: 'offline',
-          message: 'No internet connection. Download will resume when you retry online.',
-        };
-        state = 'offline';
-        progress = null;
-        emit();
-        return getStatus();
-      }
-
       state = 'downloading';
       error = null;
       progress = { percent: 0, bytesPerSecond: 0, transferred: 0, total: 0 };
@@ -786,6 +779,17 @@ export function createUpdateController(opts) {
     }
   }
 
+  /**
+   * Re-checks for updates when connectivity recovers (e.g. after wake from sleep or browser `online` event),
+   * only if the controller is currently stuck in the `offline` state and automatic checks are enabled.
+   * @returns {Promise<UpdateStatus>}
+   */
+  async function retryIfOffline() {
+    if (disposed || !environment.eligible || !updater) return getStatus();
+    if (state !== 'offline' || !preferences.autoCheck) return getStatus();
+    return checkForUpdates({ manual: false });
+  }
+
   /** @param {(status: UpdateStatus) => void} listener */
   function onStatusChanged(listener) {
     listeners.add(listener);
@@ -807,6 +811,7 @@ export function createUpdateController(opts) {
     getPreferences,
     setPreferences,
     checkForUpdates,
+    retryIfOffline,
     downloadUpdate,
     postponeUpdate,
     installUpdate,

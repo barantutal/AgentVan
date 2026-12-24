@@ -8,7 +8,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, net, safeStorage, session, shell } from 'electron';
+import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, net, powerMonitor, safeStorage, session, shell } from 'electron';
 import { machineClient } from './machines.js';
 import { checkDependencies } from './dependencies.js';
 import { daemonEnv } from './environment.js';
@@ -44,6 +44,8 @@ let shutdownInProgress = false;
 let base = '';
 /** @type {ReturnType<typeof createUpdateController> | null} */
 let updateController = null;
+/** @type {ReturnType<typeof setTimeout> | null} */
+let resumeUpdateRetryTimer = null;
 /** @type {string | null} */
 let pendingSettingsTab = null;
 
@@ -475,6 +477,10 @@ async function initUpdates() {
     assertTrustedPanelSender(event);
     return updateController?.checkForUpdates({ manual: true });
   });
+  ipcMain.handle('agentvan:updates:notifyOnline', (event) => {
+    assertTrustedPanelSender(event);
+    return updateController?.retryIfOffline();
+  });
   ipcMain.handle('agentvan:updates:download', (event) => {
     assertTrustedPanelSender(event);
     return updateController?.downloadUpdate();
@@ -502,6 +508,18 @@ async function initUpdates() {
     if (!isTrustedReleaseUrl(target)) return false;
     void shell.openExternal(target);
     return true;
+  });
+
+  // Recover automatically if a background check hit `offline` right after waking from sleep.
+  powerMonitor.on('resume', () => {
+    if (resumeUpdateRetryTimer !== null) {
+      clearTimeout(resumeUpdateRetryTimer);
+    }
+    resumeUpdateRetryTimer = setTimeout(() => {
+      resumeUpdateRetryTimer = null;
+      if (!quitting) void updateController?.retryIfOffline();
+    }, 10_000);
+    resumeUpdateRetryTimer.unref?.();
   });
 
   // Never block startup on update checks; schedules a 30s initial check and 6h interval.
@@ -778,6 +796,10 @@ async function handleQuitWithPendingUpdate() {
 
 app.on('before-quit', (event) => {
   if (shutdownInProgress) return;
+  if (resumeUpdateRetryTimer !== null) {
+    clearTimeout(resumeUpdateRetryTimer);
+    resumeUpdateRetryTimer = null;
+  }
 
   if (updateController?.hasReadyInstallOnQuit()) {
     event.preventDefault();
