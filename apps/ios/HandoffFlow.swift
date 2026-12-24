@@ -1,6 +1,29 @@
 import Foundation
 import Observation
 
+extension URL {
+    var machineName: String { (host ?? "") + (port.map { ":" + String($0) } ?? "") }
+}
+
+// WebKit may have no cookies available just after switching machines. Retry only
+// the local lookup, never a request that might already have applied edits.
+@MainActor
+enum MachineSession {
+    static func cookie(for url: URL, read: () async -> [HTTPCookie]) async throws -> HTTPCookie {
+        for delay in [0, 150, 450] {
+            if delay > 0 { try await Task.sleep(for: .milliseconds(delay)) }
+            try Task.checkCancellation()
+            let cookies = await read()
+            try Task.checkCancellation()
+            if let cookie = cookies.first(where: {
+                $0.name == "__Host-agentvan_phone" && $0.domain == url.host && $0.path == "/" &&
+                    $0.isSecure && !$0.value.isEmpty && ($0.expiresDate ?? .distantFuture) > Date()
+            }) { return cookie }
+        }
+        throw HandoffError.session(url)
+    }
+}
+
 struct HandoffRoute: Identifiable {
     let id = UUID()
     let source: URL
@@ -13,8 +36,11 @@ struct HandoffRoute: Identifiable {
 
 enum HandoffError: LocalizedError {
     case access, changed, git, update, empty
+    case session(URL), unpaired(URL)
     var errorDescription: String? {
         switch self {
+        case .session(let url): "Open \(url.machineName) in Switch chat to check its session, then retry."
+        case .unpaired(let url): "Pair this phone again with \(url.machineName)."
         case .access: "Check pairing, shared folder and Continue permissions on both machines."
         case .changed: "The chat, access or form changed. Finish any queued messages and prepare a new handoff."
         case .git: "Check Git handoff permissions, tracked text changes and a clean destination at the same commit."
@@ -97,7 +123,6 @@ private struct ChatResult: Decodable { let id: UUID }
         defer { busy = false }
         do { try await action() }
         catch let problem as HandoffError { error = problem.localizedDescription }
-        catch let problem as URLError where problem.code == .userAuthenticationRequired { error = "Pair this phone again." }
         catch let problem as URLError where problem.code == .unsupportedURL { error = HandoffError.update.localizedDescription }
         catch { self.error = "Could not confirm the request. Check both connections and desktop versions." }
     }
@@ -160,7 +185,12 @@ private struct ChatResult: Decodable { let id: UUID }
                     throw HandoffError.changed
                 }
                 checkFiles = true
-                try await receive(choices.ticket, diff.base, patch: diff.patch)
+                do { try await receive(choices.ticket, diff.base, patch: diff.patch) }
+                catch HandoffError.session(let url) {
+                    // Cookie lookup failed before transmission. Other failures may have written files.
+                    checkFiles = false
+                    throw HandoffError.session(url)
+                }
                 applied = true
                 checkFiles = false
             }
