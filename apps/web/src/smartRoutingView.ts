@@ -22,11 +22,12 @@ export const TASK_CLASS_OPTIONS: ReadonlyArray<{ value: ChatTaskClass; label: st
 
 const PERMISSION_ORDER: Readonly<Record<ChatPermission, number>> = {
   'deny-edits': 0,
-  ask: 1,
-  supervised: 2,
-  'accept-edits': 3,
-  auto: 4,
-  full: 5,
+  plan: 1,
+  ask: 2,
+  supervised: 3,
+  'accept-edits': 4,
+  auto: 5,
+  full: 6,
 };
 
 export interface SmartRoutingFormatOptions {

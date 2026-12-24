@@ -10,7 +10,7 @@ export type ChatSummaryAgent = ChatAgent;
 export const CHAT_FILE_LIMIT = 4;
 export const CHAT_BYTE_LIMIT = 4 * 1024 * 1024;
 export const CHAT_TEXT_LIMIT = 128 * 1024;
-export type ChatPermission = 'ask' | 'deny-edits' | 'supervised' | 'accept-edits' | 'auto' | 'full';
+export type ChatPermission = 'ask' | 'deny-edits' | 'plan' | 'supervised' | 'accept-edits' | 'auto' | 'full';
 export type ProjectMode = Exclude<ChatPermission, 'full'>;
 
 /** Tool profiles and automatic approvals are independent restrictions. */

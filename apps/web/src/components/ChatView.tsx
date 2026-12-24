@@ -1149,7 +1149,10 @@ export function ChatView({
                   setLimits(undefined);
                   setSelected(kind);
                   setTools(undefined);
-                  if (mode && ['supervised', 'auto', 'full'].includes(mode.value) && kind === 'claude-code') setMode(undefined);
+                  if (mode && (
+                    (['supervised', 'full'].includes(mode.value) && kind === 'claude-code') ||
+                    (mode.value === 'plan' && kind !== 'claude-code')
+                  )) setMode(undefined);
                   setChoice({ model: '', effort: '', fast: false });
                   setError('');
                 }}
@@ -1205,7 +1208,7 @@ export function ChatView({
               <ChatTools ref={toolsSelect} agent={agent} value={toolProfile} readOnly={permission === 'deny-edits'}
                 change={value => setTools({ turnId: chat?.turnId, key: project.key, value })}
                 disabled={locked || !!waiting} />
-              <PermissionPicker ref={permissionSelect} supervisedCapable={supervisedCapable} value={permission} change={value => setMode({ turnId: chat?.turnId, value, key: project.key })}
+              <PermissionPicker ref={permissionSelect} supervisedCapable={supervisedCapable} planCapable={agent === 'claude-code'} value={permission} change={value => setMode({ turnId: chat?.turnId, value, key: project.key })}
                 disabled={locked || !!waiting} />
               <ProjectPermissions key={project.key} project={project} disabled={locked || (!!id && !online)} />
             </div>
@@ -1227,12 +1230,13 @@ export function ChatView({
             Live web search{codexProfile !== 'core' && ' and subagents'}{codexProfile === 'full' && ' · Browser, apps, plugins and MCP use your Codex configuration.'}
           </p>}
           {claudeProfile && claudeProfile !== 'files' && <p className="mt-1 px-2 text-xs text-muted">
-            Shell and web{claudeProfile !== 'core' && ', subagents and Chrome'}{claudeProfile === 'full' && ', configured MCP servers'} · Review tool requests here.
+            Shell and web{claudeProfile !== 'core' && ', subagents and Chrome'}{claudeProfile === 'full' && ', configured MCP servers'} · {permission === 'auto' ? 'Auto mode reviews eligible tool requests automatically.' : 'Review tool requests here.'}
           </p>}
           {antigravityProfile && antigravityProfile !== 'files' && <p className="mt-1 px-2 text-xs text-muted">
             Shell and web{antigravityProfile !== 'core' && ', subagents'}{antigravityProfile === 'full' && ', skills, rules and configured MCP servers'} · Review tool requests here.
           </p>}
           {permission === 'full' && <p className="mt-1 px-2 text-xs text-attention">Full access · Commands, files and network without sandbox restrictions for this turn only.</p>}
+          {permission === 'plan' && <p className="mt-1 px-2 text-xs text-muted">Plan mode · {label} explores and proposes a plan without editing files. Switch modes to implement.</p>}
           {permission === 'auto' && <p className="mt-1 px-2 text-xs text-muted">{label} reviews requests automatically. It may approve commands and access without asking you.</p>}
           {permission === 'accept-edits' && <p className="mt-1 px-2 text-xs text-muted">Project file edits are applied automatically. Other requests still need review.</p>}
           {running && !!draft.files.length && <p className="mt-1 px-2 text-xs text-muted">Send attachments after this turn finishes.</p>}

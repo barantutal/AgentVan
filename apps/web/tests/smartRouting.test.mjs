@@ -673,8 +673,8 @@ test('all agents exhausted returns no winner, explains exclusions and computes e
 });
 
 test('rejects incompatible permission and tool combinations without silently broadening access', () => {
-  // Claude Code does not support supervised, auto, or full permissions.
-  for (const permission of ['supervised', 'auto', 'full']) {
+  // Claude Code supports auto and plan, but not supervised or full permissions.
+  for (const permission of ['supervised', 'full']) {
     assert.deepEqual(
       checkAgentSettingsCompatibility('claude-code', { permission, toolProfile: 'full' }, false),
       { compatible: false, reason: 'incompatible_permission' },
@@ -686,6 +686,20 @@ test('rejects incompatible permission and tool combinations without silently bro
     assert.deepEqual(
       checkAgentSettingsCompatibility('antigravity', { permission, toolProfile: 'full' }, false),
       { compatible: true },
+    );
+  }
+  assert.deepEqual(
+    checkAgentSettingsCompatibility('claude-code', { permission: 'auto', toolProfile: 'full' }, false),
+    { compatible: true },
+  );
+  assert.deepEqual(
+    checkAgentSettingsCompatibility('claude-code', { permission: 'plan', toolProfile: 'full' }, false),
+    { compatible: true },
+  );
+  for (const agent of ['codex', 'antigravity']) {
+    assert.deepEqual(
+      checkAgentSettingsCompatibility(agent, { permission: 'plan', toolProfile: 'full' }, false),
+      { compatible: false, reason: 'incompatible_permission' },
     );
   }
 

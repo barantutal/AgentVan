@@ -578,7 +578,10 @@ test('invalid, oversized or path-based attachments and unknown modes fail before
     [{ ...file, data: Buffer.alloc(4 * 1024 * 1024 + 1).toString('base64') }]]) {
     assert.throws(() => service.command({ ...create, attachments } as ChatCommand), ChatError);
   }
-  assert.throws(() => service.command({ ...create, permission: 'auto' } as unknown as ChatCommand), ChatError);
+  assert.throws(() => service.command({ ...create, permission: 'supervised' } as unknown as ChatCommand), ChatError);
+  assert.throws(() => service.command({ ...create, permission: 'full', confirmFull: true } as unknown as ChatCommand), ChatError);
+  assert.throws(() => service.command({ ...create, permission: 'unknown' } as unknown as ChatCommand), ChatError);
+  assert.throws(() => service.command({ ...create, agent: 'codex', permission: 'plan' } as unknown as ChatCommand), ChatError);
   assert.equal(calls.length, 0);
 });
 
@@ -1276,4 +1279,121 @@ test('usage events accumulate reported chat costUsd across turns and persist', t
   const reloaded = new ChatService(db, { 'claude-code': provider }, () => {});
   t.after(() => reloaded.close());
   assert.equal(reloaded.get(created.id)?.costUsd, 0.5);
+});
+
+test('initial turn timeout allows up to 5 minutes before expiring', t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const { service, create, calls } = fixture(t);
+  const { id } = service.command(create);
+  t.mock.timers.tick(60_000);
+  assert.equal(service.get(id).status, 'working');
+  assert.equal(calls[0]!.closed, false);
+  t.mock.timers.tick(4 * 60_000 - 1);
+  assert.equal(service.get(id).status, 'working');
+  t.mock.timers.tick(1);
+  assert.equal(service.get(id).status, 'error');
+  assert.equal(calls[0]!.closed, true);
+  assert.match(service.page(id).turns[0]!.error ?? '', /expired/i);
+});
+
+test('Claude supports Auto and Plan modes including project defaults and Plan edit blocking', t => {
+  const { service, create, calls } = fixture(t);
+  const cwd = projectFolder(t);
+  const read = { action: 'read', cwd, agent: 'claude-code' } as const;
+  const { projectId } = service.preferences(read);
+  service.preferences({ ...read, action: 'default', projectId, mode: 'plan' });
+  assert.equal(service.preferences(read).mode, 'plan');
+  service.preferences({ ...read, action: 'default', projectId, mode: 'auto' });
+  assert.equal(service.preferences(read).mode, 'auto');
+
+  const autoChat = service.command({ ...create, cwd, turnId: randomUUID(), claudeProfile: 'lean' });
+  assert.equal(autoChat.permission, 'auto');
+  assert.ok(service.phoneControls(autoChat).restriction);
+  calls[0]!.emit({ type: 'end' });
+
+  const planChat = service.command({ ...create, cwd, turnId: randomUUID(), claudeProfile: 'lean', permission: 'plan' });
+  assert.equal(planChat.permission, 'plan');
+  const answers: boolean[] = [];
+  calls[1]!.emit({
+    type: 'request',
+    request: { id: 'edit-1', tool: 'Edit', path: 'example.ts', after: 'x' },
+    answer: allow => answers.push(allow),
+  });
+  assert.deepEqual(answers, [false]);
+  assert.equal(service.pending(planChat.id), undefined);
+  assert.match(JSON.stringify(service.page(planChat.id)), /Plan mode/);
+
+  // Plan mode still forwards AskUserQuestion and non-edit ClaudeTool review requests.
+  calls[1]!.emit({
+    type: 'request',
+    request: { id: 'bash-1', tool: 'ClaudeTool', name: 'Bash', cwd, input: { command: 'git status' } },
+    answer: allow => answers.push(allow),
+  });
+  assert.equal(service.pending(planChat.id)?.id, 'bash-1');
+  calls[1]!.emit({ type: 'end' });
+});
+
+test('missing Claude session recovers proactively from disk check and reactively on sessionMissing', t => {
+  const projectsDir = fs.mkdtempSync(path.join(os.tmpdir(), 'claude-recover-'));
+  t.after(() => fs.rmSync(projectsDir, { recursive: true, force: true }));
+  const { db, create, calls, provider } = fixture(t);
+  const service = new ChatService(db, { 'claude-code': provider }, () => {}, undefined, undefined, undefined, projectsDir);
+  t.after(() => service.close());
+
+  // 1. Proactive recovery when turn 1 fails before writing any .jsonl file.
+  const first = service.command({ ...create, text: 'Initial prompt' });
+  calls[0]!.emit({ type: 'end', error: 'The request expired. Review the chat before continuing.' });
+  assert.throws(
+    () => service.command({ action: 'send', id: first.id, previous: first.turnId, turnId: randomUUID(), text: '/compact' }),
+    ChatError,
+  );
+  const second = service.command({ action: 'send', id: first.id, previous: first.turnId, turnId: randomUUID(), text: 'Try again' });
+  assert.equal(calls.length, 2);
+  assert.equal(calls[1]!.resume, false);
+  assert.equal(calls[1]!.sessionId, first.id);
+  assert.match(calls[1]!.text, /Initial prompt/);
+  assert.match(calls[1]!.text, /Try again/);
+  calls[1]!.emit({ type: 'text', text: 'Recovered reply' });
+  calls[1]!.emit({ type: 'end' });
+
+  // 2. Proactive recovery with fresh sessionId when an empty 0-byte .jsonl exists.
+  const projDir = path.join(projectsDir, '-tmp-proj');
+  fs.mkdirSync(projDir, { recursive: true });
+  fs.writeFileSync(path.join(projDir, `${first.id}.jsonl`), '');
+  const third = service.command({ action: 'send', id: first.id, previous: second.turnId, turnId: randomUUID(), text: 'Third turn' });
+  assert.equal(calls.length, 3);
+  assert.equal(calls[2]!.resume, false);
+  assert.notEqual(calls[2]!.sessionId, first.id);
+  assert.equal(service.get(first.id).sessionId, calls[2]!.sessionId);
+  calls[2]!.emit({ type: 'end' });
+
+  // 3. Reactive recovery when a non-empty file exists on disk yet Claude still reports sessionMissing.
+  const currentSessionId = service.get(first.id).sessionId!;
+  fs.writeFileSync(path.join(projDir, `${currentSessionId}.jsonl`), '{"type":"file-history-snapshot"}\n');
+  const fourth = service.command({ action: 'send', id: first.id, previous: third.turnId, turnId: randomUUID(), text: 'Fourth turn' });
+  assert.equal(calls.length, 4);
+  assert.equal(calls[3]!.resume, true);
+  calls[3]!.emit({ type: 'end', error: 'Claude could not find the local session to resume.', sessionMissing: true });
+  // Service automatically relaunches once with a fresh sessionId and resume=false.
+  assert.equal(calls.length, 5);
+  assert.equal(calls[4]!.resume, false);
+  assert.notEqual(calls[4]!.sessionId, currentSessionId);
+  assert.match(calls[4]!.text, /Recovered reply/);
+  assert.match(calls[4]!.text, /Fourth turn/);
+  calls[4]!.emit({ type: 'text', text: 'Reactively recovered' });
+  calls[4]!.emit({ type: 'end' });
+  assert.equal(service.get(first.id).status, 'ready');
+  assert.equal(service.get(first.id).sessionId, calls[4]!.sessionId);
+
+  // 4. Reactive recovery never retries more than once per turn.
+  const recoveredId = service.get(first.id).sessionId!;
+  fs.writeFileSync(path.join(projDir, `${recoveredId}.jsonl`), '{"type":"user"}\n');
+  const fifth = service.command({ action: 'send', id: first.id, previous: fourth.turnId, turnId: randomUUID(), text: 'Fifth turn' });
+  assert.equal(calls.length, 6);
+  calls[5]!.emit({ type: 'end', error: 'missing 1', sessionMissing: true });
+  assert.equal(calls.length, 7);
+  calls[6]!.emit({ type: 'end', error: 'missing 2', sessionMissing: true });
+  assert.equal(calls.length, 7);
+  assert.equal(service.get(first.id).status, 'error');
+  assert.equal(service.page(first.id).turns.at(-1)?.error, 'missing 2');
 });

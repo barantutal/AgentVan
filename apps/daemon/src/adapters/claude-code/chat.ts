@@ -1,7 +1,9 @@
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
 import { createInterface } from 'node:readline';
-import { classifyLimitError, nativeChatCommand, type ChatRequest, type ChatSummary, type ChatToolProfile, type HandoffTriggerKind } from '@agentvan/shared';
+import { classifyLimitError, nativeChatCommand, type ChatPermission, type ChatRequest, type ChatSummary, type ChatToolProfile, type HandoffTriggerKind } from '@agentvan/shared';
 import { claudeCommands } from '../../chat/nativeCommands.ts';
 import type { ChatImage } from '../../chat/attachments.ts';
 import type { ChatEvent, ChatProvider } from '../../chat/service.ts';
@@ -11,28 +13,64 @@ import { describeRequest } from './hooks.ts';
 
 const core = ['Bash', 'WebFetch', 'WebSearch'];
 const agents = ['Agent', 'Task']; // The CLI can report Agent as Task on the wire.
+const SESSION_ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const MAX_STDERR_BYTES = 8192;
 type Context = Pick<ChatSummary, 'cwd' | 'claudeProfile' | 'permission'>;
 type Send = (data: object) => void;
 
+export type ClaudeTranscriptState = 'present' | 'empty' | 'missing';
+
+export function claudeSessionTranscriptState(sessionId: string, projectsDir: string): ClaudeTranscriptState {
+  if (!SESSION_ID_RE.test(sessionId)) return 'missing';
+  let dirs: fs.Dirent[];
+  try {
+    dirs = fs.readdirSync(projectsDir, { withFileTypes: true });
+  } catch {
+    return 'missing';
+  }
+  let sawEmpty = false;
+  for (const dir of dirs) {
+    if (!dir.isDirectory()) continue;
+    const candidate = path.join(projectsDir, dir.name, `${sessionId}.jsonl`);
+    try {
+      const stat = fs.statSync(candidate);
+      if (stat.isFile()) {
+        if (stat.size > 0) return 'present';
+        sawEmpty = true;
+      }
+    } catch {
+      // ignore missing candidates
+    }
+  }
+  return sawEmpty ? 'empty' : 'missing';
+}
+
 function profile(chat: Context): ChatToolProfile {
   return chat.permission === 'deny-edits' ? 'files' : chat.claudeProfile ?? 'files';
+}
+
+function claudePermissionMode(permission?: ChatPermission): string {
+  if (permission === 'auto') return 'auto';
+  if (permission === 'plan') return 'plan';
+  return 'default';
 }
 
 export function chatToolArgs(chat: Context, enableCommand = false): string[] {
   const selected = profile(chat);
   const browser = selected === 'lean' || selected === 'full';
   const tools = ['Read', 'Glob', 'Grep', 'AskUserQuestion'];
-  if (chat.permission !== 'deny-edits') tools.push('Edit', 'Write');
+  if (chat.permission !== 'deny-edits' && chat.permission !== 'plan') tools.push('Edit', 'Write');
   if (selected !== 'files') tools.push(...core);
   if (browser) tools.push('Agent', 'ToolSearch');
-  // --tools controls visibility. Force a prompt even for normally allowed shell commands.
+  // --tools controls visibility. Force a prompt even for normally allowed shell commands,
+  // except in Auto mode where explicit ask rules would override Claude's background classifier.
   const ask = [...core, ...agents, 'mcp__claude-in-chrome', 'mcp__*'];
   return [
     '--restricted', ...(enableCommand ? [] : ['--disable-slash-commands']),
     ...(selected === 'full' ? [] : ['--safe-mode', '--strict-mcp-config']),
     browser ? '--chrome' : '--no-chrome',
     '--tools', tools.join(','),
-    ...(selected === 'files' ? [] : ['--settings', JSON.stringify({ permissions: { ask } })]),
+    ...(selected === 'files' || chat.permission === 'auto' ? [] : ['--settings', JSON.stringify({ permissions: { ask } })]),
   ];
 }
 
@@ -64,19 +102,20 @@ export function chatRequest(id: string, tool: string, raw: unknown, chat?: Conte
 }
 
 export function claudeChatArgs(
-  chat: Pick<ChatSummary, 'id' | 'cwd' | 'claudeProfile' | 'permission' | 'model' | 'effort' | 'source'>,
+  chat: Pick<ChatSummary, 'id' | 'sessionId' | 'cwd' | 'claudeProfile' | 'permission' | 'model' | 'effort' | 'source'>,
   resume: boolean,
   text = '',
 ): string[] {
+  const sessionId = chat.sessionId ?? chat.id;
   const fork = !resume && chat.source?.mode === 'fork' ? chat.source.id : undefined;
   return [
     '-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose',
-    '--include-partial-messages', '--permission-prompt-tool', 'stdio', '--permission-mode', 'default',
+    '--include-partial-messages', '--permission-prompt-tool', 'stdio', '--permission-mode', claudePermissionMode(chat.permission),
     ...chatToolArgs(chat, !!nativeChatCommand('claude-code', text)),
     ...(chat.model ? ['--model', chat.model] : []),
     ...(chat.effort ? ['--effort', chat.effort] : []),
     ...(fork ? ['--resume', fork, '--fork-session'] : []),
-    resume ? '--resume' : '--session-id', chat.id,
+    resume ? '--resume' : '--session-id', sessionId,
   ];
 }
 
@@ -95,19 +134,18 @@ function usageTokenSum(usage: any): number {
   );
 }
 
-function claudeResultFailure(msg: any, sawUsageLimit: boolean): { error: string; errorKind?: HandoffTriggerKind } {
-  const parts: string[] = [];
-  if (typeof msg.result === 'string') parts.push(msg.result);
-  if (typeof msg.error === 'string') parts.push(msg.error);
-  if (typeof msg.error?.message === 'string') parts.push(msg.error.message);
-  if (Array.isArray(msg.errors)) {
-    for (const entry of msg.errors) {
-      if (typeof entry === 'string') parts.push(entry);
-      else if (typeof entry?.message === 'string') parts.push(entry.message);
-    }
-  }
-  const combined = parts.join(' ');
-  const kind = classifyLimitError(combined) ?? (sawUsageLimit ? 'usage_limit' : undefined);
+export interface ClassifiedClaudeError {
+  error: string;
+  errorKind?: HandoffTriggerKind;
+  sessionMissing?: boolean;
+}
+
+export function classifyClaudeError(
+  raw: string,
+  opts?: { sawUsageLimit?: boolean; subtype?: string; fallback?: string },
+): ClassifiedClaudeError {
+  const text = raw.trim();
+  const kind = classifyLimitError(text) ?? (opts?.sawUsageLimit ? 'usage_limit' : undefined);
   if (kind === 'credits_depleted') {
     return {
       error: 'Your Claude account is out of extra usage or credits. Check your billing or continue with another agent.',
@@ -120,16 +158,70 @@ function claudeResultFailure(msg: any, sawUsageLimit: boolean): { error: string;
       errorKind: 'usage_limit',
     };
   }
-  return { error: 'Claude could not complete this turn. Check sign-in, model access and session availability.' };
+  if (/no conversation found|session(?:\s+id)?\s+not found|could not find (?:conversation|session)|cannot resume.*session/i.test(text)) {
+    return {
+      error: 'Claude could not find the local session to resume. Send again to continue in a fresh session or start a new chat.',
+      sessionMissing: true,
+    };
+  }
+  if (/prompt is too long|context (?:window|length|limit)|too many tokens|maximum context|exceeds? .*context/i.test(text)) {
+    return { error: 'This conversation exceeded Claude’s context window. Run /compact or start a new chat.' };
+  }
+  if (/(?:auto mode|permission.?mode).*(?:not available|unavailable|disabled|requires|unsupported|not enabled|invalid|unknown)|invalid.*permission.?mode|not eligible for auto mode/i.test(text)) {
+    return { error: 'The selected Claude permission mode is unavailable for this account or CLI version. Choose another mode or update Claude Code.' };
+  }
+  if (/not logged in|invalid api key|authentication_error|authentication failed|unauthorized|please run.*login|oauth.*expired|token.*expired|credential|sign.?in required|login required|\b401\b/i.test(text)) {
+    return { error: 'Claude Code is not signed in or your session expired. Run `claude login` in a terminal, then try again.' };
+  }
+  if (/(?:model|deployment).*(?:not found|unavailable|invalid|does not exist|not supported|not available|access)|unknown model/i.test(text)) {
+    return { error: 'The selected Claude model is unavailable for this account. Choose another model and try again.' };
+  }
+  if (/unknown option|unrecognized option|invalid option/i.test(text)) {
+    return { error: 'This Claude Code CLI version rejected a launch option. Update Claude Code and try again.' };
+  }
+  if (/overloaded|\b529\b|\b503\b|service unavailable|temporarily unavailable/i.test(text)) {
+    return { error: 'Claude is temporarily overloaded. Wait a moment and try again.' };
+  }
+  if (/rate.?limit|\b429\b|too many requests/i.test(text)) {
+    return { error: 'Claude reached a temporary rate limit. Wait a moment and try again.' };
+  }
+  if (/econnrefused|enotfound|etimedout|econnreset|network error|connection error|fetch failed|socket hang up|could not connect/i.test(text)) {
+    return { error: 'Could not reach Claude’s servers. Check your network connection and try again.' };
+  }
+  if (opts?.subtype === 'error_max_turns') {
+    return { error: 'Claude reached the turn limit for this request. Send a follow-up to continue.' };
+  }
+  if (opts?.subtype === 'error_max_budget_usd') {
+    return { error: 'Claude reached the configured spend limit for this request.' };
+  }
+  return { error: opts?.fallback ?? 'Claude could not complete this turn. Review the conversation and try again.' };
+}
+
+function claudeResultFailure(msg: any, sawUsageLimit: boolean): ClassifiedClaudeError {
+  const parts: string[] = [];
+  if (typeof msg.result === 'string') parts.push(msg.result);
+  if (typeof msg.error === 'string') parts.push(msg.error);
+  if (typeof msg.error?.message === 'string') parts.push(msg.error.message);
+  if (Array.isArray(msg.errors)) {
+    for (const entry of msg.errors) {
+      if (typeof entry === 'string') parts.push(entry);
+      else if (typeof entry?.message === 'string') parts.push(entry.message);
+    }
+  }
+  return classifyClaudeError(parts.join(' '), {
+    sawUsageLimit,
+    subtype: typeof msg.subtype === 'string' ? msg.subtype : undefined,
+  });
 }
 
 export function claudeProtocol(
-  chat: Pick<ChatSummary, 'id' | 'cwd' | 'claudeProfile' | 'permission'>,
+  chat: Pick<ChatSummary, 'id' | 'sessionId' | 'cwd' | 'claudeProfile' | 'permission'>,
   text: string,
   send: Send,
   emit: (event: ChatEvent) => void,
   images: ChatImage[] = [],
 ) {
+  const sessionId = chat.sessionId ?? chat.id;
   const init = randomUUID();
   const stop = randomUUID();
   let started = false;
@@ -148,10 +240,15 @@ export function claudeProtocol(
   const childStreamed = new Set<string>();
   let ownsImage: ((file: string) => boolean) | undefined;
 
-  const end = (error?: string, errorKind?: HandoffTriggerKind) => {
+  const end = (error?: string, errorKind?: HandoffTriggerKind, sessionMissing?: boolean) => {
     if (ended) return;
     ended = true;
-    emit({ type: 'end', error, ...(errorKind ? { errorKind } : {}) });
+    emit({
+      type: 'end',
+      error,
+      ...(errorKind ? { errorKind } : {}),
+      ...(sessionMissing ? { sessionMissing: true } : {}),
+    });
   };
 
   const ensureSubagent = (id: string): TrackedSubagent => {
@@ -178,7 +275,15 @@ export function claudeProtocol(
     if (ended) return;
     if (msg.type === 'control_response') {
       const reply = msg.response;
-      if (reply.subtype !== 'success') return end('Claude rejected the control request. Check your CLI version and login.');
+      if (reply.subtype !== 'success') {
+        const rawError = typeof reply.error === 'string' ? reply.error
+          : typeof reply.error?.message === 'string' ? reply.error.message : '';
+        const failure = classifyClaudeError(rawError, {
+          sawUsageLimit,
+          fallback: 'Claude rejected the control request. Check your CLI version and try again.',
+        });
+        return end(failure.error, failure.errorKind, failure.sessionMissing);
+      }
       if (reply.request_id === init && !started && !stopping) {
         started = true;
         let prompt = text;
@@ -192,13 +297,13 @@ export function claudeProtocol(
           ...images.map(({ mime, data }) => ({ type: 'image', source: { type: 'base64', media_type: mime, data } })),
           { type: 'text', text: prompt },
         ] : prompt;
-        send({ type: 'user', session_id: chat.id, message: { role: 'user', content }, parent_tool_use_id: null });
+        send({ type: 'user', session_id: sessionId, message: { role: 'user', content }, parent_tool_use_id: null });
       } else if (reply.request_id === stop && stopping) {
         acknowledged = true;
         if (result) end();
       }
     } else if (msg.type === 'result') {
-      if (msg.session_id !== chat.id) return end('Claude returned a different session.');
+      if (msg.session_id !== sessionId) return end('Claude returned a different session.');
       const tokens = usageTokenSum(msg.usage);
       if (!result && (tokens || typeof msg.total_cost_usd === 'number')) {
         emit({ type: 'usage', tokens: tokens || undefined, costUsd: msg.total_cost_usd });
@@ -208,7 +313,7 @@ export function claudeProtocol(
         if (acknowledged) end();
       } else if (msg.is_error || msg.subtype !== 'success') {
         const failure = claudeResultFailure(msg, sawUsageLimit);
-        end(failure.error, failure.errorKind);
+        end(failure.error, failure.errorKind, failure.sessionMissing);
       } else {
         if (command && !hasOutput && typeof msg.result === 'string' && msg.result) {
           emit({ type: 'text', text: msg.result.slice(0, 64000) });
@@ -434,6 +539,13 @@ export function claudeProtocol(
       if (tool === 'Read' && typeof input?.file_path === 'string' && ownsImage?.(input.file_path)) {
         return respond({ behavior: 'allow', updatedInput: { file_path: input.file_path } });
       }
+      if (tool === 'ExitPlanMode' && chat.permission === 'plan') {
+        emit({ type: 'tool', name: 'ExitPlanMode', detail: 'Plan ready for review' });
+        return respond({
+          behavior: 'deny',
+          message: 'Plan mode stays active for this turn in AgentVan. Present the complete plan in your response so the user can review it and switch modes before implementing.',
+        });
+      }
       const request = chatRequest(id, tool, input, chat);
       if (!request) {
         emit({ type: 'tool', name: 'Unsupported', detail: 'AgentVan blocked an unsupported or oversized request.' });
@@ -480,24 +592,59 @@ export function claudeChat(bin: string): ChatProvider {
       if (/^(AGENTVAN_|CLAUDECODE$|CLAUDE_CODE_SESSION_ID|ANTHROPIC_)/.test(key)) delete env[key];
     }
     env.AGENTVAN_MANAGED = '1';
-    const child = spawn(bin, claudeChatArgs(chat, resume, text), { env, cwd: chat.cwd, stdio: ['pipe', 'pipe', 'ignore'] });
+    const child = spawn(bin, claudeChatArgs(chat, resume, text), { env, cwd: chat.cwd, stdio: ['pipe', 'pipe', 'pipe'] });
     let closed = false;
+    let settled = false;
+    let stderrText = '';
+    child.stderr.setEncoding('utf8');
+    child.stderr.on('data', (chunk: string) => {
+      if (stderrText.length >= MAX_STDERR_BYTES) return;
+      stderrText += chunk.slice(0, MAX_STDERR_BYTES - stderrText.length);
+    });
     const send = (data: object) => {
       if (!closed) child.stdin.write(JSON.stringify(data) + '\n');
     };
-    const end = (error?: string) => {
-      if (!closed) emit({ type: 'end', error });
+    const end = (error?: string, errorKind?: HandoffTriggerKind, sessionMissing?: boolean) => {
+      if (closed || settled) return;
+      settled = true;
+      emit({
+        type: 'end',
+        error,
+        ...(errorKind ? { errorKind } : {}),
+        ...(sessionMissing ? { sessionMissing: true } : {}),
+      });
     };
-    const disconnected = () => end('Claude Code disconnected. Check the project and sign-in, then continue or start a new chat.');
-    child.on('error', disconnected);
-    child.stdin.on('error', disconnected);
-    child.once('close', disconnected);
+    child.on('error', err => {
+      const code = (err as NodeJS.ErrnoException)?.code;
+      end(code === 'ENOENT'
+        ? 'Could not start Claude Code. Check that `claude` is installed and available.'
+        : 'Could not communicate with Claude Code. Check your installation and try again.');
+    });
+    child.stdin.on('error', err => {
+      const code = (err as NodeJS.ErrnoException)?.code;
+      // Wait for stderr/close when the child exits before reading initialize.
+      if (code === 'EPIPE' || code === 'ERR_STREAM_DESTROYED') return;
+      end('Claude Code disconnected before finishing the turn. Review the project before continuing.');
+    });
+    child.once('close', () => {
+      if (closed || settled) return;
+      if (stderrText.trim()) {
+        const failure = classifyClaudeError(stderrText, {
+          fallback: 'Claude Code exited unexpectedly before finishing the turn. Review the project and try again.',
+        });
+        end(failure.error, failure.errorKind, failure.sessionMissing);
+        return;
+      }
+      end('Claude Code disconnected before finishing the turn. Review the project before continuing.');
+    });
     const stream = createInterface({ input: child.stdout });
     const rpc = claudeProtocol(chat, text, send, event => {
-      if (!closed) emit(event);
+      if (closed || settled) return;
+      if (event.type === 'end') settled = true;
+      emit(event);
     }, images);
     stream.on('line', line => {
-      if (closed) return;
+      if (closed || settled) return;
       try { rpc.receive(JSON.parse(line)); }
       catch { end('Claude sent an unreadable event. Check your CLI version.'); }
     });

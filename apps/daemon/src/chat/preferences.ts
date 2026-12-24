@@ -13,8 +13,9 @@ export function projectIdentity(cwd: string, agent: string) {
 }
 
 function validMode(agent: ChatAgent, value: unknown): value is ProjectMode {
-  return value === 'ask' || value === 'deny-edits' || value === 'accept-edits' ||
-    ((agent === 'codex' || agent === 'antigravity') && (value === 'supervised' || value === 'auto'));
+  return value === 'ask' || value === 'deny-edits' || value === 'accept-edits' || value === 'auto' ||
+    (agent === 'claude-code' && value === 'plan') ||
+    ((agent === 'codex' || agent === 'antigravity') && value === 'supervised');
 }
 
 export function defaultMode(db: DB, project: string, agent: ChatAgent) {
@@ -42,7 +43,7 @@ export function preferences(db: DB, projectId: string, cmd: ChatPreferenceReques
 
 // Match the original request, never a client-supplied path, command, prefix or rule.
 export function projectRule(chat: ChatSummary, project: string | undefined, request: ChatRequest) {
-  if (!project || chat.permission === 'deny-edits' || chat.permission === 'full' || chat.permission === 'auto') return;
+  if (!project || chat.permission === 'deny-edits' || chat.permission === 'plan' || chat.permission === 'full' || chat.permission === 'auto') return;
   const { cwd, agent } = chat;
   try {
     if (fs.realpathSync(cwd) !== cwd || projectIdentity(cwd, agent) !== project) return;

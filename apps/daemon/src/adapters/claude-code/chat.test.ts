@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import type { ChatEvent } from '../../chat/service.ts';
-import { chatRequest, chatToolArgs, claudeChatArgs, claudeProtocol } from './chat.ts';
+import { chatRequest, chatToolArgs, claudeChat, claudeChatArgs, claudeProtocol, claudeSessionTranscriptState, classifyClaudeError } from './chat.ts';
 import { readClaudeSubagentTranscript } from './subagents.ts';
 
 test('Claude dispatches verified native commands without enabling slash expansion for normal messages', () => {
@@ -304,4 +304,123 @@ test('Claude Chat classifies usage limits and depleted credits without leaking r
   ]);
   assert.equal(genericEnd.type, 'end');
   assert.equal(genericEnd.errorKind, undefined);
+  assert.match(genericEnd.error!, /context window/i);
+  assert.doesNotMatch(genericEnd.error!, /sign-in/i);
+});
+
+test('Claude Chat supports Auto and Plan permission modes and handles ExitPlanMode cleanly', () => {
+  const autoArgs = claudeChatArgs({ id: 'chat-auto', cwd: '/project', model: '', claudeProfile: 'lean', permission: 'auto' }, false);
+  assert.equal(autoArgs[autoArgs.indexOf('--permission-mode') + 1], 'auto');
+  assert.ok(autoArgs.includes('--permission-prompt-tool'));
+  assert.ok(!autoArgs.includes('--settings'));
+  const autoTools = autoArgs[autoArgs.indexOf('--tools') + 1]!.split(',');
+  assert.ok(autoTools.includes('Edit') && autoTools.includes('Bash') && autoTools.includes('Agent'));
+
+  const planArgs = claudeChatArgs({ id: 'chat-plan', cwd: '/project', model: '', claudeProfile: 'lean', permission: 'plan' }, false);
+  assert.equal(planArgs[planArgs.indexOf('--permission-mode') + 1], 'plan');
+  assert.ok(planArgs.includes('--settings'));
+  const planTools = planArgs[planArgs.indexOf('--tools') + 1]!.split(',');
+  assert.ok(!planTools.includes('Edit') && !planTools.includes('Write'));
+  assert.ok(planTools.includes('Read') && planTools.includes('Bash') && planTools.includes('Agent'));
+
+  const customSessionArgs = claudeChatArgs({ id: 'chat-1', sessionId: 'sess-2', cwd: '/project', model: '' }, true);
+  assert.equal(customSessionArgs[customSessionArgs.indexOf('--resume') + 1], 'sess-2');
+
+  const sent: any[] = [];
+  const events: ChatEvent[] = [];
+  const rpc = claudeProtocol(
+    { id: 'chat-plan', sessionId: 'sess-plan', cwd: '/project', claudeProfile: 'lean', permission: 'plan' },
+    'Design the fix',
+    m => sent.push(m),
+    e => events.push(e),
+  );
+  rpc.start();
+  rpc.receive({ type: 'control_response', response: { subtype: 'success', request_id: sent[0].request_id, response: {} } });
+  assert.equal(sent[1].session_id, 'sess-plan');
+  rpc.receive({
+    type: 'control_request',
+    request_id: 'req-exit-plan',
+    request: { subtype: 'can_use_tool', tool_name: 'ExitPlanMode', input: { plan: 'Step 1' } },
+  });
+  assert.equal(events.at(-1)?.type, 'tool');
+  assert.equal((events.at(-1) as Extract<ChatEvent, { type: 'tool' }>).name, 'ExitPlanMode');
+  assert.equal(sent.at(-1)?.response?.response?.behavior, 'deny');
+  assert.match(sent.at(-1)?.response?.response?.message ?? '', /Plan mode stays active/i);
+});
+
+test('Claude Chat classifies specific errors accurately from protocol and stderr without false sign-in hints', async t => {
+  const missing = classifyClaudeError('No conversation found with session ID: 11111111-1111-1111-1111-111111111111');
+  assert.equal(missing.sessionMissing, true);
+  assert.match(missing.error, /local session/i);
+  assert.doesNotMatch(missing.error, /sign-in/i);
+
+  const auth = classifyClaudeError('Not logged in · Please run claude login (secret-user@example.com)');
+  assert.match(auth.error, /claude login/i);
+  assert.doesNotMatch(auth.error, /secret-user/);
+
+  const modeUnavailable = classifyClaudeError('Auto mode is not available for your current plan');
+  assert.match(modeUnavailable.error, /permission mode is unavailable/i);
+
+  const modelUnavailable = classifyClaudeError('Model claude-unknown-99 not found');
+  assert.match(modelUnavailable.error, /model is unavailable/i);
+
+  const overloaded = classifyClaudeError('API error 529: overloaded_error');
+  assert.match(overloaded.error, /temporarily overloaded/i);
+
+  const network = classifyClaudeError('fetch failed: ECONNREFUSED 127.0.0.1');
+  assert.match(network.error, /network connection/i);
+
+  const unknown = classifyClaudeError('Unexpected internal failure xyz-secret-token');
+  assert.doesNotMatch(unknown.error, /sign-in/i);
+  assert.doesNotMatch(unknown.error, /xyz-secret-token/);
+
+  // Verify claudeChat captures stderr on immediate exit and surfaces sessionMissing.
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'claude-stderr-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const fakeBin = path.join(dir, 'fake-claude.mjs');
+  fs.writeFileSync(
+    fakeBin,
+    `#!/usr/bin/env node\nprocess.stderr.write('No conversation found with session ID: 00000000-0000-0000-0000-000000000001\\n');\nprocess.exit(1);\n`,
+    { mode: 0o755 },
+  );
+  const chat = {
+    id: '00000000-0000-0000-0000-000000000001',
+    agent: 'claude-code' as const,
+    sessionId: '00000000-0000-0000-0000-000000000001',
+    cwd: dir,
+    model: '',
+    title: 'Test',
+    updatedAt: new Date().toISOString(),
+    turnId: randomUUID(),
+    status: 'working' as const,
+  };
+  const endEvent = await new Promise<Extract<ChatEvent, { type: 'end' }>>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error('timed out waiting for stderr close')), 5000);
+    const runtime = claudeChat(fakeBin)(chat, true, 'hello', event => {
+      if (event.type === 'end') {
+        clearTimeout(timer);
+        runtime.close();
+        resolve(event);
+      }
+    }, []);
+  });
+  assert.equal(endEvent.sessionMissing, true);
+  assert.match(endEvent.error!, /local session/i);
+});
+
+test('claudeSessionTranscriptState distinguishes missing, empty and present session transcripts', t => {
+  const projectsDir = fs.mkdtempSync(path.join(os.tmpdir(), 'claude-state-'));
+  t.after(() => fs.rmSync(projectsDir, { recursive: true, force: true }));
+  const id = randomUUID();
+  assert.equal(claudeSessionTranscriptState(id, path.join(projectsDir, 'nonexistent')), 'missing');
+  assert.equal(claudeSessionTranscriptState(id, projectsDir), 'missing');
+
+  const projDir = path.join(projectsDir, '-tmp-project');
+  fs.mkdirSync(projDir, { recursive: true });
+  const file = path.join(projDir, `${id}.jsonl`);
+  fs.writeFileSync(file, '');
+  assert.equal(claudeSessionTranscriptState(id, projectsDir), 'empty');
+
+  fs.writeFileSync(file, '{"type":"user"}\n');
+  assert.equal(claudeSessionTranscriptState(id, projectsDir), 'present');
 });

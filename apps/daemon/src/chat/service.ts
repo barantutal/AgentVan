@@ -8,6 +8,7 @@ import {
   type ChatSlashCommand, type ChatStatus, type ChatSubagent, type ChatSubagentStatus, type ChatSubagentTranscript, type ChatSummary, type ChatTurn, type EpisodeDTO, type HandoffTriggerKind, type TranscriptItem,
 } from '@agentvan/shared';
 import { readAntigravitySubagentTranscript } from '../adapters/antigravity/subagents.ts';
+import { claudeSessionTranscriptState } from '../adapters/claude-code/chat.ts';
 import { readClaudeSubagentTranscript } from '../adapters/claude-code/subagents.ts';
 import type { TranscriptSummary } from '../adapters/types.ts';
 import { indexedTranscript } from '../search.ts';
@@ -56,7 +57,7 @@ export type ChatEvent =
   | { type: 'commands'; commands: ChatSlashCommand[] }
   | { type: 'request'; request: ChatRequest; answer: (allow: boolean, answers?: string[][], automatic?: boolean, ownsImage?: (file: string) => boolean) => void }
   | { type: 'cancel'; id: string }
-  | { type: 'end'; error?: string; errorKind?: HandoffTriggerKind };
+  | { type: 'end'; error?: string; errorKind?: HandoffTriggerKind; sessionMissing?: boolean };
 export type ChatProvider = (chat: ChatSummary, resume: boolean, text: string, emit: (event: ChatEvent) => void, images: ChatImage[]) => ChatRuntime;
 
 type Pending = Extract<ChatEvent, { type: 'request' }> & { timer: NodeJS.Timeout };
@@ -86,6 +87,8 @@ interface Live {
   chat: ChatSummary;
   startedAt: number;
   restartingCodex?: boolean;
+  hasProviderOutput?: boolean;
+  claudeRetry?: { prompt: string; images: ChatImage[] };
   turn: ChatTurn;
   runtime?: ChatRuntime;
   project?: string;
@@ -107,6 +110,7 @@ const subagentIdPattern = /^[a-zA-Z0-9_-]{1,128}$/;
 const MAX_SUBAGENT_ITEMS = 200;
 const MAX_RECENT_SUBAGENTS = 100;
 const SUBAGENT_METRIC_THROTTLE_MS = 2000;
+const TURN_TIMEOUT_MS = 5 * 60_000;
 const now = () => new Date().toISOString();
 const lost = 'Connection to the agent was lost. Check the working tree before sending a follow-up.';
 const stale = 'This turn has changed. Check the latest conversation before trying again.';
@@ -136,7 +140,7 @@ function decode(raw: string): ChatSummary {
   const chat = JSON.parse(raw) as ChatSummary;
   // Existing preview records predate the agent selector.
   chat.agent ??= 'claude-code';
-  if (chat.agent === 'claude-code') chat.sessionId = chat.id;
+  if (chat.agent === 'claude-code') chat.sessionId ??= chat.id;
   return chat;
 }
 
@@ -249,7 +253,7 @@ export class ChatService {
     if (chat.agent === 'antigravity') {
       disk = await readAntigravitySubagentTranscript(diskId, this.antigravityBrainDir);
     } else if (chat.agent === 'claude-code') {
-      disk = await readClaudeSubagentTranscript(chat.id, diskId, this.claudeProjectsDir);
+      disk = await readClaudeSubagentTranscript(chat.sessionId ?? chat.id, diskId, this.claudeProjectsDir);
     } else if (chat.agent === 'codex' && meta) {
       const metrics = this.codexMetrics(meta);
       if (metrics) disk = { childId: meta.id, ...metrics, items: indexedTranscript(this.db, meta.id, MAX_SUBAGENT_ITEMS) };
@@ -504,7 +508,7 @@ export class ChatService {
         ...(metadata?.[i]?.length && { attachments: metadata[i] }) })) : undefined;
     live.turn.items.push({ kind: 'marker', id: randomUUID(), at: now(), responses, phoneGrant: responses ? phoneGrant : undefined,
       label: responses ? label : (entry.request.tool === 'ClaudeTool' || entry.request.tool === 'CodexTool' || entry.request.tool === 'AntigravityTool' ? entry.request.name : entry.request.tool) + ' · ' + label });
-    if (!live.queue.length) this.deadline(live, 5 * 60_000);
+    if (!live.queue.length) this.deadline(live, TURN_TIMEOUT_MS);
     this.publish(live, live.queue.length ? 'approval' : 'working');
   }
 
@@ -692,6 +696,35 @@ export class ChatService {
     live.timeout = setTimeout(() => this.finish(live, 'The request expired. Review the chat before continuing.'), ms);
   }
 
+  private recoverClaudeSession(live: Live, retry: { prompt: string; images: ChatImage[] }) {
+    const provider = this.providers['claude-code'];
+    if (!provider) return false;
+    live.runtime?.close();
+    live.runtime = undefined;
+    live.chat.sessionId = randomUUID();
+    const context = this.excerpts(live.chat.id, '', live.turn.id);
+    live.turn.items.push({
+      kind: 'marker',
+      id: randomUUID(),
+      at: now(),
+      label: context
+        ? 'Previous Claude session unavailable · Continued in a new session with conversation excerpts'
+        : 'Previous Claude session unavailable · Continued in a new session',
+    });
+    this.publish(live, 'working');
+    this.deadline(live, TURN_TIMEOUT_MS);
+    try {
+      const launch = { ...live.chat, source: undefined };
+      const nextPrompt = context ? context + '\n\nCurrent request\n' + retry.prompt : retry.prompt;
+      live.runtime = provider(launch, false, nextPrompt, event => this.receive(live, event), retry.images);
+      if (this.live.get(live.chat.id) !== live) live.runtime.close();
+      return true;
+    } catch {
+      this.finish(live, 'Could not start Claude Code. Check the project and installation.');
+      return true;
+    }
+  }
+
   private receive(live: Live, event: ChatEvent) {
     if (this.live.get(live.chat.id) !== live) return;
     if (event.type === 'usage') {
@@ -702,7 +735,15 @@ export class ChatService {
       }
       return;
     }
-    if (event.type === 'end') return this.finish(live, event.error, event.errorKind);
+    if (event.type === 'end') {
+      if (event.sessionMissing && live.claudeRetry && live.chat.agent === 'claude-code' &&
+          live.chat.status !== 'stopping' && !live.hasProviderOutput) {
+        const retry = live.claudeRetry;
+        live.claudeRetry = undefined;
+        if (this.recoverClaudeSession(live, retry)) return;
+      }
+      return this.finish(live, event.error, event.errorKind);
+    }
     if (live.chat.status === 'stopping') return;
     if (event.type === 'session') {
       const mismatch = live.restartingCodex ? live.chat.sessionId === event.id :
@@ -728,6 +769,7 @@ export class ChatService {
     const last = items.at(-1);
     const base = { id: randomUUID(), at: now() };
     if (event.type === 'request') {
+      live.hasProviderOutput = true;
       const { tool, id } = event.request;
       if (live.queue.some(p => p.request.id === id)) return this.finish(live, 'Duplicate request ID.');
       const elevated = tool === 'Command' || tool === 'Permissions';
@@ -742,9 +784,10 @@ export class ChatService {
       const invalidTool = (tool === 'CodexTool' && (live.chat.agent !== 'codex' || live.chat.codexProfile !== 'full')) ||
         (tool === 'ClaudeTool' && (live.chat.agent !== 'claude-code' || !live.chat.claudeProfile)) ||
         (tool === 'AntigravityTool' && (live.chat.agent !== 'antigravity' || !live.chat.antigravityProfile));
-      if (invalidTool || (live.chat.permission === 'deny-edits' && tool !== 'AskUserQuestion') ||
+      const planEdit = live.chat.permission === 'plan' && (tool === 'Edit' || tool === 'Write' || tool === 'Patch');
+      if (invalidTool || planEdit || (live.chat.permission === 'deny-edits' && tool !== 'AskUserQuestion') ||
           (elevated && (!['codex', 'antigravity'].includes(live.chat.agent) || !['supervised', 'accept-edits', 'auto', 'full'].includes(live.chat.permission ?? '')))) {
-        const hint = invalidTool ? 'Tool unavailable in this profile' : live.chat.permission === 'deny-edits' ? 'Read only' : 'choose Supervised for the next message';
+        const hint = invalidTool ? 'Tool unavailable in this profile' : planEdit ? 'Plan mode' : live.chat.permission === 'deny-edits' ? 'Read only' : 'choose Supervised for the next message';
         const label = tool + ' · Blocked by AgentVan · ' + hint;
         const key = JSON.stringify({ ...event.request, id: undefined, reason: undefined });
         const previous = live.blocked.get(key);
@@ -803,11 +846,13 @@ export class ChatService {
       return;
     }
     if (event.type === 'subagent') {
+      live.hasProviderOutput = true;
       this.applySubagentEvent(live, event);
-      if (!live.queue.length) this.deadline(live, 5 * 60_000);
+      if (!live.queue.length) this.deadline(live, TURN_TIMEOUT_MS);
       live.flush ??= setTimeout(() => this.publish(live), 50);
       return;
     }
+    live.hasProviderOutput = true;
     if (event.type === 'tool') {
       const item = {
         ...base,
@@ -832,7 +877,7 @@ export class ChatService {
     } else {
       items.push({ ...base, kind: 'assistant', text: event.text });
     }
-    if (!live.queue.length) this.deadline(live, 5 * 60_000);
+    if (!live.queue.length) this.deadline(live, TURN_TIMEOUT_MS);
     live.flush ??= setTimeout(() => this.publish(live), 50);
   }
 
@@ -940,7 +985,15 @@ export class ChatService {
     return { turnId: chat.turnId, readOnly: chat.permission === 'deny-edits', prompt: machinePrompt(messages) };
   }
 
-  private excerptTurns(id: string) {
+  private excerptTurns(id: string, excludeTurnId?: string) {
+    if (excludeTurnId) {
+      const rows = this.db.prepare<[string, string, string, string, string, string], string>(`
+        SELECT data FROM chat_turns WHERE chat_id = ? AND id != ? AND (
+          rowid = (SELECT min(rowid) FROM chat_turns WHERE chat_id = ? AND id != ?)
+          OR rowid IN (SELECT rowid FROM chat_turns WHERE chat_id = ? AND id != ? ORDER BY rowid DESC LIMIT 5)
+        ) ORDER BY rowid`).pluck().all(id, excludeTurnId, id, excludeTurnId, id, excludeTurnId);
+      return rows.map(raw => JSON.parse(raw) as ChatTurn);
+    }
     const rows = this.db.prepare<[string, string], string>(`
       SELECT data FROM chat_turns WHERE rowid = (SELECT min(rowid) FROM chat_turns WHERE chat_id = ?)
       OR rowid IN (SELECT rowid FROM chat_turns WHERE chat_id = ? ORDER BY rowid DESC LIMIT 5)
@@ -953,8 +1006,8 @@ export class ChatService {
       .filter(item => item.kind === 'user' || item.kind === 'assistant');
   }
 
-  private excerpts(id: string, status: string) {
-    return handoffPrompt(this.messages(this.excerptTurns(id)), null, status);
+  private excerpts(id: string, status: string, excludeTurnId?: string) {
+    return handoffPrompt(this.messages(this.excerptTurns(id, excludeTurnId)), null, status);
   }
 
   async submit(cmd: ChatCommand, phone?: PhoneInput) {
@@ -1104,7 +1157,7 @@ export class ChatService {
       return live.chat;
     }
     if (cmd.action !== 'create' && cmd.action !== 'send') throw new ChatError('Invalid action.');
-    if (cmd.permission !== undefined && !['ask', 'deny-edits', 'supervised', 'accept-edits', 'auto', 'full'].includes(cmd.permission)) {
+    if (cmd.permission !== undefined && !['ask', 'deny-edits', 'plan', 'supervised', 'accept-edits', 'auto', 'full'].includes(cmd.permission)) {
       throw new ChatError('Invalid chat permission.');
     }
     let files;
@@ -1141,8 +1194,11 @@ export class ChatService {
       if (previous && this.phoneControls(previous).restriction && cmd.permission !== 'ask') throw new ChatError(stale);
       if (previous?.permission === 'deny-edits' && cmd.permission) throw new ChatError(stale);
     }
-    if (cmd.permission && ['supervised', 'auto', 'full'].includes(cmd.permission) && agent !== 'codex' && agent !== 'antigravity') {
+    if (cmd.permission && ['supervised', 'full'].includes(cmd.permission) && agent !== 'codex' && agent !== 'antigravity') {
       throw new ChatError('This mode requires Codex or Antigravity.');
+    }
+    if (cmd.permission === 'plan' && agent !== 'claude-code') {
+      throw new ChatError('Plan mode requires Claude Code.');
     }
     if (cmd.permission === 'full' && cmd.confirmFull !== true) throw new ChatError('Confirm full access for this turn.');
     // A retry may follow a lost HTTP response. Never launch the turn twice.
@@ -1238,6 +1294,10 @@ export class ChatService {
     // Codex persists a disabled multi_agent_version across resume and fork.
     // Retain the original session and profile until the new thread is confirmed.
     const restartingCodex = cmd.action === 'send' && codexAgentsEnabled(codexProfile) && !codexAgentsEnabled(chat.codexProfile);
+    const claudeSessionState = cmd.action === 'send' && agent === 'claude-code' && this.claudeProjectsDir
+      ? claudeSessionTranscriptState(chat.sessionId ?? chat.id, this.claudeProjectsDir)
+      : undefined;
+    const recoveringClaude = claudeSessionState === 'missing' || claudeSessionState === 'empty';
     const native = nativeChatCommand(agent, cmd.text);
     if (native) {
       if (phoneGrant || portable || (cmd.action === 'create' && (cmd.source || cmd.from)))
@@ -1245,8 +1305,10 @@ export class ChatService {
       if (native.kind === 'usage-limits') throw new ChatError('Open usage limits from the chat menu.');
       if (restartingCodex) throw new ChatError('Send a message to start the new Codex thread before using commands.');
       if (files.info.length && native.kind !== 'skill') throw new ChatError('Remove attachments before using this command.');
-      if (native.kind === 'compact' && (!previous || (agent === 'codex' && native.args)))
-        throw new ChatError('Use /compact in an existing chat. Codex does not accept extra instructions.');
+      if (native.kind === 'compact' && (!previous || recoveringClaude || (agent === 'codex' && native.args)))
+        throw new ChatError(recoveringClaude
+          ? 'The previous Claude session is missing. Send a message to start a fresh session before compacting.'
+          : 'Use /compact in an existing chat. Codex does not accept extra instructions.');
       if (native.kind === 'skill' && !/^[\w][\w.:-]{0,127}$/.test(native.name)) throw new ChatError('Choose a skill from the menu.');
       if (native.kind === 'goal') {
         if (agent === 'claude-code' && ['pause', 'resume'].includes(native.args))
@@ -1256,24 +1318,40 @@ export class ChatService {
         if (chat.permission === 'full') throw new ChatError('Choose a permission mode other than one-turn Full access for goals.');
       }
     }
-    const context = restartingCodex ? this.excerpts(chat.id, '') : '';
+    if (claudeSessionState === 'empty') chat.sessionId = randomUUID();
+    const context = restartingCodex || recoveringClaude ? this.excerpts(chat.id, '') : '';
     if (!restartingCodex) chat.codexProfile = codexProfile;
     chat.turnStartedAt = now();
     const user: TranscriptItem = { kind: 'user', id: cmd.turnId, text: cmd.text, at: chat.turnStartedAt };
-    const live: Live = { chat, startedAt: Date.now(), restartingCodex, project: phoneGrant || portable ? undefined : projectIdentity(chat.cwd, agent), uploads: new AnswerFiles(this.uploadRoot),
+    const initialItems: TranscriptItem[] = [user];
+    if (recoveringClaude) {
+      initialItems.push({
+        kind: 'marker',
+        id: randomUUID(),
+        at: now(),
+        label: context
+          ? 'Previous Claude session unavailable · Continued with conversation excerpts'
+          : 'Previous Claude session unavailable · Started a fresh Claude session',
+      });
+    }
+    const prompt = (cmd.text.trim() ? cmd.text : 'Review the attached files.') + files.context;
+    const live: Live = { chat, startedAt: Date.now(), restartingCodex,
+      ...(cmd.action === 'send' && agent === 'claude-code' && !recoveringClaude && native?.kind !== 'compact'
+        ? { claudeRetry: { prompt, images: files.images } } : {}),
+      project: phoneGrant || portable ? undefined : projectIdentity(chat.cwd, agent), uploads: new AnswerFiles(this.uploadRoot),
       queue: [], tools: new Map(), blocked: new Map(), subagents: new Map(), subagentItems: new Map(), subagentMetricChecks: new Map(),
-      turn: { queued, id: cmd.turnId, items: [user], history, permission: chat.permission, claudeProfile, codexProfile, antigravityProfile,
+      turn: { queued, id: cmd.turnId, items: initialItems, history, permission: chat.permission, claudeProfile, codexProfile, antigravityProfile,
       model: chat.model, effort: chat.effort, fast: chat.fast,
       attachments: files.info.length ? files.info : undefined } };
     this.publish(live, 'working');
     this.events.emit('activity', { type: 'task_started', chat: live.chat, turnId: live.turn.id } satisfies ChatActivityEvent);
     if (baseline) this.recordFiles(chat, baseline.files.map(f => path.join(baseline.root, f.path)), true);
     this.live.set(chat.id, live);
-    this.deadline(live, 60_000);
+    this.deadline(live, TURN_TIMEOUT_MS);
     try {
-      const prompt = (cmd.text.trim() ? cmd.text : 'Review the attached files.') + files.context;
-      const launch = restartingCodex ? { ...chat, codexProfile, sessionId: undefined, source: undefined } : chat;
-      live.runtime = provider(launch, cmd.action === 'send' && !restartingCodex,
+      const launch = restartingCodex ? { ...chat, codexProfile, sessionId: undefined, source: undefined }
+        : recoveringClaude ? { ...chat, source: undefined } : chat;
+      live.runtime = provider(launch, cmd.action === 'send' && !restartingCodex && !recoveringClaude,
         context ? context + '\n\nCurrent request\n' + prompt : prompt, event => this.receive(live, event), files.images);
       if (this.live.get(chat.id) !== live) live.runtime.close();
     } catch { this.finish(live, 'Could not start ' + label + '. Check the project and installation.'); }
