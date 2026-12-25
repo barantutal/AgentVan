@@ -1,5 +1,7 @@
 import type { ChatAgent, ChatPermission, ChatToolProfile, ProjectMode } from '@agentvan/shared';
 import { agents, effortLabel } from './chatModels.ts';
+import { projectPermissionKey } from './newSession.ts';
+export { projectPermissionKey };
 import type {
   ChatTaskClass,
   LimitingUsageWindow,
@@ -312,11 +314,6 @@ export function buildSmartRoutingViewModel(
     notice,
     showRefresh: expired || state.timedOut || state.partial || result.allUsageUnknown,
   };
-}
-
-/** Matches `useProjectPermissions` key format so Apply pins permission/tool overrides to the target agent. */
-export function projectPermissionKey(cwd: string, agent: ChatAgent): string {
-  return JSON.stringify([cwd.trim(), agent]);
 }
 
 export function isPermissionMorePermissive(candidate: ProjectMode | ChatPermission | undefined, current: ChatPermission): boolean {

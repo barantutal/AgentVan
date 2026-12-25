@@ -2,6 +2,21 @@ import type { ChatAgent, ChatPermission, ChatSummary, ChatToolProfile, SessionDT
 
 type Defaults = Pick<SettingsDTO, 'launchSurface' | 'launchAgent' | 'launchModel'>;
 
+export function projectPermissionKey(cwd: string, agent: ChatAgent): string {
+  return JSON.stringify([cwd.trim(), agent]);
+}
+
+export function switchedPermission(cwd: string, agent: ChatAgent, override?: ChatPermission) {
+  if (!override) return;
+  if (agent === 'claude-code' && (override === 'supervised' || override === 'full')) return;
+  if (agent !== 'claude-code' && override === 'plan') return;
+  return { key: projectPermissionKey(cwd, agent), value: override };
+}
+
+export function needsNewChat(chat?: Pick<ChatSummary, 'status' | 'sessionId'> | null) {
+  return !!chat && !chat.sessionId && (chat.status === 'error' || chat.status === 'stopped');
+}
+
 /** Only generic new sessions follow the default. Never substitute another provider. */
 export function newChatAgent(settings?: Defaults | null, available?: readonly ChatAgent[]): ChatAgent | undefined {
   if (settings?.launchSurface !== 'chat') return;
