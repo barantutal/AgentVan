@@ -75,6 +75,14 @@ The [Claude Chat adapter](../apps/daemon/src/adapters/claude-code/chat.ts) keeps
 
 Review the tool name, input and project folder before choosing **Allow once** or **Deny**. Accept edits and saved file rules never approve shell, web, subagent or MCP requests. A paired phone cannot send follow-ups or approve requests while Core, Lean or Full is selected.
 
+### External text files in Claude Chat
+
+Regular local desktop and web Claude Chat turns support larger UTF-8 text files (such as TXT, CSV and log reports) up to **20 MiB per file** and **20 MiB combined** (including any inline attachments, up to four files overall). Legacy inline limits (4 MiB combined, 128 KiB combined text, existing image limits) remain unchanged for small attachments, question answers, Codex, Antigravity and mobile.
+
+When you select a file (from the paperclip picker, drag and drop, clipboard or the composer's **Attach file** path hint), AgentVan uploads the bytes on Send to `POST /api/chat-uploads` and stages a private copy in a random per-turn directory under the AgentVan data folder outside your project checkout. The Claude adapter keeps `--restricted` enabled and passes only that turn's private directory via `--add-dir`, alongside a structured untrusted-data manifest recommending chunked `Read` or approved processing. The private copy is deleted on turn completion, Stop, timeout, error, failed launch or daemon shutdown, and abandoned copies are swept on startup. Follow-up turns receive no previous `--add-dir` and require reattachment for fresh access.
+
+Sharing an external file scopes only Claude's built-in file tools (`Read`, `Glob`, `Grep`) to the temporary copy for that turn; it grants no new shell, write, edit or MCP permission. In **Read only** mode, Claude can inspect the copy with `Read` while edits and commands remain blocked. In edit-capable profiles with shell access (`Core`, `Lean`, `Full`), running Python or writing output files still uses the normal approval flow. Deleting the private copy protects the original file from edits through that copy, but cannot erase content already captured in Claude's native session transcript or replies.
+
 ## Codex tool profiles
 
 New desktop and web chats preselect **Full**. Confirm its use on first send or select another profile. Use the picker beside permissions to change tools for the next message in a new or existing chat. The same selection applies to queued follow-ups. **Read only** locks the picker to Local. Older clients without a selection use Local.
