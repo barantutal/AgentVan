@@ -55,11 +55,59 @@ export interface HandoffChecklistRow {
   count?: number;
   detail?: string;
   items?: string[];
+  note?: string;
+}
+
+export function handoffProvenanceLabel(pkg: HandoffPackage | null | undefined): string {
+  switch (pkg?.summarySource) {
+    case 'ai':
+      return pkg.summaryPartial ? 'AI summary (partial history)' : 'AI summary';
+    case 'cached':
+      return 'Cached summary';
+    case 'stale':
+      return 'Outdated cached summary';
+    case 'local':
+    default:
+      return pkg?.aiSummarized ? 'AI summary' : 'Local excerpts';
+  }
+}
+
+export function handoffCoverageSummary(pkg: HandoffPackage | null | undefined): string | null {
+  const cov = pkg?.coverage;
+  if (!cov) return null;
+  const parts: string[] = [];
+  parts.push(`${cov.includedMessages} message${cov.includedMessages === 1 ? '' : 's'} included`);
+  if (cov.shortenedMessages > 0) {
+    parts.push(`${cov.shortenedMessages} shortened`);
+  }
+  if (cov.sourceCoverage === 'complete' && cov.omittedMessages && cov.omittedMessages > 0) {
+    parts.push(`${cov.omittedMessages} omitted`);
+  } else if (cov.sourceCoverage === 'partial') {
+    if (cov.omittedMessages !== null && cov.omittedMessages > 0) {
+      parts.push(`${cov.omittedMessages} omitted (partial window)`);
+    } else if (cov.omittedTurns && cov.omittedTurns > 0) {
+      parts.push(`${cov.omittedTurns} earlier turn${cov.omittedTurns === 1 ? '' : 's'} outside window`);
+    } else {
+      parts.push('partial history');
+    }
+  } else if (cov.sourceCoverage === 'unknown') {
+    parts.push('incomplete source history');
+  }
+  return parts.join(' · ');
 }
 
 export function handoffChecklist(pkg: HandoffPackage | null | undefined): HandoffChecklistRow[] {
   const structured = pkg?.structured;
   const sections = pkg?.sections;
+  const isStale = pkg?.summarySource === 'stale';
+  const isLocalOnly = pkg?.summarySource === 'local' || (!pkg?.summarySource && !pkg?.aiSummarized);
+  const unsummarizedNote = isStale
+    ? 'Outdated summary'
+    : isLocalOnly
+      ? 'Not summarized'
+      : undefined;
+  const workingTreeCount = structured?.fileAttribution?.workingTree.length ?? 0;
+
   return [
     {
       key: 'summary',
@@ -73,6 +121,9 @@ export function handoffChecklist(pkg: HandoffPackage | null | undefined): Handof
       ready: Boolean(sections?.files),
       count: structured?.modifiedFiles.length || undefined,
       items: structured?.modifiedFiles,
+      note: !sections?.files && workingTreeCount > 0
+        ? `${workingTreeCount} unattributed in Git`
+        : undefined,
     },
     {
       key: 'completed',
@@ -80,6 +131,7 @@ export function handoffChecklist(pkg: HandoffPackage | null | undefined): Handof
       ready: Boolean(sections?.completed),
       count: structured?.completedSteps.length || undefined,
       items: structured?.completedSteps,
+      note: !sections?.completed ? unsummarizedNote : undefined,
     },
     {
       key: 'remaining',
@@ -87,6 +139,7 @@ export function handoffChecklist(pkg: HandoffPackage | null | undefined): Handof
       ready: Boolean(sections?.remaining),
       count: structured?.remainingWork.length || undefined,
       items: structured?.remainingWork,
+      note: !sections?.remaining ? unsummarizedNote : undefined,
     },
     {
       key: 'decisions',
@@ -94,6 +147,7 @@ export function handoffChecklist(pkg: HandoffPackage | null | undefined): Handof
       ready: Boolean(sections?.decisions),
       count: structured?.decisions.length || undefined,
       items: structured?.decisions,
+      note: !sections?.decisions ? unsummarizedNote : undefined,
     },
   ];
 }

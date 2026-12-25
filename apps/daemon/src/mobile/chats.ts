@@ -5,7 +5,7 @@ import type { HandoffGit } from '@agentvan/shared';
 import { PassThrough } from 'node:stream';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import type { TaskDeps } from './tasks.ts';
-import { MODEL_CHOICES, phoneChatText, type ChatAttachment, type ChatRequest, type ChatSummary, type ChatTurn, type PhoneChat,
+import { isHandoffMode, MODEL_CHOICES, phoneChatText, type ChatAttachment, type ChatRequest, type ChatSummary, type ChatTurn, type PhoneChat,
   type ChatAnswer, type PhoneChatRequest, type PhoneChatOptions, type PhoneChatPage } from '@agentvan/shared';
 import { ChatError, type ChatService } from '../chat/service.ts';
 import { AttachmentError, prepareAttachments } from '../chat/attachments.ts';
@@ -231,14 +231,22 @@ export function chatRoutes(api: FastifyInstance, chats: ChatService | undefined,
     }
   });
 
-  api.get<{ Params: { id: string } }>('/chat/:id/handoff', async (req, reply) => {
+  api.get<{ Params: { id: string }; Querystring: { mode?: string } }>('/chat/:id/handoff', async (req, reply) => {
     const current = resolve(req, req.params.id);
     if (!current?.device.canContinue || !chats) return reply.code(403).send({ error: 'Check chat sharing on desktop.' });
+    const rawMode = req.query?.mode;
+    if (rawMode !== undefined && rawMode !== '' && !isHandoffMode(rawMode)) {
+      return reply.code(400).send({ error: 'Invalid handoff mode.' });
+    }
+    const mode = rawMode && isHandoffMode(rawMode) ? rawMode : 'smart';
     try {
       const grant = current.grant.id;
       // Apply the same visibility and truncation as history, excluding question answers and tools.
-      const draft = chats.machineHandoff(current.chat.id, turn =>
-        messagesFor({ ...turn, items: turn.items.filter(item => item.kind !== 'marker') }, grant));
+      const draft = chats.machineHandoff(
+        current.chat.id,
+        turn => messagesFor({ ...turn, items: turn.items.filter(item => item.kind !== 'marker') }, grant),
+        { mode },
+      );
       return { ...draft, grant };
     } catch (err) {
       if (err instanceof ChatError) return reply.code(409).send({ error: err.message });

@@ -26,9 +26,15 @@ Choose **Shell** and **New shell** to start a tmux shell in the chat folder. Hid
 
 ## Handoff
 
-Wait for the current turn to finish. **Handoff** prepares an editable message locally from the first and recent conversation turns plus a short Git status when available. It uses the existing secret masker. Review it for sensitive details and edit the task before sending.
+Wait for the current turn to finish. **Handoff** prepares an editable draft locally without calling a model. It masks recognized secrets (including unterminated private key blocks) before selecting text, preserves complete Markdown blocks (tables, code fences, links, lists and headings with their body), and allocates space according to the destination:
 
-Choose **Review in terminal launcher** to open the same folder and editable draft in the terminal launcher. Check the command settings before starting. Opening the launcher does not run a command.
+- **Smart** (default): targets up to 16,000 characters for local Chat, 10,000 characters for Terminal (with shell-quoted byte headroom), and 3,500 characters for paired machines.
+- **Detailed**: targets up to 48,000 characters for local Chat, 16,000 characters for Terminal, and 4,000 characters for paired machines.
+- **Generate AI summary** (optional): runs only on explicit request, routes away from an exhausted source provider when possible, separates unapproved proposals from confirmed decisions and completed work, and revalidates the source turn before returning.
+
+Switch between safe Markdown **Preview** and raw **Edit** views backed by the same draft. The header displays provenance (local excerpts, cached summary, outdated summary, or AI summary), included/omitted message counts or partial-history warnings, and destination capacity. Unsaved manual edits are preserved when refreshing, switching modes or receiving a late summary, with an explicit prompt to replace or keep your edits. The checklist marks itself outdated after manual edits and keeps agent-attributed file edits separate from unattributed working-tree changes. Chained handoffs unwrap prior AgentVan boilerplate and stale Git snapshots while keeping user edits intact.
+
+Choose **Review in terminal launcher…** to open the same folder and editable draft in the terminal launcher. If a Chat draft exceeds terminal character or shell-quoted byte limits, the launcher retains your text, blocks launch and offers **Shorten to fit terminal** for review. Opening the launcher does not run a command.
 
 Choose an installed chat agent and model. Sending starts a separate thread in the same directory. Only the reviewed message is submitted as the first prompt. The daemon checks the source turn, directory and target agent. A changed source turn requires a fresh draft. Delivery retries reuse the same message ID. **Original chat** and **Context → Linked chats** connect the threads across reloads.
 
@@ -36,7 +42,7 @@ For a local handoff to Antigravity, choose a tool profile before sending. **Full
 
 ### Across machines
 
-The [desktop handoff](guide.md#cross-machine-handoff) prepares a separate, text-only draft. For a remote source, the paired interface limits excerpts to visible chat text. The desktop checks the source turn, grant, permissions and original draft again before submitting the edited message. The new chat uses the destination’s folder and installed agent. A local folder is pinned by project identity. A remote folder is pinned by its sharing grant. The first turn uses restricted tools and skips saved approval rules.
+The [desktop handoff](guide.md#cross-machine-handoff) prepares a separate, text-only draft (up to 3,500 characters in Smart mode or 4,000 in Detailed mode, validated against `phoneChatText`). It supports **Preview** and **Edit** views with unsaved-edit protection. For a remote source, the paired interface limits excerpts to visible chat text, respects upstream truncation and excludes tool details, attachments, project memory and Git status. The desktop checks the source turn, grant, permissions and original draft again before submitting the edited message. The new chat uses the destination’s folder and installed agent. A local folder is pinned by project identity. A remote folder is pinned by its sharing grant. The first turn uses restricted tools and skips saved approval rules.
 
 An optional Git transfer runs separately from the text draft. The desktop requests the tracked diff only after **Review Git changes** and checks the destination with the base commit alone. On confirmation it compares a fresh source diff and submits the reviewed patch to the selected checkout. The host checks the folder identity, access, HEAD, clean status and patch with `git apply --check --index` before applying to the working tree. The remote form allows one write attempt. Chat creation takes its baseline after application, so transferred edits count as preexisting work.
 

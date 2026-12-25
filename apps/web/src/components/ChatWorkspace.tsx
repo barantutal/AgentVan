@@ -1,8 +1,29 @@
-import { isShellTerminal, type ChatAgent, type ChatChanges, type ChatCommand, type ChatSummary, type ChatToolProfile } from '@agentvan/shared';
+import {
+  isShellTerminal,
+  validateHandoffDraft,
+  type ChatAgent,
+  type ChatChanges,
+  type ChatCommand,
+  type ChatSummary,
+  type ChatToolProfile,
+  type HandoffMode,
+} from '@agentvan/shared';
 import { antigravityHandoff } from '../newSession.ts';
 import { ChatTools, modes } from './ChatComposer.tsx';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { api, ApiError } from '../api.ts';
+import {
+  acceptPendingDraft,
+  applyGeneratedDraft,
+  chatDraftPhase,
+  createHandoffDraftState,
+  dismissPendingDraft,
+  editDraftText,
+  isDraftEdited,
+  resetDraftToGenerated,
+  type HandoffDraftState,
+} from '../handoffDraft.ts';
+import { HandoffDraftEditor } from './HandoffDraftEditor.tsx';
 import {
   agents,
   chatAgentLabel,
@@ -184,37 +205,92 @@ function Handoff({
   const defaultModel = defaultModelChoice(models);
   const efforts = effortChoices(agent, models, model);
   const activeEffort = chatEffort(efforts, effort);
-  const [draft, setDraft] = useState<Awaited<ReturnType<typeof api.chatHandoff>>>();
+  const [draftState, setDraftState] = useState<HandoffDraftState>(() => createHandoffDraftState('chat', 'smart'));
+  const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const [summarizing, setSummarizing] = useState(false);
   const [retry, setRetry] = useState<Extract<ChatCommand, { action: 'create' }>>();
+  const reqSeq = useRef(0);
   const running = ['working', 'approval', 'stopping'].includes(chat.status);
-  useEffect(() => {
-    if (!visible || running || draft) return;
+  const phase = chatDraftPhase(draftState, chat.turnId, loading, error);
+  const stale = phase === 'stale' && !retry;
+
+  function loadDraft(mode: HandoffMode, force = false) {
+    const seq = ++reqSeq.current;
+    setLoading(true);
     setError('');
-    let live = true;
-    api.chatHandoff(chat.id).then(d => { if (live) setDraft(d); }, e => { if (live) setError(message(e)); });
-    return () => { live = false; };
-  }, [chat.id, running, draft, visible]);
+    api.chatHandoff(chat.id, { destination: 'chat', mode }).then(
+      d => {
+        if (reqSeq.current !== seq) return;
+        setDraftState(prev =>
+          applyGeneratedDraft(
+            prev,
+            {
+              prompt: d.prompt,
+              pkg: d.package ?? null,
+              turnId: d.turnId,
+              canSummarize: Boolean(d.canSummarize),
+              mode,
+              destination: 'chat',
+            },
+            { force },
+          ),
+        );
+        setLoading(false);
+      },
+      e => {
+        if (reqSeq.current !== seq) return;
+        setError(message(e) || 'Could not prepare the handoff.');
+        setLoading(false);
+      },
+    );
+  }
+
+  useEffect(() => {
+    if (!visible || running || phase !== 'initial') return;
+    loadDraft(draftState.mode, true);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [chat.id, running, phase, visible]);
+
   async function summarize() {
-    if (summarizing || busy || running) return;
+    if (summarizing || busy || running || loading || phase !== 'ready') return;
+    const seq = ++reqSeq.current;
     setSummarizing(true);
     setError('');
     try {
-      const next = await api.summarizeChatHandoff(chat.id, available ? agent : undefined);
-      setDraft(next);
+      const next = await api.summarizeChatHandoff(chat.id, {
+        targetAgent: available ? agent : undefined,
+        destination: 'chat',
+        mode: draftState.mode,
+        turnId: draftState.turnId,
+      });
+      if (reqSeq.current !== seq) return;
+      setDraftState(prev =>
+        applyGeneratedDraft(prev, {
+          prompt: next.prompt,
+          pkg: next.package,
+          turnId: next.turnId,
+          canSummarize: next.canSummarize,
+          mode: draftState.mode,
+          destination: 'chat',
+        }),
+      );
     } catch (e) {
-      setError(message(e));
+      if (reqSeq.current === seq) setError(message(e));
     } finally {
-      setSummarizing(false);
+      if (reqSeq.current === seq) setSummarizing(false);
     }
   }
+
+  const validation = validateHandoffDraft(draftState.text, 'chat');
+  const edited = isDraftEdited(draftState);
+
   async function send() {
-    if (!draft || busy || summarizing) return;
+    if (!draftState.turnId || stale || loading || !validation.valid || busy || summarizing) return;
     const cmd = retry ?? { action: 'create', agent, cwd: chat.cwd, model, effort: activeEffort || undefined,
       ...(agent === 'antigravity' && settings),
-      text: draft.prompt, turnId: crypto.randomUUID(), from: { id: chat.id, turnId: draft.turnId } };
+      text: draftState.text, turnId: crypto.randomUUID(), from: { id: chat.id, turnId: draftState.turnId } };
     setBusy(true);
     setError('');
     try {
@@ -229,7 +305,6 @@ function Handoff({
     } finally { setBusy(false); }
   }
   if (!visible) return null;
-  const stale = draft && draft.turnId !== chat.turnId;
   return <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-auto p-4">
     {window.agentvanDesktop?.machines && <button className="flex items-center justify-center gap-2 rounded-lg border border-border p-2 text-sm hover:bg-raised disabled:opacity-50"
       disabled={running || disabled || busy || summarizing || !!retry}
@@ -269,40 +344,50 @@ function Handoff({
     </div>}
     <p className="leading-relaxed text-muted">Start a separate session in this folder. Review the message below and remove sensitive details before sending.</p>
     {running && !retry ? <p>Wait for the current turn to finish.</p>
-      : stale && !retry ? <button className={button} onClick={() => setDraft(undefined)}>Chat changed · Rebuild draft</button>
-      : draft ? <>
-        {draft.package && (
+      : phase === 'failed' ? <button className={button} disabled={disabled}
+          onClick={() => loadDraft(draftState.mode, true)}>Retry loading draft</button>
+      : draftState.turnId ? <>
+        {stale && <p role="alert" className="text-attention">
+          {draftState.pending?.turnId === chat.turnId
+            ? 'The chat changed. Copy any edits you want to keep, then replace the draft before sending.'
+            : 'The chat changed. Refresh the draft before sending.'}
+        </p>}
+        {draftState.pkg && (
           <div className="space-y-2 rounded-lg border border-border bg-raised/60 p-3">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <span className="font-medium text-text">
-                {draft.package.aiSummarized ? 'AI handoff summary' : 'Handoff context'}
-              </span>
-              {draft.canSummarize && (
-                <button
-                  type="button"
-                  disabled={busy || summarizing || disabled || !!retry}
-                  onClick={() => void summarize()}
-                  className="text-accent hover:underline disabled:opacity-50"
-                >
-                  {summarizing ? 'Summarizing…' : draft.package.aiSummarized ? 'Refresh AI summary' : 'Generate AI summary'}
-                </button>
-              )}
-            </div>
-            <HandoffChecklist pkg={draft.package} compact />
-            {draft.package.aiSummarized && draft.package.summaryProvider && (
-              <p className="text-[11px] text-faint">Summarized with {draft.package.summaryProvider}</p>
-            )}
+            <HandoffChecklist pkg={draftState.pkg} compact edited={edited} />
           </div>
         )}
-        <textarea aria-label="Handoff message" value={draft.prompt} maxLength={64000} readOnly={busy || summarizing || !!retry}
-          onChange={e => setDraft({ ...draft, prompt: e.target.value })}
-          className="min-h-36 flex-1 resize-none rounded-lg border border-border bg-bg p-3 text-[13px] leading-relaxed" />
-        {available && <button disabled={busy || summarizing || disabled || !draft.prompt.trim()} onClick={() => void send()}
+        <HandoffDraftEditor
+          label="Handoff message"
+          text={draftState.text}
+          generatedText={draftState.generatedText}
+          destination="chat"
+          mode={draftState.mode}
+          onModeChange={nextMode => {
+            setDraftState(prev => ({ ...prev, mode: nextMode }));
+            loadDraft(nextMode, false);
+          }}
+          onChange={nextText => setDraftState(prev => editDraftText(prev, nextText))}
+          pkg={draftState.pkg}
+          pending={draftState.pending}
+          onAcceptPending={() => setDraftState(acceptPendingDraft)}
+          onDismissPending={() => setDraftState(dismissPendingDraft)}
+          onResetToGenerated={() => setDraftState(resetDraftToGenerated)}
+          onRefresh={() => loadDraft(draftState.mode, false)}
+          canSummarize={draftState.canSummarize && !stale}
+          summarizing={summarizing}
+          onSummarize={() => void summarize()}
+          readOnly={busy || loading || summarizing || !!retry}
+          disabled={disabled}
+          compact
+          allowShortenToFit
+        />
+        {available && <button disabled={busy || loading || stale || summarizing || disabled || !validation.valid} onClick={() => void send()}
           className="rounded-lg bg-accent px-3 py-2 font-semibold text-accent-text hover:opacity-90 disabled:opacity-50">
           {retry ? 'Retry handoff' : 'Send to ' + label}
         </button>}
-        <button className={button} disabled={busy || summarizing || disabled || !!retry || !draft.prompt.trim()}
-          onClick={() => useStore.getState().openLauncher({ agent: available ? agent : chat.agent, cwd: chat.cwd, prompt: draft.prompt })}>
+        <button className={button} disabled={busy || loading || stale || summarizing || disabled || !!retry || !draftState.text.trim()}
+          onClick={() => useStore.getState().openLauncher({ agent: available ? agent : chat.agent, cwd: chat.cwd, prompt: draftState.text })}>
           Review in terminal launcher…
         </button>
       </> : !error && <p>Preparing draft…</p>}
@@ -322,7 +407,7 @@ export function ChatPanel({ chat, tab, setTab, disabled, preferredHandoffAgent }
     </div>
     {tab === 'Changes' && <Changes chat={chat} />}
     {tab === 'Context' && <Context chat={chat} />}
-    <Handoff chat={chat} disabled={disabled} visible={tab === 'Handoff'} preferredTarget={preferredHandoffAgent} />
+    <Handoff key={chat.id} chat={chat} disabled={disabled} visible={tab === 'Handoff'} preferredTarget={preferredHandoffAgent} />
   </ResizablePanel>;
 }
 

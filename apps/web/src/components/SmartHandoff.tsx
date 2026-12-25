@@ -4,6 +4,8 @@ import { api } from '../api.ts';
 import {
   alternativeAgents,
   handoffChecklist,
+  handoffCoverageSummary,
+  handoffProvenanceLabel,
   handoffTriggerHeading,
   type HandoffAgentOption,
 } from '../smartHandoff.ts';
@@ -17,15 +19,28 @@ export function HandoffChecklist({
   loading = false,
   compact = false,
   showDetails = false,
+  edited = false,
 }: {
   pkg: HandoffPackage | null | undefined;
   loading?: boolean;
   compact?: boolean;
   showDetails?: boolean;
+  edited?: boolean;
 }) {
   const rows = handoffChecklist(pkg);
+  const provenance = pkg ? handoffProvenanceLabel(pkg) : null;
+  const coverage = handoffCoverageSummary(pkg);
+  const workingTree = pkg?.structured.fileAttribution?.workingTree ?? [];
+
   return (
     <div className="space-y-2">
+      {(provenance || coverage || edited) && (
+        <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-muted">
+          {provenance && <span className="font-medium text-text">{provenance}</span>}
+          {coverage && <span>{coverage}</span>}
+          {edited && <span className="rounded bg-attention/15 px-1.5 py-0.5 text-[10px] font-medium text-attention">Edited manually — checklist reflects generated draft</span>}
+        </div>
+      )}
       <ul className={compact ? 'grid grid-cols-1 gap-1 sm:grid-cols-2' : 'space-y-1'}>
         {rows.map(row => (
           <li
@@ -44,6 +59,9 @@ export function HandoffChecklist({
             {row.count != null && row.count > 0 && (
               <span className="tabular-nums text-[11px] text-muted">({row.count})</span>
             )}
+            {!row.ready && row.note && (
+              <span className="truncate text-[10.5px] text-faint">· {row.note}</span>
+            )}
           </li>
         ))}
       </ul>
@@ -56,11 +74,37 @@ export function HandoffChecklist({
               <p>{pkg.structured.goal}</p>
             </div>
           )}
+          {pkg.structured.latestRequest && pkg.structured.latestRequest !== pkg.structured.goal && (
+            <div>
+              <div className="font-medium text-text">Latest request</div>
+              <p>{pkg.structured.latestRequest}</p>
+            </div>
+          )}
+          {pkg.structured.constraints && pkg.structured.constraints.length > 0 && (
+            <div>
+              <div className="font-medium text-text">Constraints</div>
+              <ul className="mt-0.5 list-disc space-y-0.5 pl-4">
+                {pkg.structured.constraints.map((item, i) => (
+                  <li key={i}>{item}</li>
+                ))}
+              </ul>
+            </div>
+          )}
           {pkg.structured.modifiedFiles.length > 0 && (
             <div>
               <div className="font-medium text-text">Modified files</div>
               <ul className="mt-0.5 space-y-0.5 font-mono text-[11px]">
                 {pkg.structured.modifiedFiles.map(file => (
+                  <li key={file} className="truncate">{file}</li>
+                ))}
+              </ul>
+            </div>
+          )}
+          {workingTree.length > 0 && (
+            <div>
+              <div className="font-medium text-text">Working tree changes (unattributed)</div>
+              <ul className="mt-0.5 space-y-0.5 font-mono text-[11px]">
+                {workingTree.map(file => (
                   <li key={file} className="truncate">{file}</li>
                 ))}
               </ul>
@@ -72,6 +116,16 @@ export function HandoffChecklist({
               <ul className="mt-0.5 list-disc space-y-0.5 pl-4">
                 {pkg.structured.completedSteps.map((step, i) => (
                   <li key={i}>{step}</li>
+                ))}
+              </ul>
+            </div>
+          )}
+          {pkg.structured.proposals && pkg.structured.proposals.length > 0 && (
+            <div>
+              <div className="font-medium text-text">Proposals (pending approval)</div>
+              <ul className="mt-0.5 list-disc space-y-0.5 pl-4">
+                {pkg.structured.proposals.map((item, i) => (
+                  <li key={i}>{item}</li>
                 ))}
               </ul>
             </div>
@@ -92,6 +146,16 @@ export function HandoffChecklist({
               <ul className="mt-0.5 list-disc space-y-0.5 pl-4">
                 {pkg.structured.decisions.map((decision, i) => (
                   <li key={i}>{decision}</li>
+                ))}
+              </ul>
+            </div>
+          )}
+          {pkg.structured.verification && pkg.structured.verification.length > 0 && (
+            <div>
+              <div className="font-medium text-text">Verification</div>
+              <ul className="mt-0.5 list-disc space-y-0.5 pl-4">
+                {pkg.structured.verification.map((item, i) => (
+                  <li key={i}>{item}</li>
                 ))}
               </ul>
             </div>

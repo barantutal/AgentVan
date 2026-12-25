@@ -1056,7 +1056,8 @@ export function ChatView({
             </div>
           )}
           {origin && <SourceEditor origin={origin} fork={fork} target={label} disabled={locked} onBusy={setSummarizing}
-            toggle={canFork ? () => setPreferSummary(!preferSummary) : undefined} text={summary} change={setSummary} />}
+            toggle={canFork ? () => setPreferSummary(!preferSummary) : undefined} text={summary} change={setSummary}
+            extraChars={text.trim() ? text.trim().length + (summary.trim() ? 2 : 0) : 0} />}
           {message.length > 64000 && <p role="alert" className="mb-2 text-xs text-error">Shorten the summary or message to 64,000 characters combined.</p>}
           {chat?.source?.mode === 'fork' && chat.status === 'error' && <button className={button + ' mb-2'}
             onClick={() => useStore.getState().activate({ kind: 'chat', id: '', sourceId: chat.source!.id, useSummary: true })}>

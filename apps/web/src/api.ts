@@ -4,7 +4,9 @@ import type {
   AntigravityUsageReport,
   ChatArchiveRequest,
   MachineDraft,
+  HandoffDestination,
   HandoffGit,
+  HandoffMode,
   HandoffPackage,
   HostResources,
   ChatAgent,
@@ -104,16 +106,29 @@ export const api = {
   archiveChats: (body: ChatArchiveRequest) => request<{ ok: true }>('/api/chats/archive', { method: 'POST', body }),
   chatChanges: (id: string, file?: string) => request<ChatChanges>(
     '/api/chats/' + encodeURIComponent(id) + '/changes' + (file ? '?file=' + encodeURIComponent(file) : '')),
-  chatHandoff: (id: string) =>
-    request<{ turnId: string; prompt: string; package?: HandoffPackage; canSummarize?: boolean }>(
-      '/api/chats/' + encodeURIComponent(id) + '/handoff',
-    ),
-  summarizeChatHandoff: (id: string, targetAgent?: LaunchAgent) =>
-    request<{ turnId: string; prompt: string; package: HandoffPackage; canSummarize: boolean }>(
+  chatHandoff: (id: string, opts?: { destination?: HandoffDestination; mode?: HandoffMode }) => {
+    const params = new URLSearchParams();
+    if (opts?.destination) params.set('destination', opts.destination);
+    if (opts?.mode) params.set('mode', opts.mode);
+    const qs = params.toString();
+    return request<{ turnId: string; prompt: string; package?: HandoffPackage; canSummarize?: boolean }>(
+      '/api/chats/' + encodeURIComponent(id) + '/handoff' + (qs ? '?' + qs : ''),
+    );
+  },
+  summarizeChatHandoff: (
+    id: string,
+    opts?: LaunchAgent | { targetAgent?: LaunchAgent; destination?: HandoffDestination; mode?: HandoffMode; turnId?: string },
+  ) => {
+    const body = typeof opts === 'string' ? { targetAgent: opts } : (opts ?? {});
+    return request<{ turnId: string; prompt: string; package: HandoffPackage; canSummarize: boolean }>(
       '/api/chats/' + encodeURIComponent(id) + '/handoff/summarize',
-      { method: 'POST', body: targetAgent ? { targetAgent } : {} },
+      { method: 'POST', body },
+    );
+  },
+  machineHandoff: (id: string, opts?: { mode?: HandoffMode }) =>
+    request<MachineDraft>(
+      '/api/chats/' + encodeURIComponent(id) + '/machine-handoff' + (opts?.mode ? '?mode=' + encodeURIComponent(opts.mode) : ''),
     ),
-  machineHandoff: (id: string) => request<MachineDraft>('/api/chats/' + encodeURIComponent(id) + '/machine-handoff'),
   machinePatch: (id: string) => request<HandoffGit & { turnId: string }>('/api/chats/' + encodeURIComponent(id) + '/machine-patch'),
   receiveGit: (body: HandoffGit & { cwd: string; agent: ChatAgent; projectId: string }) =>
     request<{ applied: boolean }>('/api/handoff-git', { method: 'POST', body }),
@@ -167,16 +182,29 @@ export const api = {
     return ((await response.json()) as { path: string }).path;
   },
   markSeen: (sessionId: string) => request<{ ok: true }>(`/api/sessions/${sessionId}/seen`, { method: 'POST', body: {} }),
-  sessionChat: (id: string) => request<SessionChatPreview>('/api/sessions/' + encodeURIComponent(id) + '/chat'),
-  handoff: (id: string) =>
-    request<{ cwd: string; prompt: string; package?: HandoffPackage; canSummarize?: boolean }>(
-      `/api/sessions/${encodeURIComponent(id)}/handoff`,
+  sessionChat: (id: string, opts?: { mode?: HandoffMode }) =>
+    request<SessionChatPreview>(
+      '/api/sessions/' + encodeURIComponent(id) + '/chat' + (opts?.mode ? '?mode=' + encodeURIComponent(opts.mode) : ''),
     ),
-  summarizeSessionHandoff: (id: string, targetAgent?: LaunchAgent) =>
-    request<{ cwd: string; prompt: string; package: HandoffPackage; canSummarize: boolean }>(
+  handoff: (id: string, opts?: { destination?: HandoffDestination; mode?: HandoffMode }) => {
+    const params = new URLSearchParams();
+    if (opts?.destination) params.set('destination', opts.destination);
+    if (opts?.mode) params.set('mode', opts.mode);
+    const qs = params.toString();
+    return request<{ cwd: string; revision?: string; prompt: string; package?: HandoffPackage; canSummarize?: boolean }>(
+      `/api/sessions/${encodeURIComponent(id)}/handoff${qs ? '?' + qs : ''}`,
+    );
+  },
+  summarizeSessionHandoff: (
+    id: string,
+    opts?: LaunchAgent | { targetAgent?: LaunchAgent; destination?: HandoffDestination; mode?: HandoffMode; revision?: string },
+  ) => {
+    const body = typeof opts === 'string' ? { targetAgent: opts } : (opts ?? {});
+    return request<{ cwd: string; revision?: string; prompt: string; package: HandoffPackage; canSummarize: boolean }>(
       `/api/sessions/${encodeURIComponent(id)}/handoff/summarize`,
-      { method: 'POST', body: targetAgent ? { targetAgent } : {} },
-    ),
+      { method: 'POST', body },
+    );
+  },
   transcript: (sessionId: string, opts?: { around?: string; limit?: number }) => {
     const limit = opts?.limit ?? 400;
     const around = opts?.around;

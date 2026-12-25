@@ -4,9 +4,9 @@ import os from 'node:os';
 import path from 'node:path';
 import { EventEmitter } from 'node:events';
 import {
-  canArchiveChat, CHAT_FILE_LIMIT, codexAgentsEnabled, nativeChatCommand, phoneChatRestriction, phoneChatText, type ChatArchiveRequest,
+  canArchiveChat, CHAT_FILE_LIMIT, codexAgentsEnabled, HANDOFF_BUDGETS, nativeChatCommand, phoneChatRestriction, phoneChatText, type ChatArchiveRequest,
   EFFORT_CHOICES, MODEL_CHOICES, type ChatAgent, type ChatChanges, type ChatFileInfo, type ChatPreferenceRequest, type ChatCommand, type ChatFrame, type ChatRequest,
-  type ChatSlashCommand, type ChatStatus, type ChatSubagent, type ChatSubagentStatus, type ChatSubagentTranscript, type ChatSummary, type ChatTurn, type ChatUploadResponse, type EpisodeDTO, type HandoffTriggerKind, type TranscriptItem,
+  type ChatSlashCommand, type ChatStatus, type ChatSubagent, type ChatSubagentStatus, type ChatSubagentTranscript, type ChatSummary, type ChatTurn, type ChatUploadResponse, type EpisodeDTO, type HandoffDestination, type HandoffMode, type HandoffTriggerKind, type TranscriptItem,
 } from '@agentvan/shared';
 import { readAntigravitySubagentTranscript } from '../adapters/antigravity/subagents.ts';
 import { claudeSessionTranscriptState } from '../adapters/claude-code/chat.ts';
@@ -21,7 +21,7 @@ import { defaultMode, preferences, projectIdentity, projectRule, remember, remem
 import { AnswerFiles, resolveAnswers } from './questions.ts';
 import { checkout, fileDiff } from './changes.ts';
 import { exportGit } from './handoffGit.ts';
-import { buildHandoffPackage, handoffPrompt, machinePrompt, workspaceStatus } from '../handoff.ts';
+import { buildHandoffPackage, handoffPrompt, machinePrompt, workspaceStatus, type HandoffSummaryExtras } from '../handoff.ts';
 import { prepareAttachments, AttachmentError, type ChatImage } from './attachments.ts';
 import { ChatUploads, UploadError, type UploadTarget } from './uploads.ts';
 import { expandHome } from '../util.ts';
@@ -1010,25 +1010,58 @@ export class ChatService {
   async handoff(
     id: string,
     episode: Pick<EpisodeDTO, 'content' | 'stale' | 'model'> | null = null,
-    opts: { aiSummarized?: boolean; summaryProvider?: string } = {},
+    opts: {
+      aiSummarized?: boolean;
+      summaryProvider?: string;
+      summaryExtras?: HandoffSummaryExtras;
+      summaryPartial?: boolean;
+      summaryPartialReason?: string;
+      expectedTurnId?: string;
+      destination?: HandoffDestination;
+      mode?: HandoffMode;
+    } = {},
   ) {
     const chat = this.get(id);
     if (this.live.has(id)) throw new ChatError('Wait for this turn to finish before handing off.');
+    if (opts.expectedTurnId && chat.turnId !== opts.expectedTurnId) throw new ChatError(stale);
     if (projectDirectory(chat.cwd) !== chat.cwd) throw new ChatError('The project folder has moved.');
     const status = await workspaceStatus(chat.cwd);
-    if (this.get(id).turnId !== chat.turnId) throw new ChatError(stale);
+    const latest = this.get(id);
+    if (this.live.has(id) || latest.turnId !== chat.turnId) throw new ChatError(stale);
+    const destination: HandoffDestination = opts.destination ?? 'chat';
+    const mode: HandoffMode = opts.mode ?? 'smart';
+    const maxTurns = mode === 'detailed' ? 80 : 40;
+    const win = this.handoffWindow(id, { maxTurns });
+    const messages = this.messages(win.turns);
+    const isPartial = win.omittedTurns > 0 || Boolean(opts.summaryPartial);
+    const partialReason =
+      opts.summaryPartialReason ??
+      (win.omittedTurns > 0
+        ? `Loaded the opening turn and ${win.turns.length} bounded turns out of ${win.totalTurns} total turns.`
+        : undefined);
     const pkg = buildHandoffPackage({
       sourceKind: 'chat',
       sourceId: chat.id,
       sourceAgent: chat.agent,
       turnId: chat.turnId,
       cwd: chat.cwd,
-      messages: this.messages(this.excerptTurns(id)),
-      episode,
-      gitStatus: status,
-      editedFiles: this.editedFiles(chat),
+      messages,
+      episode: destination === 'machine' ? null : episode,
+      gitStatus: destination === 'machine' ? '' : status,
+      editedFiles: destination === 'machine' ? [] : this.editedFiles(chat),
       aiSummarized: opts.aiSummarized,
       summaryProvider: opts.summaryProvider,
+      summaryExtras: opts.summaryExtras,
+      summaryPartial: opts.summaryPartial,
+      destination,
+      mode,
+      chained: Boolean(chat.from || chat.source?.mode === 'summary'),
+      sourceMeta: {
+        totalMessages: win.omittedTurns === 0 ? messages.length : null,
+        sourceCoverage: isPartial ? 'partial' : 'complete',
+        ...(win.omittedTurns > 0 ? { omittedTurns: win.omittedTurns } : {}),
+        ...(partialReason ? { partialReason } : {}),
+      },
     });
     return { turnId: chat.turnId, prompt: pkg.prompt, package: pkg };
   }
@@ -1050,27 +1083,55 @@ export class ChatService {
     return chat;
   }
 
-  machineHandoff(id: string, visible?: (turn: ChatTurn) => Parameters<typeof machinePrompt>[0]) {
+  machineHandoff(
+    id: string,
+    visible?: (turn: ChatTurn) => Parameters<typeof machinePrompt>[0],
+    opts: { mode?: HandoffMode } = {},
+  ) {
     const chat = this.idleSource(id);
-    const turns = this.excerptTurns(id);
-    const messages = visible ? turns.flatMap(visible) : this.messages(turns);
-    return { turnId: chat.turnId, readOnly: chat.permission === 'deny-edits', prompt: machinePrompt(messages) };
+    const mode: HandoffMode = opts.mode ?? 'smart';
+    const maxTurns = mode === 'detailed' ? 40 : 24;
+    const win = this.handoffWindow(id, { maxTurns });
+    const messages = visible ? win.turns.flatMap(visible) : this.messages(win.turns);
+    const prompt = machinePrompt(messages, {
+      mode,
+      sourceMeta: {
+        totalMessages: win.omittedTurns === 0 ? messages.length : null,
+        sourceCoverage: win.omittedTurns === 0 ? 'complete' : 'partial',
+        ...(win.omittedTurns > 0 ? { omittedTurns: win.omittedTurns } : {}),
+      },
+    });
+    return { turnId: chat.turnId, readOnly: chat.permission === 'deny-edits', prompt };
   }
 
-  private excerptTurns(id: string, excludeTurnId?: string) {
-    if (excludeTurnId) {
-      const rows = this.db.prepare<[string, string, string, string, string, string], string>(`
+  private handoffWindow(id: string, options: { maxTurns?: number; excludeTurnId?: string } = {}) {
+    const maxTurns = Math.max(2, Math.min(200, Math.floor(options.maxTurns ?? 40)));
+    const recentLimit = maxTurns - 1;
+    if (options.excludeTurnId) {
+      const totalTurns = (
+        this.db.prepare<[string, string], { n: number }>(
+          'SELECT COUNT(*) AS n FROM chat_turns WHERE chat_id = ? AND id != ?',
+        ).get(id, options.excludeTurnId)?.n ?? 0
+      );
+      const rows = this.db.prepare<[string, string, string, string, string, string, number], string>(`
         SELECT data FROM chat_turns WHERE chat_id = ? AND id != ? AND (
           rowid = (SELECT min(rowid) FROM chat_turns WHERE chat_id = ? AND id != ?)
-          OR rowid IN (SELECT rowid FROM chat_turns WHERE chat_id = ? AND id != ? ORDER BY rowid DESC LIMIT 5)
-        ) ORDER BY rowid`).pluck().all(id, excludeTurnId, id, excludeTurnId, id, excludeTurnId);
-      return rows.map(raw => JSON.parse(raw) as ChatTurn);
+          OR rowid IN (SELECT rowid FROM chat_turns WHERE chat_id = ? AND id != ? ORDER BY rowid DESC LIMIT ?)
+        ) ORDER BY rowid`).pluck().all(
+        id, options.excludeTurnId, id, options.excludeTurnId, id, options.excludeTurnId, recentLimit,
+      );
+      const turns = rows.map(raw => JSON.parse(raw) as ChatTurn);
+      return { turns, totalTurns, omittedTurns: Math.max(0, totalTurns - turns.length) };
     }
-    const rows = this.db.prepare<[string, string], string>(`
+    const totalTurns = (
+      this.db.prepare<[string], { n: number }>('SELECT COUNT(*) AS n FROM chat_turns WHERE chat_id = ?').get(id)?.n ?? 0
+    );
+    const rows = this.db.prepare<[string, string, number], string>(`
       SELECT data FROM chat_turns WHERE rowid = (SELECT min(rowid) FROM chat_turns WHERE chat_id = ?)
-      OR rowid IN (SELECT rowid FROM chat_turns WHERE chat_id = ? ORDER BY rowid DESC LIMIT 5)
-      ORDER BY rowid`).pluck().all(id, id);
-    return rows.map(raw => JSON.parse(raw) as ChatTurn);
+      OR rowid IN (SELECT rowid FROM chat_turns WHERE chat_id = ? ORDER BY rowid DESC LIMIT ?)
+      ORDER BY rowid`).pluck().all(id, id, recentLimit);
+    const turns = rows.map(raw => JSON.parse(raw) as ChatTurn);
+    return { turns, totalTurns, omittedTurns: Math.max(0, totalTurns - turns.length) };
   }
 
   private messages(turns: ChatTurn[]) {
@@ -1079,7 +1140,18 @@ export class ChatService {
   }
 
   private excerpts(id: string, status: string, excludeTurnId?: string) {
-    return handoffPrompt(this.messages(this.excerptTurns(id, excludeTurnId)), null, status);
+    const win = this.handoffWindow(id, { maxTurns: 20, excludeTurnId });
+    const msgs = this.messages(win.turns);
+    return handoffPrompt(msgs, null, status, {
+      destination: 'recovery',
+      mode: 'smart',
+      maxCharsOverride: HANDOFF_BUDGETS.recovery.targetChars,
+      sourceMeta: {
+        totalMessages: win.omittedTurns === 0 ? msgs.length : null,
+        sourceCoverage: win.omittedTurns === 0 ? 'complete' : 'partial',
+        ...(win.omittedTurns > 0 ? { omittedTurns: win.omittedTurns } : {}),
+      },
+    });
   }
 
   async submit(cmd: ChatCommand, phone?: PhoneInput) {
