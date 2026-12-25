@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { antigravityHandoff, chatDefaults, chatToolProfile, needsNewChat, newChatAgent, sessionChatPane, switchedPermission } from '../src/newSession.ts';
+import { antigravityHandoff, chatDefaults, chatToolProfile, handoffPermission, needsNewChat, newChatAgent, sessionChatPane, switchedPermission } from '../src/newSession.ts';
 
 test('manual agent changes retain only compatible explicit permissions', () => {
   for (const agent of installed) {
@@ -28,6 +28,21 @@ test('Antigravity handoff uses new chat tools with review and respects read only
   assert.deepEqual(antigravityHandoff('ask', 'core'), { antigravityProfile: 'core', permission: 'supervised' });
   assert.deepEqual(antigravityHandoff('full', 'files'), { antigravityProfile: 'files', permission: 'ask' });
   assert.deepEqual(antigravityHandoff('deny-edits', 'full'), { antigravityProfile: 'files', permission: 'deny-edits' });
+  assert.deepEqual(antigravityHandoff('deny-edits', 'full', 'auto'), { antigravityProfile: 'full', permission: 'auto' });
+  assert.deepEqual(antigravityHandoff('ask', 'full', 'deny-edits'), { antigravityProfile: 'files', permission: 'deny-edits' });
+});
+
+test('handoffPermission defaults safely and preserves compatible explicit selections across agents', () => {
+  assert.equal(handoffPermission('codex', 'auto'), 'supervised');
+  assert.equal(handoffPermission('claude-code', 'auto'), 'ask');
+  assert.equal(handoffPermission('codex', 'deny-edits'), 'deny-edits');
+  assert.equal(handoffPermission('claude-code', 'deny-edits'), 'deny-edits');
+  assert.equal(handoffPermission('codex', 'deny-edits', 'auto'), 'auto');
+  assert.equal(handoffPermission('codex', 'ask', 'full'), 'full');
+  assert.equal(handoffPermission('claude-code', 'ask', 'full'), 'ask');
+  assert.equal(handoffPermission('claude-code', 'ask', 'plan'), 'plan');
+  assert.equal(handoffPermission('codex', 'ask', 'plan'), 'supervised');
+  assert.equal(handoffPermission('antigravity', 'ask', 'accept-edits', 'core'), 'accept-edits');
 });
 
 const installed = ['claude-code', 'codex', 'antigravity'];
