@@ -220,15 +220,19 @@ export class ChatService {
       if (chat.agent !== 'claude-code') {
         throw new UploadError('External file uploads are supported only in local Claude Chat.', 400);
       }
+      this.chatUploads.assertOutsideProject(chat.cwd);
       target = { action: 'send', chatId: chat.id };
     } else if (opts.action === 'create') {
       if (typeof opts.cwd !== 'string' || !opts.cwd.trim() || opts.chatId !== undefined) {
         throw new UploadError('Choose a project folder.', 400);
       }
       target = { action: 'create', cwd: projectDirectory(opts.cwd) };
+      this.chatUploads.assertOutsideProject(target.cwd);
     } else {
       throw new UploadError('Invalid upload action.', 400);
     }
+    // A previously started chat may already have access to the parent directory.
+    for (const { chat } of this.live.values()) this.chatUploads.assertOutsideProject(chat.cwd);
     return this.chatUploads.stage({ name: opts.name, bytes: opts.bytes, turnId: opts.turnId, target });
   }
 
@@ -1453,6 +1457,15 @@ export class ChatService {
         if (!previous && (!native.args || ['clear', 'pause', 'resume'].includes(native.args)))
           throw new ChatError('Enter an objective after /goal to start a new chat.');
         if (chat.permission === 'full') throw new ChatError('Choose a permission mode other than one-turn Full access for goals.');
+      }
+    }
+    // Recheck at launch, including ordinary turns while another chat has copies.
+    if (this.chatUploads.hasCopies) {
+      try {
+        this.chatUploads.assertOutsideProject(chat.cwd);
+      } catch (err) {
+        if (err instanceof UploadError) throw new ChatError(err.message);
+        throw err;
       }
     }
     if (claudeSessionState === 'empty') chat.sessionId = randomUUID();

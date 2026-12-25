@@ -186,6 +186,23 @@ export class ChatUploads {
     try { fs.chmodSync(this.root, 0o700); } catch { /* ignore on restricted filesystems */ }
   }
 
+  get hasCopies(): boolean {
+    return this.pending.size > 0 || this.activeTurns.size > 0;
+  }
+
+  assertOutsideProject(cwd: string): void {
+    this.ensureRoot();
+    const root = fs.realpathSync.native(this.root);
+    const project = fs.realpathSync.native(cwd);
+    const contains = (parent: string, child: string) => {
+      const rel = path.relative(parent, child);
+      return !path.isAbsolute(rel) && rel !== '..' && !rel.startsWith('..' + path.sep);
+    };
+    if (contains(project, root) || contains(root, project)) {
+      throw new UploadError('Project overlaps private upload storage. Choose a separate project folder.', 409);
+    }
+  }
+
   beginUpload(): () => void {
     if (this.activeUploads >= this.maxConcurrent) {
       throw new UploadError('Too many uploads in progress. Try again shortly.', 429);

@@ -45,6 +45,7 @@ function validLoad(raw: unknown): LoadSelection {
 
 /** Lifecycle of terminals (tmux sessions). */
 export class TerminalManager {
+  private readonly starting = new Set<string>();
   private reconciling: Promise<Set<string>> | null = null;
   /** Consecutive listings that found no tmux server */
   private serverMissing = 0;
@@ -124,8 +125,8 @@ export class TerminalManager {
     };
     // Agent detection may have yielded while the desktop revoked a phone's project.
     if (stillAllowed && !stillAllowed()) throw new LaunchError('Task access changed.');
-    this.store.saveTerminal(terminal, launch);
-    await this.start(adapter, terminal, launch, { resume: req.resumeSessionId, initialPrompt: req.prompt });
+    await this.createTerminal(terminal, launch, () =>
+      this.start(adapter, terminal, launch, { resume: req.resumeSessionId, initialPrompt: req.prompt }));
     return { terminal: this.store.getTerminal(terminal.id) ?? terminal, sessionId };
   }
 
@@ -155,9 +156,18 @@ export class TerminalManager {
       createdAt: nowIso(),
       closedAt: null,
     };
-    this.store.saveTerminal(terminal, {});
-    await this.startShell(terminal);
+    await this.createTerminal(terminal, {}, () => this.startShell(terminal));
     return { terminal: this.store.getTerminal(terminal.id) ?? terminal, sessionId: null };
+  }
+
+  private async createTerminal(terminal: TerminalDTO, launch: TerminalLaunch, start: () => Promise<void>) {
+    this.starting.add(terminal.id);
+    try {
+      this.store.saveTerminal(terminal, launch);
+      await start();
+    } finally {
+      this.starting.delete(terminal.id);
+    }
   }
 
   /** Starts a plain interactive login shell in a new tmux session. Closes the terminal if that fails. */
@@ -266,12 +276,14 @@ export class TerminalManager {
   }
 
   private async reconcileOnce(restoreAfter: number): Promise<Set<string>> {
-    const listedAt = Date.now();
+    // A launch may finish while tmux is listing. Only reconcile terminals already started at snapshot time.
+    const eligible = new Set(this.store.listTerminals({ openOnly: true })
+      .filter(t => !this.starting.has(t.id)).map(t => t.id));
     const failed = new Set<string>();
     const listed = await this.tmux.listSessions(failed);
     if (listed === null) {
       this.serverMissing += 1;
-      return this.serverMissing >= restoreAfter ? this.restoreAll() : new Set();
+      return this.serverMissing >= restoreAfter ? this.restoreAll(eligible) : new Set();
     }
     this.serverMissing = 0;
     const live = new Set(listed);
@@ -279,8 +291,7 @@ export class TerminalManager {
     const hasLiveShell = open.some((terminal) => isShellTerminal(terminal) && live.has(terminal.id));
     const paths = hasLiveShell && typeof this.tmux.listSessionPaths === 'function' ? await this.tmux.listSessionPaths() : null;
     for (const terminal of open) {
-      // A terminal created while the list was being taken won't appear in it; don't close it.
-      if (Date.parse(terminal.createdAt) >= listedAt - 2000) continue;
+      if (!eligible.has(terminal.id)) continue;
       if (!live.has(terminal.id)) {
         this.sessions.terminalClosed(terminal.id, true);
         continue;
@@ -297,10 +308,11 @@ export class TerminalManager {
   }
 
   /** Starts every open terminal again; ones that can't be resumed are closed. */
-  private async restoreAll(): Promise<Set<string>> {
+  private async restoreAll(eligible: Set<string>): Promise<Set<string>> {
     this.serverMissing = 0;
     const restored = new Set<string>();
     for (const terminal of this.store.listTerminals({ openOnly: true })) {
+      if (!eligible.has(terminal.id)) continue;
       if (isShellTerminal(terminal)) {
         const cwd = isDirectory(terminal.cwd) ? terminal.cwd : os.homedir();
         const next = cwd === terminal.cwd ? terminal : { ...terminal, cwd };

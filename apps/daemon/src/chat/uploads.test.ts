@@ -17,6 +17,27 @@ import { prepareAttachments } from './attachments.ts';
 import { ChatError, ChatService, type ChatProvider } from './service.ts';
 import { ChatUploads, UploadError } from './uploads.ts';
 
+test('isolates uploads from overlapping projects in either launch order', async t => {
+  const { home, project, uploadsRoot, service } = makeFixture(t);
+  const stage = (cwd: string) => service.stageUpload({
+    action: 'create', cwd, name: 'private.txt', bytes: Buffer.from('private'), turnId: randomUUID(),
+  });
+  const launch = () => service.command({ action: 'create', cwd: home, model: '', text: 'hello', turnId: randomUUID() });
+  const alias = path.join(project, 'alias');
+  fs.symlinkSync(home, alias, 'dir');
+  for (const cwd of [home, alias, uploadsRoot]) assert.throws(() => stage(cwd), /overlaps/);
+  assert.deepEqual(fs.readdirSync(uploadsRoot), []);
+  const chat = launch();
+  assert.throws(() => stage(project), /overlaps/);
+  await Promise.resolve();
+  assert.throws(() => service.stageUpload({ action: 'send', chatId: chat.id, turnId: randomUUID(),
+    name: 'private.txt', bytes: Buffer.from('private') }), /overlaps/);
+  const ref = stage(project);
+  assert.throws(launch, /overlaps/);
+  service.cancelUpload(ref.id);
+  launch();
+});
+
 const REPORT_BYTES = 1_850_534;
 
 function syntheticReport(targetBytes = REPORT_BYTES): Buffer {

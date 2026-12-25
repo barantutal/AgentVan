@@ -1731,6 +1731,39 @@ test('creating phone chats needs a separate folder grant, Continue and a single-
   assert.equal(chats.list().length, 2);
 });
 
+test('handoff survives disconnect during checkout and an identical retry returns one chat', async t => {
+  const { devices, device, cwd, send, grant, get, app, auth, chats } = await chatFixture(t, 'codex');
+  send({ type: 'end' });
+  devices.allowProject(device, cwd, 'chatProjects');
+  devices.setContinue(device, true);
+  devices.setChatCreation(device, grant()!, true);
+  let disconnected = false;
+  app.addHook('preHandler', async (req, reply) => {
+    if (req.method === 'POST') Object.defineProperty(reply.raw, 'destroyed', { configurable: true, get: () => disconnected });
+  });
+  const { ticket } = (await get('/api/chats/options')).json();
+  const submit = chats.submit.bind(chats);
+  t.mock.method(chats, 'submit', async (...args: Parameters<typeof submit>) => {
+    const launch = submit(...args);
+    disconnected = true;
+    try { return await launch; } finally { disconnected = false; }
+  });
+  const start = (prompt = 'Review') => app.inject({ method: 'POST', url: '/api/chats', headers: auth,
+    payload: { ticket, project: grant(), agent: 'codex', model: 'sample', prompt, handoff: 'ask' } });
+  const first = await start();
+  assert.equal(first.statusCode, 200);
+  assert.deepEqual((await start()).json(), first.json());
+  assert.equal((await start('Changed')).statusCode, 409);
+  assert.equal(chats.list().length, 2);
+  send({ type: 'end' });
+  // Ordinary phone submissions still cancel on disconnect.
+  const fresh = (await get('/api/chats/options')).json();
+  const ordinary = await app.inject({ method: 'POST', url: '/api/chats', headers: auth,
+    payload: { ticket: fresh.ticket, project: grant(), agent: 'codex', model: 'sample', prompt: 'Review' } });
+  assert.equal(ordinary.statusCode, 409);
+  assert.equal(chats.list().length, 2);
+});
+
 test('phone Codex launch rechecks Continue after asynchronous checkout', async t => {
   const { devices, device, cwd, send, grant, get, app, auth, chats } = await chatFixture(t, 'codex');
   send({ type: 'end' });
