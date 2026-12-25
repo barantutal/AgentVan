@@ -149,9 +149,9 @@ export const modes: Record<ChatPermission, string> = {
   full: 'Full access',
 };
 
-export function PermissionPicker({ ref, value, change, disabled, supervisedCapable, planCapable }: {
+export function PermissionPicker({ ref, value, change, disabled, supervisedCapable, planCapable, label = 'Permissions' }: {
   ref?: Ref<HTMLSelectElement>;
-  value: ChatPermission; change: (mode: ChatPermission) => void; disabled: boolean; supervisedCapable: boolean; planCapable?: boolean;
+  value: ChatPermission; change: (mode: ChatPermission) => void; disabled: boolean; supervisedCapable: boolean; planCapable?: boolean; label?: string;
 }) {
 
   const hint = supervisedCapable && value === 'ask' ? 'Only edits can be approved. Choose Supervised to review commands and extra access.'
@@ -160,7 +160,7 @@ export function PermissionPicker({ ref, value, change, disabled, supervisedCapab
     <Icon name="shield" size={14} className="shrink-0" />
     <span>{modes[value]}</span>
     <Icon name="chevron" size={11} className="rotate-90" />
-    <select ref={ref} aria-label="Permissions" className={select} disabled={disabled} value={value}
+    <select ref={ref} aria-label={label} className={select} disabled={disabled} value={value}
       onChange={e => change(e.target.value as ChatPermission)}>
       {supervisedCapable && <option value="supervised">{modes.supervised}</option>}
       <option value="ask">{modes.ask}</option>

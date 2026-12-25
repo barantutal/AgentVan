@@ -1425,8 +1425,7 @@ export class ChatService {
         if (this.live.has(source.id) || source.turnId !== cmd.from.turnId || source.cwd !== cwd || source.agent === agent) {
           throw new ChatError('The source chat changed. Review the handoff again.');
         }
-        permission = source.permission === 'deny-edits' ? 'deny-edits'
-          : agent === 'antigravity' && antigravityProfile && cmd.permission === 'supervised' ? 'supervised' : 'ask';
+        permission = cmd.permission ?? (source.permission === 'deny-edits' ? 'deny-edits' : 'ask');
         from = { id: source.id, turnId: source.turnId };
       }
       const id = randomUUID();

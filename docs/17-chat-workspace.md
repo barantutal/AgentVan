@@ -2,7 +2,7 @@
 
 **Phase 3 · 2026-12-21** · [AgentVan 1.0 roadmap](13-agentvan-1.md)
 
-Open a conversation in Chats and select **Changes** in the header. The right panel has three tabs. Drag its edge to resize it. The terminal icon toggles a separate bottom drawer.
+Open a conversation in Chats and select **Handoff** or **Changes** in the header. The right panel has three tabs (**Changes**, **Context**, and **Handoff**). Drag its edge to resize it. The terminal icon toggles a separate bottom drawer.
 
 ## Changes
 
@@ -36,9 +36,9 @@ Switch between safe Markdown **Preview** and raw **Edit** views backed by the sa
 
 Choose **Review in terminal launcher…** to open the same folder and editable draft in the terminal launcher. If a Chat draft exceeds terminal character or shell-quoted byte limits, the launcher retains your text, blocks launch and offers **Shorten to fit terminal** for review. Opening the launcher does not run a command.
 
-Choose an installed chat agent and model. Sending starts a separate thread in the same directory. Only the reviewed message is submitted as the first prompt. The daemon checks the source turn, directory and target agent. A changed source turn requires a fresh draft. Delivery retries reuse the same message ID. **Original chat** and **Context → Linked chats** connect the threads across reloads.
+Choose an installed chat agent, model, and permission mode before sending. Local handoffs default to a reviewed mode (**Supervised** for Codex and Antigravity, **Ask before edits** for Claude Code, or **Read only** when the source chat is read-only), and you can explicitly pick any mode supported by the target agent (including **Accept edits**, **Auto**, **Plan** for Claude Code, or confirmed one-turn **Full access** for Codex and Antigravity). Sending starts a separate thread in the same directory. Only the reviewed message is submitted as the first prompt. The daemon checks the source turn, directory and target agent. A changed source turn requires a fresh draft. Delivery retries reuse the same message ID. **Original chat** and **Context → Linked chats** connect the threads across reloads.
 
-For a local handoff to Antigravity, choose a tool profile before sending. **Full** is the default tool set. Full, Lean and Core use **Supervised** so you can review command requests. **Files** uses **Ask before edits** and blocks shell commands. A read-only source stays read-only with Files selected.
+For a local handoff to Antigravity, you can also choose a tool profile before sending. **Full** is the default tool set; switching permissions to **Read only** restricts tools to **Files**.
 
 ### Across machines
 
