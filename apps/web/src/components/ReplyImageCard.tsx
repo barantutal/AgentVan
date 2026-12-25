@@ -8,6 +8,7 @@ import {
   type ResolvedInlineImage,
 } from '../replyImages.ts';
 import { HighlightTerms } from './Highlight.tsx';
+import { ReplyImageLightbox } from './ReplyImageLightbox.tsx';
 
 export interface ReplyImageAdapter {
   byItem: Record<string, ReplyImageRef[]>;
@@ -35,85 +36,6 @@ export interface ItemReplyImages {
   adapter: ReplyImagesContextValue;
 }
 
-function BasicImageDialog({
-  images,
-  index,
-  imageUrl,
-  onClose,
-}: {
-  images: ReplyImageRef[];
-  index: number;
-  imageUrl: ReplyImageAdapter['imageUrl'];
-  onClose: () => void;
-}) {
-  const current = images[index];
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        e.preventDefault();
-        onClose();
-      }
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [onClose]);
-
-  if (!current) return null;
-  const label = imageAccessibleLabel(current.caption, current.filename);
-  const fullUrl = imageUrl(current.id, { variant: 'original' });
-  const downloadUrl = imageUrl(current.id, { variant: 'original', download: true });
-
-  return (
-    <div
-      role="dialog"
-      aria-modal="true"
-      aria-label={`Image preview: ${label}`}
-      className="fixed inset-0 z-50 flex flex-col items-center justify-center bg-black/80 p-4 backdrop-blur-xs"
-      onClick={(e) => {
-        if (e.target === e.currentTarget) onClose();
-      }}
-    >
-      <div className="flex max-h-[90vh] max-w-[90vw] flex-col overflow-hidden rounded-xl border border-border bg-panel shadow-2xl">
-        <header className="flex items-center justify-between gap-3 border-b border-border px-4 py-2.5 text-xs">
-          <div className="min-w-0 truncate">
-            <span className="font-medium text-text">{label}</span>
-            {current.width && current.height && (
-              <span className="ml-2 text-faint">
-                {formatImageFormat(current.mime)} · {current.width} × {current.height}
-              </span>
-            )}
-          </div>
-          <div className="flex shrink-0 items-center gap-2">
-            <a
-              href={downloadUrl}
-              download={current.filename}
-              aria-label={`Download ${label}`}
-              className="rounded-md border border-border px-2.5 py-1 font-medium text-muted hover:bg-raised hover:text-text"
-            >
-              Download
-            </a>
-            <button
-              type="button"
-              onClick={onClose}
-              aria-label="Close image viewer"
-              className="rounded-md border border-border px-2.5 py-1 font-medium text-text hover:bg-raised"
-            >
-              Close
-            </button>
-          </div>
-        </header>
-        <div className="flex min-h-0 flex-1 items-center justify-center overflow-auto bg-bg p-3">
-          <img
-            src={fullUrl}
-            alt={label}
-            className="max-h-[80vh] max-w-[85vw] object-contain"
-          />
-        </div>
-      </div>
-    </div>
-  );
-}
-
 export function ReplyImagesProvider({
   adapter,
   children,
@@ -130,7 +52,10 @@ export function ReplyImagesProvider({
 
   const closeViewer = useCallback(() => {
     setViewer((prev) => {
-      prev?.trigger?.focus?.();
+      const trigger = prev?.trigger;
+      if (trigger) {
+        queueMicrotask(() => trigger.focus({ preventScroll: true }));
+      }
       return null;
     });
   }, []);
@@ -139,10 +64,12 @@ export function ReplyImagesProvider({
     <ReplyImagesContext.Provider value={{ ...adapter, openViewer }}>
       {children}
       {viewer && (
-        <BasicImageDialog
+        <ReplyImageLightbox
           images={viewer.images}
-          index={viewer.index}
+          initialIndex={viewer.index}
           imageUrl={adapter.imageUrl}
+          loadImageSrc={adapter.loadImageSrc}
+          downloadImage={adapter.downloadImage}
           onClose={closeViewer}
         />
       )}

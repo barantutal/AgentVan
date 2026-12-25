@@ -502,7 +502,7 @@ export function ChatView({
   useEffect(() => {
     if (!activeSubagent) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape' || chatFind.open) return;
+      if (e.key !== 'Escape' || chatFind.open || document.querySelector('[data-reply-image-lightbox]')) return;
       const target = e.target as HTMLElement | null;
       if (target && (target.tagName === 'TEXTAREA' || target.tagName === 'INPUT' || target.isContentEditable)) return;
       selectSubagent(null);
