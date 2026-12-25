@@ -202,6 +202,7 @@ export function SubagentContextView({
   onBack,
   terms = [],
   onContentChange,
+  scrollSeq = 0,
 }: {
   chatId: string;
   subagent: ChatSubagent;
@@ -209,6 +210,7 @@ export function SubagentContextView({
   onBack: () => void;
   terms?: string[];
   onContentChange?: () => void;
+  scrollSeq?: number;
 }) {
   const [transcript, setTranscript] = useState<ChatSubagentTranscript>();
   const [loading, setLoading] = useState(true);
@@ -257,6 +259,12 @@ export function SubagentContextView({
     const interval = window.setInterval(() => void load(true), 2000);
     return () => clearInterval(interval);
   }, [load, running]);
+
+  useLayoutEffect(() => {
+    pinned.current = true;
+    const el = scroller.current;
+    if (el) el.scrollTop = el.scrollHeight;
+  }, [scrollSeq]);
 
   useLayoutEffect(() => {
     const el = scroller.current;
