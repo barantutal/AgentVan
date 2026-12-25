@@ -1,6 +1,16 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { phoneAnswers, phoneDraftKey, phoneQuestionKey, retainPhoneDrafts } from '../src/chatDrafts.ts';
+import { countUnsavedDrafts, registerUnsavedForm, phoneAnswers, phoneDraftKey, phoneQuestionKey, retainPhoneDrafts } from '../src/chatDrafts.ts';
+
+test('dirty mobile forms protect navigation until cleared or unmounted', () => {
+  const task = registerUnsavedForm();
+  const chat = registerUnsavedForm();
+  task();
+  task();
+  assert.equal(countUnsavedDrafts(), 1);
+  chat();
+  assert.equal(countUnsavedDrafts(), 0);
+});
 import { phoneChatText, phoneChatRestriction } from '@agentvan/shared';
 
 test('follow-up drafts span turns, answers are scoped to the pending turn and folder grant', () => {

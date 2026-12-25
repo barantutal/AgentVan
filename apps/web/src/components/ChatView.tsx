@@ -49,7 +49,7 @@ function openSelect(select: HTMLSelectElement | null) {
   try { select.showPicker?.(); } catch { /* Focus stays on the select. */ }
 }
 
-interface Conversation { chat: ChatSummary; turns: ChatTurn[]; pending?: ChatRequest; pendingCount?: number; commands?: ChatSlashCommand[] }
+interface Conversation { chat: ChatSummary; turns: ChatTurn[]; pending?: ChatRequest; pendingCount?: number; commands?: ChatSlashCommand[]; canSteer?: boolean }
 function useConversation(id: string) {
   const [data, setData] = useState<Conversation>();
   const [online, setOnline] = useState(false);
@@ -70,7 +70,7 @@ function useConversation(id: string) {
           const turns = previous.turns.slice();
           const index = turns.findIndex(t => t.id === frame.turn.id);
           turns[index < 0 ? turns.length : index] = frame.turn;
-          return { chat: frame.chat, turns, pending: frame.pending, pendingCount: frame.pendingCount, commands: frame.commands ?? previous.commands };
+          return { chat: frame.chat, turns, canSteer: frame.canSteer, pending: frame.pending, pendingCount: frame.pendingCount, commands: frame.commands ?? previous.commands };
         });
         setOnline(true);
       };
@@ -581,7 +581,7 @@ export function ChatView({
   const running = chat && ['working', 'approval', 'stopping'].includes(chat.status);
   const disabled = busy || (id ? !online : !connected);
   const canDirect = !!running && chat.status !== 'stopping' && !disabled && !locked && !!text.trim() && !draft.files.length;
-  const steerable = supervisedCapable && !nativeChatCommand(agent, text) &&
+  const steerable = data?.canSteer && !nativeChatCommand(agent, text) &&
     (!pending || (pending.tool === 'AskUserQuestion' && pending.blocking === false));
   const ready = !!(id || override || project.data) && available(agent) && !missingSession && !disabled && !running && !locked && !!(id || cwd.trim());
   const canSend = (input: string) => ready && (!!input.trim() || !!draft.files.length) && input.length <= 64000;

@@ -1335,6 +1335,11 @@ test('draft keys require opt-in, Continue and the original device and folder gra
   await change(true);
   assert.equal((await keys())![first], secret);
   devices.setChatCreation(device, first, true);
+  devices.setChatAccess(device, first, { gitHandoff: true });
+  assert.equal(grant(), first);
+  assert.equal((await keys())![first], secret);
+  devices.removeProject(device, first, 'chatProjects');
+  devices.allowProject(device, cwd, 'chatProjects');
   assert.equal((await keys())![first], undefined);
   assert.notEqual((await keys())![grant()!], secret);
   await change(false);
@@ -1375,6 +1380,8 @@ test('chat result alerts are opt-in, private, queue-aware and scoped to one gran
   assert.equal((await watch(true)).statusCode, 409);
   devices.subscribe(device, { endpoint: 'https://web.push.apple.com/test', keys: { auth: 'test', p256dh: 'test' } });
   assert.equal((await watch(true)).statusCode, 200);
+  devices.setChatCreation(device, grant()!, true);
+  devices.setChatAccess(device, grant()!, { gitHandoff: true });
   assert.equal((await list())[0]?.following, true);
   chats.command({ action: 'queue', id: chat.id, turnId: chat.turnId, text: 'later', messageId: randomUUID() });
   send({ type: 'end' });
@@ -1724,6 +1731,10 @@ test('creating phone chats needs a separate folder grant, Continue and a single-
   assert.equal(created.model, body.model);
   assert.equal(created.permission, 'ask');
   send({ type: 'end' });
+  body.ticket = (await options()).ticket;
+  devices.setChatAccess(device, grant()!, { gitHandoff: true });
+  devices.setChatAccess(device, grant()!, { gitHandoff: false });
+  assert.equal((await start(body)).statusCode, 403);
   body.ticket = (await options()).ticket;
   devices.setChatCreation(device, grant()!, false);
   devices.setChatCreation(device, grant()!, true);
