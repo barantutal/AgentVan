@@ -1,3 +1,4 @@
+import { guardDrafts } from './desktopDrafts.ts';
 import { ChatView, SessionChat } from './components/ChatView.tsx';
 import { CodePreviewView } from './components/CodePreviewView.tsx';
 import { GlobalSearch } from './components/GlobalSearch.tsx';
@@ -646,7 +647,7 @@ function Workspace() {
     <>
       <div className={inspector ? 'hidden' : 'flex min-w-0 flex-1'}>
         {chat.sourceId ? <SessionChat key={chat.sourceId} id={chat.sourceId} useSummary={chat.useSummary} />
-          : <ChatView key={chat.draftKey ?? chat.id} id={chat.id} initialCwd={chat.cwd} initialPrompt={chat.initialPrompt} find={chat.find} />}
+          : <ChatView key={chat.draftKey ?? chat.id} draftKey={chat.draftKey} id={chat.id} initialCwd={chat.cwd} initialPrompt={chat.initialPrompt} find={chat.find} />}
       </div>
       {inspector && (
         <main className="flex min-w-0 flex-1 flex-col">
@@ -974,6 +975,10 @@ function Workspace() {
 }
 
 export function App() {
+  useEffect(() => {
+    window.addEventListener('beforeunload', guardDrafts);
+    return () => window.removeEventListener('beforeunload', guardDrafts);
+  }, []);
   const auth = useStore((s) => s.auth);
   const launcher = useStore((s) => s.launcher);
   const settingsTab = useStore((s) => s.settingsTab);
