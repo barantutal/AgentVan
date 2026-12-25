@@ -1,10 +1,11 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { phoneChatText, type PhoneChat, type PhoneChatOptions, type PhoneChatPage, type PhoneChatRequest } from '@agentvan/shared';
+import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { phoneChatText, type PhoneChat, type PhoneChatOptions, type PhoneChatPage, type PhoneChatRequest, type ReplyImageRef } from '@agentvan/shared';
 import { AnswerQuestions } from '../../phone/Continue.tsx';
 import { chatAgentLabel } from '../chatModels.ts';
 import { mergeChatPage, messageKeys } from '../chatTools.ts';
 import { machineCall, machineLabel, problem, type Machine } from '../machines.ts';
 import { Markdown } from './Markdown.tsx';
+import { ReplyImagesContext, ReplyImagesProvider, type ReplyImageAdapter } from './ReplyImageCard.tsx';
 import { Icon } from './Icon.tsx';
 
 const primary = 'rounded-lg bg-accent px-3 py-2 text-sm font-medium text-accent-text hover:opacity-90 disabled:opacity-40';
@@ -39,6 +40,27 @@ function Review({ request, disabled, act }: {
       </div>
     </>}
   </section>;
+}
+
+function base64ToBlobUrl(mime: string, base64: string): string {
+  const binary = atob(base64);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+  return URL.createObjectURL(new Blob([bytes], { type: mime }));
+}
+
+function RemoteAssistantMessage({ text, itemId, images }: { text: string; itemId?: string; images?: ReplyImageRef[] }) {
+  const replyImages = useContext(ReplyImagesContext);
+  return (
+    <Markdown
+      text={text}
+      replyImages={
+        replyImages && images?.length
+          ? { itemId: itemId ?? 'remote', refs: images, loading: false, adapter: replyImages }
+          : undefined
+      }
+    />
+  );
 }
 
 export function RemoteChat({ machine, chat, refresh, drafts, handoff }: {
@@ -135,7 +157,47 @@ export function RemoteChat({ machine, chat, refresh, drafts, handoff }: {
   const canType = chat.action === 'send' || chat.action === 'send-safe' ||
     (chat.action === 'stop' && (chat.canQueue || chat.canSteer));
   const keys = messageKeys(page?.messages ?? []);
-  return <div className="flex h-full min-h-0 flex-col">
+
+  const loadRemoteImageSrc = useCallback(async (imageId: string, variant: 'thumb' | 'original') => {
+    const res = await machineCall<{ mime: string; data: string }>({
+      op: 'chatImage',
+      id,
+      chat: chat.id,
+      imageId,
+      variant,
+    });
+    return base64ToBlobUrl(res.mime, res.data);
+  }, [id, chat.id]);
+
+  const downloadRemoteImage = useCallback(async (ref: ReplyImageRef) => {
+    const url = await loadRemoteImageSrc(ref.id, 'original');
+    try {
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = ref.filename;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+    } finally {
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    }
+  }, [loadRemoteImageSrc]);
+
+  const remoteImageAdapter = useMemo<ReplyImageAdapter>(() => {
+    const byItem: Record<string, ReplyImageRef[]> = {};
+    for (const m of page?.messages ?? []) {
+      if (m.itemId && m.images?.length) byItem[m.itemId] = m.images;
+    }
+    return {
+      byItem,
+      loading: false,
+      imageUrl: () => '',
+      loadImageSrc: loadRemoteImageSrc,
+      downloadImage: downloadRemoteImage,
+    };
+  }, [page?.messages, loadRemoteImageSrc, downloadRemoteImage]);
+
+  return <ReplyImagesProvider adapter={remoteImageAdapter}><div className="flex h-full min-h-0 flex-col">
     <header className="border-b border-border px-6 py-4">
       {handoff && <button className="float-right ml-3 text-xs text-accent hover:underline disabled:opacity-50"
         disabled={disabled} onClick={handoff}>Continue on another machine</button>}
@@ -151,7 +213,9 @@ export function RemoteChat({ machine, chat, refresh, drafts, handoff }: {
       {!page && !error && <p className="text-muted">Loading conversation…</p>}
       {page?.messages.map((m, i) => <div key={keys[i]} className="my-4">
         <p className="mb-1 text-xs font-semibold text-muted">{m.kind === 'user' ? 'You' : chatAgentLabel(chat.agent)}</p>
-        <div className={m.kind === 'user' ? 'rounded-xl bg-raised p-3' : 'leading-relaxed'}><Markdown text={m.text} /></div>
+        <div className={m.kind === 'user' ? 'rounded-xl bg-raised p-3' : 'leading-relaxed'}>
+          {m.kind === 'assistant' ? <RemoteAssistantMessage text={m.text} itemId={m.itemId} images={m.images} /> : <Markdown text={m.text} />}
+        </div>
         {m.truncated && <p className="text-xs text-muted">Message shortened by the host</p>}
         {!!m.activity?.length && <details className="mt-1 text-xs text-muted">
           <summary>{m.activity.length} activity entries</summary>{m.activity.join(' · ')}
@@ -188,7 +252,7 @@ export function RemoteChat({ machine, chat, refresh, drafts, handoff }: {
           </button>}
       </div>
     </footer>
-  </div>;
+  </div></ReplyImagesProvider>;
 }
 
 export function NewRemoteChat({ machine, opened, drafts }: {

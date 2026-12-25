@@ -6,8 +6,9 @@ import { PassThrough } from 'node:stream';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import type { TaskDeps } from './tasks.ts';
 import { MODEL_CHOICES, phoneChatText, type ChatAttachment, type ChatRequest, type ChatSummary, type ChatTurn, type PhoneChat,
-  type ChatAnswer, type PhoneChatRequest, type PhoneChatOptions, type PhoneChatPage } from '@agentvan/shared';
+  type ChatAnswer, type PhoneChatRequest, type PhoneChatOptions, type PhoneChatPage, type ReplyImageRef } from '@agentvan/shared';
 import { ChatError, type ChatService } from '../chat/service.ts';
+import { ReplyImageError, type ReplyImageService } from '../chat/replyImages.ts';
 import { AttachmentError, prepareAttachments } from '../chat/attachments.ts';
 import { available, projectNames, type Devices } from './devices.ts';
 
@@ -31,7 +32,11 @@ function inProject(cwd: string, request: ChatRequest): request is PhoneChatReque
 
 // Keep tool details on desktop. A phone sees answer history only for its own current grant.
 const toolNames = new Set(['Read', 'Grep', 'Glob', 'Command', 'Bash', 'Edit', 'Write', 'Patch', 'Patch failed', 'Denied']);
-function messagesFor(turn: ChatTurn, grant: string): PhoneChatPage['messages'] {
+function messagesFor(
+  turn: ChatTurn,
+  grant: string,
+  imagesByItem?: Record<string, ReplyImageRef[]>,
+): PhoneChatPage['messages'] {
   const messages: PhoneChatPage['messages'] = [];
   const activity: string[] = [];
   for (const item of turn.items) {
@@ -50,7 +55,15 @@ function messagesFor(turn: ChatTurn, grant: string): PhoneChatPage['messages'] {
       } else if (/^(Edit|Write|Patch) · (Allowed once|Denied|Denied by user|Blocked by permissions)$/.test(item.label))
         activity.push(item.label);
       else if (item.label.startsWith('AskUserQuestion · ')) activity.push('Question resolved');
-    } else messages.push({ kind: item.kind, text: item.text.slice(0, 4000), truncated: item.text.length > 4000 });
+    } else {
+      const itemImages = item.kind === 'assistant' ? imagesByItem?.[item.id] : undefined;
+      messages.push({
+        kind: item.kind,
+        text: item.text.slice(0, 4000),
+        truncated: item.text.length > 4000,
+        ...(itemImages?.length ? { itemId: item.id, images: itemImages } : {}),
+      });
+    }
   }
   if (messages[0]) {
     messages[0].turnStart = true;
@@ -67,7 +80,7 @@ function messagesFor(turn: ChatTurn, grant: string): PhoneChatPage['messages'] {
 }
 
 export function chatRoutes(api: FastifyInstance, chats: ChatService | undefined, devices: Devices,
-  identify: (req: FastifyRequest) => Device | undefined, adapters: TaskDeps['adapters']) {
+  identify: (req: FastifyRequest) => Device | undefined, adapters: TaskDeps['adapters'], replyImages?: ReplyImageService) {
   const streams = new Set<PassThrough>();
   const offIdle = chats?.onIdle(chat => {
     devices.notifyChatResult(chat.id, chat.cwd, chat.status === 'error' ? 'failed' : chat.status === 'stopped' ? 'stopped' : 'done');
@@ -254,13 +267,45 @@ export function chatRoutes(api: FastifyInstance, chats: ChatService | undefined,
     if (before !== undefined && (typeof before !== 'string' || !/^[1-9]\d*$/.test(before) || !Number.isSafeInteger(+before)))
       return reply.code(400).send({ error: 'Invalid cursor.' });
     const page = chats.page(chat.id, before ? +before : undefined);
-    const messages = page.turns.flatMap(turn => messagesFor(turn, current.grant.id));
+    const imagesByItem = replyImages
+      ? replyImages.listForChat(chat.id, { includeLocalPaths: false, requireRoot: current.grant.path })
+      : undefined;
+    const messages = page.turns.flatMap(turn => messagesFor(turn, current.grant.id, imagesByItem));
     const pending = !before && control === 'decide' ? chats.pending(chat.id) : undefined;
     const visible = pending && inProject(chat.cwd, pending) ? { ...pending } : undefined;
     if (visible) delete visible.projectRule;
     return { messages, before: page.before, turnId: chat.turnId,
       pending: visible } satisfies PhoneChatPage;
   });
+
+  // Recheck device authentication, pinned folder grant, and conversation ownership on every image read.
+  api.get<{ Params: { id: string; imageId: string }; Querystring: { variant?: string; download?: string } }>(
+    '/chat/:id/images/:imageId',
+    async (req, reply) => {
+      const current = resolve(req, req.params.id);
+      if (!current || !replyImages) return reply.code(404).send({ error: 'Image unavailable.' });
+      try {
+        const served = replyImages.readImage({
+          scope: 'chat',
+          conversationId: current.chat.id,
+          imageId: req.params.imageId,
+          requireRoot: current.grant.path,
+        });
+        reply
+          .header('content-type', served.mime)
+          .header('x-content-type-options', 'nosniff')
+          .header('content-security-policy', "default-src 'none'; sandbox")
+          .header('cache-control', 'private, no-store');
+        if (req.query.download === '1' || req.query.download === 'true') {
+          reply.header('content-disposition', `attachment; filename="${served.downloadName}"`);
+        }
+        return reply.send(served.bytes);
+      } catch (err) {
+        if (err instanceof ReplyImageError) return reply.code(err.status).send({ error: err.message });
+        throw err;
+      }
+    },
+  );
 
   // Only stream the visible turn. Recheck the cookie and pinned folder before every write.
   api.get<{ Params: { id: string }; Querystring: { turn: string } }>('/chat/:id/live', async (req, reply) => {
@@ -280,7 +325,10 @@ export function chatRoutes(api: FastifyInstance, chats: ChatService | undefined,
           return;
         }
         const done = latest.status !== 'working';
-        stream.write('data: ' + JSON.stringify({ messages: messagesFor(turn, grant.id), done }) + '\n\n');
+        const imagesByItem = replyImages
+          ? replyImages.listForChat(chat.id, { includeLocalPaths: false, requireRoot: grant.path })
+          : undefined;
+        stream.write('data: ' + JSON.stringify({ messages: messagesFor(turn, grant.id, imagesByItem), done }) + '\n\n');
         if (done) stream.end();
       };
       if (latest.status !== 'working') {

@@ -269,7 +269,19 @@ app.whenReady().then(async () => {
       })();
     `);
 
-    // 4. Delete the last image's source file right before expanding it to test the failed full-size load state!
+    // 4. Verify narrow mobile viewport (390x844) renders cards without horizontal overflow.
+    win.setContentSize(390, 844);
+    const narrowOverflow = await win.webContents.executeJavaScript(`
+      (async () => {
+        await new Promise((r) => setTimeout(r, 80));
+        const cards = Array.from(document.querySelectorAll('[data-reply-image-card]'));
+        const overflowing = cards.filter((c) => c.getBoundingClientRect().width > window.innerWidth + 1).length;
+        return { viewportWidth: window.innerWidth, cardCount: cards.length, overflowing };
+      })();
+    `);
+    win.setContentSize(1280, 900);
+
+    // 5. Delete the last image's source file right before expanding it to test the failed full-size load state!
     let failedLoadVerified = false;
     if (failFilePath && fs.existsSync(failFilePath)) {
       fs.unlinkSync(failFilePath);
@@ -299,8 +311,11 @@ app.whenReady().then(async () => {
     if (!failedLoadVerified && failFilePath) {
       throw new Error('Failed full-size load alert did not render');
     }
+    if (narrowOverflow.overflowing > 0) {
+      throw new Error('Narrow viewport card overflow detected: ' + JSON.stringify(narrowOverflow));
+    }
 
-    console.log(JSON.stringify({ ok: true, layoutMetrics, interactionResults, failedLoadVerified }, null, 2));
+    console.log(JSON.stringify({ ok: true, layoutMetrics, interactionResults, narrowOverflow, failedLoadVerified }, null, 2));
     win.destroy();
     app.exit(0);
   } catch (err) {

@@ -130,6 +130,8 @@ async function main() {
   ].join('\n\n');
   calls[1]!.emit({ type: 'text', text: reply });
   calls[1]!.emit({ type: 'end' });
+  // Keep ephemeral.png uncaptured (lazy legacy mode) so deleting its source file exercises failed full-size load.
+  db.prepare("UPDATE reply_images SET blob_digest = NULL WHERE filename = 'ephemeral.png'").run();
 
   const token = 'browser-check-token-0123456789abcdef';
   const config = {

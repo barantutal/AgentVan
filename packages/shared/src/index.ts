@@ -1394,7 +1394,16 @@ export interface PhoneChat extends Pick<ChatSummary, 'id' | 'agent' | 'model' | 
 }
 
 export interface PhoneChatPage {
-  messages: { kind: 'user' | 'assistant'; text: string; truncated: boolean; turnStart?: boolean; turnKey?: string; activity?: string[] }[];
+  messages: {
+    kind: 'user' | 'assistant';
+    text: string;
+    truncated: boolean;
+    turnStart?: boolean;
+    turnKey?: string;
+    itemId?: string;
+    images?: import('./replyImages.ts').ReplyImageRef[];
+    activity?: string[];
+  }[];
   before?: number;
   turnId: string;
   pending?: PhoneChatRequest;
