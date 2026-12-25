@@ -107,6 +107,7 @@ interface Live {
   project?: string;
   uploads: AnswerFiles;
   claimedUploads?: ClaimedUploads;
+  uploadDigest?: string;
   queue: Pending[];
   blocked: Map<string, { item: Extract<TranscriptItem, { kind: 'marker' }>; count: number }>;
   tools: Map<string, Extract<TranscriptItem, { kind: 'tool' }>>;
@@ -123,7 +124,6 @@ const uuid = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/;
 const subagentIdPattern = /^[a-zA-Z0-9_-]{1,128}$/;
 const MAX_SUBAGENT_ITEMS = 200;
 const MAX_RECENT_SUBAGENTS = 100;
-const MAX_CLAIMED_TURN_RECEIPTS = 200;
 const SUBAGENT_METRIC_THROTTLE_MS = 2000;
 const TURN_TIMEOUT_MS = 5 * 60_000;
 const now = () => new Date().toISOString();
@@ -174,7 +174,6 @@ export class ChatService {
   private phoneQueue = new WeakMap<object, PhoneInput>();
   private chatCommands = new Map<string, ChatSlashCommand[]>();
   private recentSubagents = new Map<string, { items: TranscriptItem[]; model?: string; tokens?: number }>();
-  private claimedTurnReceipts = new Map<string, { digest: string; count: number }>();
 
   private chatUploads: ChatUploads;
 
@@ -246,15 +245,6 @@ export class ChatService {
 
   private uploadIdsDigest(ids: readonly string[]): string {
     return createHash('sha256').update(ids.join('\0')).digest('hex');
-  }
-
-  private rememberClaimedTurn(turnId: string, ids: readonly string[]) {
-    this.claimedTurnReceipts.delete(turnId);
-    this.claimedTurnReceipts.set(turnId, { digest: this.uploadIdsDigest(ids), count: ids.length });
-    if (this.claimedTurnReceipts.size > MAX_CLAIMED_TURN_RECEIPTS) {
-      const oldest = this.claimedTurnReceipts.keys().next().value;
-      if (oldest) this.claimedTurnReceipts.delete(oldest);
-    }
   }
 
   private displayText(live: Live, text: string): string {
@@ -479,12 +469,16 @@ export class ChatService {
     return decode(raw);
   }
 
-  private save(chat: ChatSummary, turn: ChatTurn) {
+  private save(chat: ChatSummary, turn: ChatTurn, uploadDigest?: string) {
     this.db.transaction(() => {
       this.db.prepare('INSERT INTO chats VALUES (?, ?) ON CONFLICT(id) DO UPDATE SET summary = excluded.summary')
         .run(chat.id, JSON.stringify(chat));
       this.db.prepare('INSERT INTO chat_turns VALUES (?, ?, ?) ON CONFLICT(id) DO UPDATE SET data = excluded.data')
         .run(turn.id, chat.id, JSON.stringify(turn));
+      if (uploadDigest) {
+        this.db.prepare('INSERT INTO chat_upload_receipts (turn_id, digest) VALUES (?, ?) ON CONFLICT(turn_id) DO NOTHING')
+          .run(turn.id, uploadDigest);
+      }
     })();
     this.events.emit('saved', chat, turn);
   }
@@ -576,7 +570,7 @@ export class ChatService {
     if (status) {
       chat.status = status;
       chat.updatedAt = now();
-      this.save(chat, turn);
+      this.save(chat, turn, live.uploadDigest);
       const next = pending?.id === live.notified ? undefined : pending;
       this.changed(chat, next);
       if (next) this.events.emit('request', chat, next);
@@ -1327,15 +1321,15 @@ export class ChatService {
       if (cmd.action === 'send' && owner !== cmd.id) throw new ChatError(stale);
       const turn = this.readTurn(cmd.turnId);
       const savedAttachments = turn.attachments ?? [];
+      const receipt = this.db.prepare<[string], string>('SELECT digest FROM chat_upload_receipts WHERE turn_id = ?')
+        .pluck().get(cmd.turnId);
       let attachmentsMatch: boolean;
       if (hasUploads) {
-        const receipt = this.claimedTurnReceipts.get(cmd.turnId);
-        attachmentsMatch = !!receipt &&
-          receipt.digest === this.uploadIdsDigest(uploads!) &&
-          savedAttachments.length === files.info.length + receipt.count &&
+        attachmentsMatch = receipt === this.uploadIdsDigest(uploads!) &&
+          savedAttachments.length === files.info.length + uploads!.length &&
           JSON.stringify(savedAttachments.slice(0, files.info.length)) === JSON.stringify(files.info);
       } else {
-        attachmentsMatch = !this.claimedTurnReceipts.has(cmd.turnId) &&
+        attachmentsMatch = !receipt &&
           JSON.stringify(savedAttachments) === JSON.stringify(files.info);
       }
       if (turn.claudeProfile !== claudeProfile || turn.codexProfile !== codexProfile || turn.antigravityProfile !== antigravityProfile ||
@@ -1509,13 +1503,13 @@ export class ChatService {
         ? { claudeRetry: { prompt, images: files.images, ...(claimedUploads ? { addDir: claimedUploads.dir } : {}) } } : {}),
       project: phoneGrant || portable ? undefined : projectIdentity(chat.cwd, agent), uploads: new AnswerFiles(this.uploadRoot),
       claimedUploads,
+      uploadDigest: hasUploads ? this.uploadIdsDigest(uploads!) : undefined,
       queue: [], tools: new Map(), blocked: new Map(), subagents: new Map(), subagentItems: new Map(), subagentMetricChecks: new Map(),
       turn: { queued, id: cmd.turnId, items: initialItems, history, permission: chat.permission, claudeProfile, codexProfile, antigravityProfile,
       model: chat.model, effort: chat.effort, fast: chat.fast,
       attachments: allAttachments.length ? allAttachments : undefined } };
     try {
       this.publish(live, 'working');
-      if (hasUploads) this.rememberClaimedTurn(cmd.turnId, uploads!);
       this.events.emit('activity', { type: 'task_started', chat: live.chat, turnId: live.turn.id } satisfies ChatActivityEvent);
       if (baseline) this.recordFiles(chat, baseline.files.map(f => path.join(baseline.root, f.path)), true);
       this.live.set(chat.id, live);
@@ -1538,7 +1532,6 @@ export class ChatService {
 
   close() {
     for (const live of this.live.values()) this.finish(live, lost);
-    this.claimedTurnReceipts.clear();
     this.chatUploads.close();
   }
 }
