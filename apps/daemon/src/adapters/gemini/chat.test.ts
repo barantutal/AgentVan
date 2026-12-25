@@ -14,6 +14,7 @@ import {
   geminiChatArgs,
   geminiChatEnv,
   geminiProtocol,
+  prepareGeminiSettings,
 } from './chat.ts';
 
 function baseChat(overrides: Partial<ChatSummary> = {}): ChatSummary {
@@ -449,8 +450,35 @@ test('error classification distinguishes 401 auth from quota, trust, model, and 
   assert.match(resumeErr.message, /could not resume/i);
 });
 
-test('fake ACP child process handles split JSON frames, 401 after creation, malformed output, and cleanup', async () => {
+test('Gemini checks every settings scope and preserves configured auth', (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gemini-settings-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const env = {
+    GEMINI_CLI_HOME: path.join(dir, 'user'),
+    GEMINI_CLI_SYSTEM_SETTINGS_PATH: path.join(dir, 'system.json'),
+    GEMINI_API_KEY: 'test-key',
+  };
+  for (const file of ['system.json', 'system-defaults.json', 'user/.gemini/settings.json', '.gemini/settings.json']) {
+    const target = path.join(dir, file);
+    fs.mkdirSync(path.dirname(target), { recursive: true });
+    fs.writeFileSync(target, JSON.stringify({ hooks: { BeforeAgent: [{ hooks: [{ type: 'command' }] }] } }));
+    assert.throws(() => prepareGeminiSettings(dir, { ...env }), /hooks configured/);
+    fs.writeFileSync(target, '{');
+    assert.throws(() => prepareGeminiSettings(dir, { ...env }), SyntaxError);
+    fs.writeFileSync(target, JSON.stringify({ security: { auth: { selectedType: 'oauth-personal' } } }));
+    const child: NodeJS.ProcessEnv = { ...env };
+    prepareGeminiSettings(dir, child);
+    assert.equal(child.GEMINI_CLI_AUTH_OVERRIDE, undefined);
+    fs.unlinkSync(target);
+  }
+});
+
+test('fake ACP child process handles split JSON frames, 401 after creation, malformed output, and cleanup', async (t) => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agentvan-gemini-fake-'));
+  const original = process.env;
+  process.env = { ...original, GEMINI_CLI_HOME: tmpDir, GEMINI_CLI_SYSTEM_SETTINGS_PATH: path.join(tmpDir, 'system.json') };
+  for (const key of ['GEMINI_CLI_SYSTEM_DEFAULTS_PATH', 'GEMINI_CLI_AUTH_OVERRIDE', 'GOOGLE_GEMINI_BASE_URL']) delete process.env[key];
+  t.after(() => { process.env = original; });
   const scriptPath = path.join(tmpDir, 'fake-gemini.mjs');
   const sid = randomUUID();
 
@@ -472,6 +500,10 @@ rl.on('line', (line) => {
     sendSplit({ id: msg.id, result: { protocolVersion: 1, agentCapabilities: { loadSession: true } } });
   } else if (msg.method === 'session/new') {
     sendSplit({ id: msg.id, result: { sessionId: ${JSON.stringify(sid)}, models: { currentModelId: 'auto', availableModels: [{ modelId: 'auto' }] } } });
+  } else if (msg.method === 'session/load') {
+    if (process.env.GEMINI_CLI_AUTH_OVERRIDE !== 'gemini-api-key' || process.env.GEMINI_API_KEY !== 'fake-key' ||
+        msg.params.sessionId !== ${JSON.stringify(sid)}) process.exit(1);
+    sendSplit({ id: msg.id, result: {} });
   } else if (msg.method === 'session/prompt') {
     if (mode === '401') {
       sendSplit({ id: msg.id, error: { code: 401, message: 'API key not valid (UNAUTHENTICATED)' } });
@@ -486,19 +518,20 @@ rl.on('line', (line) => {
 `,
   );
 
-  async function runFake(fakeMode: string) {
+  async function runFake(fakeMode: string, sessionId?: string) {
     process.env.FAKE_MODE = fakeMode;
     try {
       const provider = geminiChat({
         bin: process.execPath,
         settingsDir: tmpDir,
+        getApiKey: () => 'fake-key',
         spawnArgs: () => [scriptPath],
         closeGraceMs: 200,
       });
       const events: ChatEvent[] = [];
       let runtime: ReturnType<typeof provider>;
       await new Promise<void>((resolve) => {
-        runtime = provider(baseChat({ cwd: tmpDir }), false, 'hello', (e) => {
+        runtime = provider(baseChat({ cwd: tmpDir, sessionId }), !!sessionId, 'hello', (e) => {
           events.push(e);
           if (e.type === 'end') resolve();
         }, []);
@@ -520,6 +553,9 @@ rl.on('line', (line) => {
       { type: 'end' },
     ]);
 
+    assert.deepEqual(await runFake('resume', sid), okEvents);
+    assert.equal(process.env.GEMINI_CLI_AUTH_OVERRIDE, undefined);
+
     // 2. 401 after session creation -> single auth error, never quota
     const err401 = await runFake('401');
     assert.equal(err401[0]?.type, 'session');
@@ -532,6 +568,11 @@ rl.on('line', (line) => {
     const errMalformed = await runFake('malformed');
     assert.equal(errMalformed.filter((e) => e.type === 'end').length, 1);
     assert.match((errMalformed.at(-1) as any).error, /Unreadable Gemini CLI output/i);
+    fs.mkdirSync(path.join(tmpDir, '.gemini'));
+    fs.writeFileSync(path.join(tmpDir, '.gemini/settings.json'), '{"hooks":{"BeforeAgent":[]}}');
+    const blocked = await runFake('resume', sid);
+    assert.equal(blocked.length, 1);
+    assert.match((blocked[0] as any).error, /without hooks/);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

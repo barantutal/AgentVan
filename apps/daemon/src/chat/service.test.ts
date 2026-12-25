@@ -1471,6 +1471,9 @@ test('Gemini Chat enforces read-only text-only v1 rules, keeps sessions independ
   // Unsupported options on create are rejected before launch
   const baseCreate = { action: 'create' as const, agent: 'gemini' as const, cwd, model: '', text: 'Hello', turnId: randomUUID() };
   assert.throws(() => service.command({ ...baseCreate, permission: 'ask' }), ChatError);
+  for (const text of ['/init', '  /restore', '\n$extensions install', '$ init']) {
+    assert.throws(() => service.command({ ...baseCreate, text }), /cannot start a message/);
+  }
   assert.throws(() => service.command({ ...baseCreate, permission: 'supervised' }), ChatError);
   assert.throws(() => service.command({ ...baseCreate, permission: 'auto' }), ChatError);
   assert.throws(() => service.command({ ...baseCreate, effort: 'high' }), ChatError);
@@ -1498,6 +1501,8 @@ test('Gemini Chat enforces read-only text-only v1 rules, keeps sessions independ
 
   assert.equal(service.get(first.id).sessionId, sid1);
   assert.equal(service.get(second.id).sessionId, sid2);
+  assert.throws(() => service.command({ action: 'send', id: first.id, previous: first.turnId,
+    turnId: randomUUID(), text: '\t/init' }), /cannot start a message/);
   assert.notEqual(sid1, first.id);
 
   // Follow-up rejects unsupported options and blocks handoff into Gemini from Claude

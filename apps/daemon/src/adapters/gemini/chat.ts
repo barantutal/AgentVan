@@ -80,6 +80,42 @@ export function geminiChatEnv(
   return env;
 }
 
+// ACP runs configured hooks outside the tool policy. User-owned system
+// overrides can be silently ignored by Gemini, so check every settings scope.
+export function prepareGeminiSettings(cwd: string, env: NodeJS.ProcessEnv): void {
+  const systemDir = process.platform === 'darwin' ? '/Library/Application Support/GeminiCli'
+    : process.platform === 'win32' ? 'C:\\ProgramData\\gemini-cli' : '/etc/gemini-cli';
+  const system = env.GEMINI_CLI_SYSTEM_SETTINGS_PATH || path.join(systemDir, 'settings.json');
+  const scopes = [
+    env.GEMINI_CLI_SYSTEM_DEFAULTS_PATH || path.join(path.dirname(system), 'system-defaults.json'),
+    path.join(env.GEMINI_CLI_HOME || os.homedir(), '.gemini', 'settings.json'),
+    path.join(cwd, '.gemini', 'settings.json'),
+    system,
+  ];
+  let selected = false;
+  for (const file of scopes) {
+    let raw: string;
+    try {
+      const target = path.resolve(cwd, file);
+      const stat = fs.statSync(target);
+      if (!stat.isFile() || stat.size > 4 * 1024 * 1024) throw new Error('Unsupported Gemini settings file');
+      raw = fs.readFileSync(target, 'utf8');
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === 'ENOENT') continue;
+      throw err;
+    }
+    const settings = JSON.parse(raw);
+    if (!settings || typeof settings !== 'object' || Array.isArray(settings)) throw new Error('Invalid Gemini settings');
+    if (settings.hooks && Object.keys(settings.hooks).length) throw new Error('Gemini hooks configured');
+    if (settings.security?.auth?.selectedType) selected = true;
+  }
+  // CLI 0.74.1 defaults session/new to API-key auth, but session/load
+  // requires a selected type. Never replace a configured login or gateway.
+  if (env.GEMINI_API_KEY?.trim() && !selected && !env.GOOGLE_GEMINI_BASE_URL && !env.GEMINI_CLI_AUTH_OVERRIDE) {
+    env.GEMINI_CLI_AUTH_OVERRIDE = 'gemini-api-key';
+  }
+}
+
 interface SelectOption {
   value: string;
   name?: string;
@@ -481,6 +517,12 @@ export function geminiChat(opts: GeminiChatOptions | string): ChatProvider {
     const args = options.spawnArgs ? options.spawnArgs(policyPath) : geminiChatArgs(policyPath);
     const apiKey = options.getApiKey?.(chat.cwd) ?? null;
     const env = geminiChatEnv(process.env, apiKey);
+    try {
+      prepareGeminiSettings(chat.cwd, env);
+    } catch {
+      emit({ type: 'end', error: 'Read-only Gemini Chat requires valid JSON settings without hooks. Check Gemini settings or use the terminal.' });
+      return { interrupt() {}, close() {} };
+    }
 
     const child = spawn(options.bin, args, {
       cwd: chat.cwd,

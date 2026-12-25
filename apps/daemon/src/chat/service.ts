@@ -1356,6 +1356,8 @@ export class ChatService {
       throw new ChatError('Invalid machine handoff.');
     if (agent === 'gemini') {
       if (phoneGrant || portable) throw new ChatError('Gemini Chat is only available on desktop and web.');
+      // ACP dispatches these before tool policy checks, including /init and $restore.
+      if (/^\s*[/$]/.test(cmd.text)) throw new ChatError('Gemini Chat cannot start a message with / or $. Add text before it or use the terminal.');
       if (files.info.length > 0) throw new ChatError('Attachments are not supported in Gemini Chat yet.');
       if (cmd.effort) throw new ChatError('Reasoning effort is not supported in Gemini Chat.');
       if (cmd.permission !== undefined && cmd.permission !== 'deny-edits') {

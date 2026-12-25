@@ -126,6 +126,12 @@ Questions and approvals appear at the top of **Chats**. Attention notifications 
 
 Native Gemini Chat (`gemini --acp`) is implemented behind the opt-in `AGENTVAN_GEMINI_CHAT=1` daemon switch and remains off by default until live login, continuity and tool-boundary checks pass with a working Gemini CLI OAuth login or Gemini Developer API key. When enabled, desktop and web chats run in **Read only** (`deny-edits`) mode with an AgentVan-managed policy TOML (`--policy` / `--admin-policy`), `--extensions none`, and `--allowed-mcp-server-names __agentvan_none__` so file writes, shell commands, web requests, MCP servers and external tools are blocked before execution. Requested models are verified against the live ACP session before sending; attachments, reasoning effort, tool profiles, native commands, steering, subagents, handoff into Gemini and mobile/remote controls remain disabled. Disabling the switch leaves existing Gemini chats readable while blocking new turns. See [23 — Gemini Native Chat](23-gemini-native-chat.md) for the full rollout plan.
 
+Gemini ACP treats messages starting with `/` or `$` after trimming whitespace as possible native commands. Chat rejects both prefixes. To discuss a path or command, put introductory text before it.
+
+Before each launch, the daemon checks system defaults, user, project and system settings. This preview requires readable, strict JSON objects for existing settings files. It refuses to launch when any scope defines hooks, including disabled hooks and AgentVan notification hooks, because Gemini can run them outside its tool policy. Use the terminal if you need these settings. The check happens before launch and does not protect against concurrent changes to settings.
+
+For API-key sessions without a configured auth selection or gateway, the daemon sets `GEMINI_CLI_AUTH_OVERRIDE=gemini-api-key` in the child process so Gemini CLI 0.74.1 can reload the session. It leaves saved login settings unchanged.
+
 ## Verification
 
 Run `npm run check` for the [protocol](../apps/daemon/src/adapters/codex/chat.test.ts), [controller](../apps/daemon/src/chat/service.test.ts) and [notification](../apps/daemon/src/notifier.test.ts) tests alongside the existing suite. Run the [live preview checks](15-chat-preview.md#verification) on disposable projects with both providers. Live checks consume quota.
