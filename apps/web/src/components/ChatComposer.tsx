@@ -3,14 +3,14 @@ import {
   CHAT_FILE_LIMIT, type ChatAgent, type ChatCheckout, type ChatPermission, type ChatToolProfile,
 } from '@agentvan/shared';
 import { payload, readFiles } from './AnswerFiles.tsx';
-import { useChatDraft } from '../chatDrafts.ts';
+import type { ChatDraft } from '../chatDrafts.ts';
 import { chatDrop } from '../chatTools.ts';
 import { api } from '../api.ts';
 import { Icon } from './Icon.tsx';
 
-export function useAttachments(setError: (message: string) => void, id: string) {
-  const draft = useChatDraft(id);
-  const { files, setFiles } = draft;
+export function useAttachments(setError: (message: string) => void, content: ChatDraft, setDraft: (next: ChatDraft) => void) {
+  const draft = { ...content, setDraft, setText: (text: string) => setDraft({ ...content, text }) };
+  const { files } = draft;
   const [reading, setReading] = useState(false);
   const picker = useRef<HTMLInputElement>(null);
   async function add(source: FileList | DataTransfer) {
@@ -29,7 +29,7 @@ export function useAttachments(setError: (message: string) => void, id: string) 
     finally { setReading(false); }
   }
   return { ...draft, reading, picker, add,
-    remove: (index: number) => { setFiles(files.filter((_, i) => i !== index)); setError(''); },
+    remove: (index: number) => { setDraft({ ...content, files: files.filter((_, i) => i !== index) }); setError(''); },
     payload: payload(files) };
 }
 
