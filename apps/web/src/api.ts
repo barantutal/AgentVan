@@ -49,6 +49,8 @@ import type {
   MemoryResponse,
   MemoryImportRequest,
   ProjectDTO,
+  ReplyImageMapResponse,
+  ReplyImageRef,
   SearchResponse,
   SettingsDTO,
   SettingsUpdateRequest,
@@ -100,6 +102,24 @@ export const api = {
     request<AntigravityUsageReport>('/api/chat-provider-info', { method: 'POST', body: { action: 'usage', agent: 'antigravity' }, signal }),
   chatSubagent: (id: string, childId: string) => request<ChatSubagentTranscript>(
     '/api/chats/' + encodeURIComponent(id) + '/subagent/' + encodeURIComponent(childId)),
+  chatImages: (id: string) => request<ReplyImageMapResponse>(
+    '/api/chats/' + encodeURIComponent(id) + '/images'),
+  async importChatImage(chatId: string, imageId: string, bytes: ArrayBuffer): Promise<ReplyImageRef> {
+    const response = await fetch(
+      `/api/chats/${encodeURIComponent(chatId)}/images/${encodeURIComponent(imageId)}/import`,
+      {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { 'content-type': 'application/octet-stream' },
+        body: bytes,
+      },
+    );
+    if (!response.ok) {
+      const detail = (await response.json().catch(() => null)) as { error?: string } | null;
+      throw new ApiError(response.status, detail?.error ?? `Import failed (${response.status})`);
+    }
+    return (await response.json()) as ReplyImageRef;
+  },
   chat: (body: ChatCommand) => request<ChatSummary>('/api/chats', { method: 'POST', body }),
   archiveChats: (body: ChatArchiveRequest) => request<{ ok: true }>('/api/chats/archive', { method: 'POST', body }),
   chatChanges: (id: string, file?: string) => request<ChatChanges>(
@@ -183,6 +203,29 @@ export const api = {
     return request<TranscriptResponse>(
       `/api/sessions/${sessionId}/transcript?limit=${limit}${around ? `&around=${encodeURIComponent(around)}` : ''}`,
     );
+  },
+  sessionImages: (sessionId: string, opts?: { around?: string; limit?: number }) => {
+    const limit = opts?.limit ?? 400;
+    const around = opts?.around;
+    return request<ReplyImageMapResponse>(
+      `/api/sessions/${encodeURIComponent(sessionId)}/images?limit=${limit}${around ? `&around=${encodeURIComponent(around)}` : ''}`,
+    );
+  },
+  async importSessionImage(sessionId: string, imageId: string, bytes: ArrayBuffer): Promise<ReplyImageRef> {
+    const response = await fetch(
+      `/api/sessions/${encodeURIComponent(sessionId)}/images/${encodeURIComponent(imageId)}/import`,
+      {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { 'content-type': 'application/octet-stream' },
+        body: bytes,
+      },
+    );
+    if (!response.ok) {
+      const detail = (await response.json().catch(() => null)) as { error?: string } | null;
+      throw new ApiError(response.status, detail?.error ?? `Import failed (${response.status})`);
+    }
+    return (await response.json()) as ReplyImageRef;
   },
   episode: (sessionId: string) => request<EpisodeResponse>(`/api/sessions/${sessionId}/episode`),
   /** If `model` is given, the summary is written with that model (from scratch if needed) at the given effort */

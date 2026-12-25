@@ -1,6 +1,8 @@
 import { Fragment, type ReactNode, useState } from 'react';
 import { markdownFileLink, type FileReference } from '../markdownFileLink.ts';
+import { segmentTextWithReplyImages } from '../replyImages.ts';
 import { HighlightTerms } from './Highlight.tsx';
+import { ReplyImageGallery, type ItemReplyImages } from './ReplyImageCard.tsx';
 
 /**
  * Renders a small subset of the Markdown found in agent replies and memory
@@ -132,12 +134,13 @@ export function parseBlocks(source: string): Block[] {
 }
 
 const INLINE =
-  /(`[^`\n]+`|\*\*[^*\n]+?\*\*|__[^_\n]+?__|\*[^*\s][^*\n]*?\*|\[\[[^\]\n]+\]\]|\[[^\]\n]+\]\((?:[^()\s]|\([^()\s]*\))+\))/g;
+  /(`[^`\n]+`|\*\*[^*\n]+?\*\*|__[^_\n]+?__|\*[^*\s][^*\n]*?\*|\[\[[^\]\n]+\]\]|!?\[[^\]\n]*\]\((?:[^()\s]|\([^()\s]*\))+\))/g;
 
 interface InlineOptions {
   terms: string[];
   wikiLink?: (name: string) => ReactNode;
   openFile?: (file: FileReference) => Promise<boolean>;
+  replyImages?: ItemReplyImages;
 }
 
 function FileLink({ file, children, open }: {
@@ -184,19 +187,22 @@ function Inline({ text, options }: { text: string; options: InlineOptions }): Re
       const name = part.slice(2, -2).trim();
       return <Fragment key={i}>{options.wikiLink ? options.wikiLink(name) : name}</Fragment>;
     }
-    if (part.startsWith('[')) {
+    if (part.startsWith('[') || part.startsWith('![')) {
+      const isImage = part.startsWith('![');
       const close = part.indexOf('](');
-      const label = part.slice(1, close);
+      const label = part.slice(isImage ? 2 : 1, close);
       const href = part.slice(close + 2, -1);
+      if (!isImage && !label) return <Fragment key={i}>{part}</Fragment>;
       if (!/^https?:\/\//i.test(href)) {
         const file = options.openFile && markdownFileLink(href);
-        if (!file || !options.openFile) return <Inline key={i} text={label} options={options} />;
+        if (!file || !options.openFile) return label ? <Inline key={i} text={label} options={options} /> : null;
         return (
           <FileLink key={`${i}:${href}`} file={file} open={options.openFile}>
-            <Inline text={label} options={options} />
+            <Inline text={label || file.path} options={options} />
           </FileLink>
         );
       }
+      // Never auto-fetch remote HTTP(S) images; keep them as ordinary external links.
       return (
         <a
           key={i}
@@ -205,7 +211,7 @@ function Inline({ text, options }: { text: string; options: InlineOptions }): Re
           rel="noreferrer"
           className="text-accent underline decoration-accent/40 underline-offset-2 hover:decoration-accent"
         >
-          <Inline text={label} options={options} />
+          <Inline text={label || href} options={options} />
         </a>
       );
     }
@@ -217,13 +223,60 @@ function Inline({ text, options }: { text: string; options: InlineOptions }): Re
   });
 }
 
+function BlockInline({
+  text,
+  options,
+  as = 'p',
+  className,
+}: {
+  text: string;
+  options: InlineOptions;
+  as?: 'p' | 'span' | 'blockquote';
+  className?: string;
+}) {
+  const replyImages = options.replyImages;
+  const segments = replyImages ? segmentTextWithReplyImages(text, replyImages.refs, replyImages.loading) : null;
+  if (!segments) {
+    if (as === 'span') return <span className={className}><Inline text={text} options={options} /></span>;
+    if (as === 'blockquote') return <blockquote className={className}><Inline text={text} options={options} /></blockquote>;
+    return <p className={className}><Inline text={text} options={options} /></p>;
+  }
+
+  const allMessageRefs = replyImages!.refs ? [...replyImages!.refs] : [];
+  const inner = (
+    <div className="flex flex-col gap-2">
+      {segments.map((seg, idx) =>
+        seg.kind === 'text' ? (
+          <p key={idx} className="whitespace-pre-wrap">
+            <Inline text={seg.text} options={options} />
+          </p>
+        ) : (
+          <ReplyImageGallery
+            key={idx}
+            images={seg.images}
+            itemId={replyImages!.itemId}
+            allMessageRefs={allMessageRefs}
+            terms={options.terms}
+            adapter={replyImages!.adapter}
+          />
+        ),
+      )}
+    </div>
+  );
+
+  if (as === 'blockquote') return <blockquote className={className}>{inner}</blockquote>;
+  if (as === 'span') return <div className={className}>{inner}</div>;
+  return inner;
+}
+
 export function Markdown({
   text,
   terms = [],
   wikiLink,
   openFile,
+  replyImages,
 }: { text: string } & Partial<InlineOptions>) {
-  const options: InlineOptions = { terms, wikiLink, openFile };
+  const options: InlineOptions = { terms, wikiLink, openFile, replyImages };
   const blocks = parseBlocks(text);
 
   return (
@@ -237,11 +290,7 @@ export function Markdown({
               </p>
             );
           case 'paragraph':
-            return (
-              <p key={i} className="whitespace-pre-wrap">
-                <Inline text={block.text} options={options} />
-              </p>
-            );
+            return <BlockInline key={i} text={block.text} options={options} className="whitespace-pre-wrap" />;
           case 'code':
             return (
               <pre
@@ -255,9 +304,13 @@ export function Markdown({
             );
           case 'quote':
             return (
-              <blockquote key={i} className="whitespace-pre-wrap border-l-2 border-border pl-3 text-muted">
-                <Inline text={block.text} options={options} />
-              </blockquote>
+              <BlockInline
+                key={i}
+                as="blockquote"
+                text={block.text}
+                options={options}
+                className="whitespace-pre-wrap border-l-2 border-border pl-3 text-muted"
+              />
             );
           case 'rule':
             return <hr key={i} className="my-1 border-border" />;
@@ -267,9 +320,12 @@ export function Markdown({
                 {block.items.map((item, j) => (
                   <div key={j} className="flex gap-2" style={{ paddingLeft: `${item.depth * 1.25}rem` }}>
                     <span className="shrink-0 select-none text-faint tabular-nums">{item.marker ?? '•'}</span>
-                    <span className="min-w-0 flex-1 whitespace-pre-wrap">
-                      <Inline text={item.text} options={options} />
-                    </span>
+                    <BlockInline
+                      as="span"
+                      text={item.text}
+                      options={options}
+                      className="min-w-0 flex-1 whitespace-pre-wrap"
+                    />
                   </div>
                 ))}
               </div>
