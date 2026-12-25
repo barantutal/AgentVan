@@ -38,6 +38,22 @@ test('isolates uploads from overlapping projects in either launch order', async 
   launch();
 });
 
+test('failed turn directory creation cleans every consumed staging directory', t => {
+  const { uploads, project, uploadsRoot } = makeFixture(t);
+  const turnId = randomUUID();
+  const target = { action: 'create', cwd: project } as const;
+  const ids = ['one.txt', 'two.txt'].map(name =>
+    uploads.stage({ name, bytes: Buffer.from('private'), turnId, target }).id);
+  const fail = t.mock.method(fs, 'mkdtempSync', () => { throw new Error('disk full'); });
+  try {
+    assert.throws(() => uploads.claim({ ids, turnId, target, inlineBytes: 0, inlineCount: 0 }), /Could not prepare/);
+  } finally {
+    fail.mock.restore();
+  }
+  assert.equal(uploads.hasCopies, false);
+  assert.deepEqual(fs.readdirSync(uploadsRoot), []);
+});
+
 const REPORT_BYTES = 1_850_534;
 
 function syntheticReport(targetBytes = REPORT_BYTES): Buffer {
