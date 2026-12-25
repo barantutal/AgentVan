@@ -270,6 +270,10 @@ const MIGRATIONS: string[] = [
   `,
   `ALTER TABLE sessions ADD COLUMN turn_started_at TEXT;`,
   `ALTER TABLE sessions ADD COLUMN last_error TEXT;`,
+  `CREATE TABLE IF NOT EXISTS chat_upload_receipts (
+    turn_id TEXT PRIMARY KEY REFERENCES chat_turns(id) ON DELETE CASCADE,
+    digest TEXT NOT NULL
+  );`,
 ];
 
 // Only index fields visible on the summary card. A damaged cache entry must not prevent startup.

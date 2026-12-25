@@ -105,6 +105,7 @@ export function claudeChatArgs(
   chat: Pick<ChatSummary, 'id' | 'sessionId' | 'cwd' | 'claudeProfile' | 'permission' | 'model' | 'effort' | 'source'>,
   resume: boolean,
   text = '',
+  addDir?: string,
 ): string[] {
   const sessionId = chat.sessionId ?? chat.id;
   const fork = !resume && chat.source?.mode === 'fork' ? chat.source.id : undefined;
@@ -112,6 +113,7 @@ export function claudeChatArgs(
     '-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose',
     '--include-partial-messages', '--permission-prompt-tool', 'stdio', '--permission-mode', claudePermissionMode(chat.permission),
     ...chatToolArgs(chat, !!nativeChatCommand('claude-code', text)),
+    ...(addDir ? ['--add-dir', addDir] : []),
     ...(chat.model ? ['--model', chat.model] : []),
     ...(chat.effort ? ['--effort', chat.effort] : []),
     ...(fork ? ['--resume', fork, '--fork-session'] : []),
@@ -176,6 +178,9 @@ export function classifyClaudeError(
   }
   if (/(?:model|deployment).*(?:not found|unavailable|invalid|does not exist|not supported|not available|access)|unknown model/i.test(text)) {
     return { error: 'The selected Claude model is unavailable for this account. Choose another model and try again.' };
+  }
+  if (/(?:--add-dir|--restricted).*(?:unknown|unrecognized|invalid|unsupported|cannot|conflict|incompatible)|(?:unknown|unrecognized|invalid|unsupported) option.*(?:--add-dir|--restricted)/i.test(text)) {
+    return { error: 'This Claude Code CLI version does not support external file attachments in restricted mode. Update Claude Code and try again.' };
   }
   if (/unknown option|unrecognized option|invalid option/i.test(text)) {
     return { error: 'This Claude Code CLI version rejected a launch option. Update Claude Code and try again.' };
@@ -587,13 +592,17 @@ export function claudeProtocol(
 // Each turn owns its stdin and permission callbacks. Resume the same native transcript
 // for follow-ups so idle chats need no agent process.
 export function claudeChat(bin: string): ChatProvider {
-  return (chat, resume, text, emit, images) => {
+  return (chat, resume, text, emit, images, options) => {
+    const addDir = options?.addDir;
+    if (addDir !== undefined && (!path.isAbsolute(addDir) || addDir.startsWith('-'))) {
+      throw new Error('Invalid attachment directory.');
+    }
     const env = { ...process.env };
     for (const key of Object.keys(env)) {
       if (/^(AGENTVAN_|CLAUDECODE$|CLAUDE_CODE_SESSION_ID|ANTHROPIC_)/.test(key)) delete env[key];
     }
     env.AGENTVAN_MANAGED = '1';
-    const child = spawn(bin, claudeChatArgs(chat, resume, text), { env, cwd: chat.cwd, stdio: ['pipe', 'pipe', 'pipe'] });
+    const child = spawn(bin, claudeChatArgs(chat, resume, text, addDir), { env, cwd: chat.cwd, stdio: ['pipe', 'pipe', 'pipe'] });
     let closed = false;
     let settled = false;
     let stderrText = '';

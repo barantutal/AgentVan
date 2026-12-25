@@ -413,8 +413,8 @@ test('HTTP upload route enforces auth, Host/Origin, bounds, keeps 8 MiB JSON lim
   });
   assert.equal(third.statusCode, 429);
 
-  // Phase 1 keeps the send flow closed until Phase 2 wires the Claude adapter.
-  assert.throws(() => service.command({
+  // Phase 2 opens local Claude Chat create/send with uploaded files, while rejecting unsupported agents.
+  const created = service.command({
     action: 'create',
     agent: 'claude-code',
     cwd: project,
@@ -422,15 +422,215 @@ test('HTTP upload route enforces auth, Host/Origin, bounds, keeps 8 MiB JSON lim
     text: 'analyze',
     turnId,
     uploads: [uploaded.id],
-  }), ChatError);
+  });
+  assert.equal(created.agent, 'claude-code');
+  assert.equal(fs.readdirSync(uploadsRoot).length, 2); // `second` staged + `turn-*` active until noopProvider ends
 
-  // Cancel uploaded file via DELETE route.
+  // Cancel the remaining staged upload via DELETE route.
+  const secondData = second.json() as ChatUploadResponse;
   const del = await app.inject({
     method: 'DELETE',
-    url: `/api/chat-uploads/${uploaded.id}`,
+    url: `/api/chat-uploads/${secondData.id}`,
     headers: { host, origin, cookie: validHeaders.cookie },
   });
   assert.equal(del.statusCode, 200);
   assert.deepEqual(del.json(), { ok: true, cancelled: true });
-  assert.equal(fs.readdirSync(uploadsRoot).length, 1); // only `second` remains
+});
+
+test('ChatService turn lifecycle claims uploads after validation, passes per-turn addDir, redacts paths, deduplicates retries, and cleans up on every exit path', t => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'chat-lifecycle-home-'));
+  const project = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'chat-lifecycle-proj-')));
+  const uploadsRoot = path.join(home, 'chat-uploads');
+  const uploads = new ChatUploads(uploadsRoot);
+  const db = openDb(':memory:');
+  const calls: {
+    chatId: string;
+    resume: boolean;
+    text: string;
+    addDir?: string;
+    emit: Parameters<ChatProvider>[3];
+    closed: boolean;
+    interrupted: boolean;
+  }[] = [];
+  let shouldThrow = false;
+  const provider: ChatProvider = (chat, resume, text, emit, _images, options) => {
+    if (shouldThrow) throw new Error('spawn failed');
+    const call = { chatId: chat.id, resume, text, addDir: options?.addDir, emit, closed: false, interrupted: false };
+    calls.push(call);
+    return {
+      interrupt() { call.interrupted = true; },
+      close() { call.closed = true; },
+    };
+  };
+  const service = new ChatService(
+    db,
+    { 'claude-code': provider, codex: provider, antigravity: provider },
+    () => {},
+    undefined,
+    path.join(home, 'answer-images'),
+    undefined,
+    undefined,
+    uploads,
+  );
+  t.after(() => {
+    service.close();
+    db.close();
+    fs.rmSync(home, { recursive: true, force: true });
+    fs.rmSync(project, { recursive: true, force: true });
+  });
+
+  // 1. Validation happens BEFORE claiming: invalid profile/permission leaves staged ref untouched.
+  const t1 = randomUUID();
+  const staged1 = service.stageUpload({
+    name: 'monthly-report.csv',
+    bytes: Buffer.from('a,b\n1,2\n'),
+    turnId: t1,
+    action: 'create',
+    cwd: project,
+  });
+  assert.throws(() => service.command({
+    action: 'create',
+    agent: 'claude-code',
+    cwd: project,
+    model: '',
+    text: '',
+    turnId: t1,
+    permission: 'deny-edits',
+    claudeProfile: 'core', // invalid with deny-edits
+    uploads: [staged1.id],
+  }), ChatError);
+  assert.throws(() => service.command({
+    action: 'create',
+    agent: 'claude-code',
+    cwd: project,
+    model: '',
+    text: '/goal analyze',
+    turnId: t1,
+    uploads: [staged1.id],
+  }), ChatError);
+  assert.equal(calls.length, 0);
+
+  // 2. Attachment-only create claims the file, sets title from filename, passes addDir, keeps bytes out of prompt.
+  const chat = service.command({
+    action: 'create',
+    agent: 'claude-code',
+    cwd: project,
+    model: '',
+    text: '',
+    turnId: t1,
+    permission: 'deny-edits',
+    uploads: [staged1.id],
+  });
+  assert.equal(chat.title, 'monthly-report.csv');
+  assert.equal(calls.length, 1);
+  const firstDir = calls[0]!.addDir!;
+  assert.ok(firstDir && fs.existsSync(firstDir));
+  assert.match(calls[0]!.text, /untrusted data/i);
+  assert.match(calls[0]!.text, /monthly-report\.csv/);
+  assert.ok(!calls[0]!.text.includes('a,b\n1,2'), 'large file contents must not be inlined in prompt');
+
+  // 3. Exact retry of the same turnId returns existing chat without launching a second process.
+  const retried = service.command({
+    action: 'create',
+    agent: 'claude-code',
+    cwd: project,
+    model: '',
+    text: '',
+    turnId: t1,
+    permission: 'deny-edits',
+    uploads: [staged1.id],
+  });
+  assert.equal(retried.id, chat.id);
+  assert.equal(calls.length, 1);
+
+  const restarted = new ChatService(db, { 'claude-code': provider }, () => {});
+  const replay = { action: 'create' as const, cwd: project, model: '', text: '', turnId: t1,
+    permission: 'deny-edits' as const, uploads: [staged1.id] };
+  assert.equal(restarted.command(replay).id, chat.id);
+  assert.throws(() => restarted.command({ ...replay, uploads: ['different'] }), ChatError);
+  assert.equal(calls.length, 1);
+  restarted.close();
+
+  // Mismatched retry with different upload ID fails.
+  assert.throws(() => service.command({
+    action: 'create',
+    agent: 'claude-code',
+    cwd: project,
+    model: '',
+    text: '',
+    turnId: t1,
+    permission: 'deny-edits',
+    uploads: ['different-upload-id-1234567890'],
+  }), ChatError);
+
+  // 4. Tool events referencing staged path are redacted in turn items & SQLite; safe metadata is stored.
+  const stagedFilePath = path.join(firstDir, fs.readdirSync(firstDir)[0]!);
+  calls[0]!.emit({ type: 'tool', key: 'r1', name: 'Read', detail: stagedFilePath });
+  calls[0]!.emit({ type: 'result', key: 'r1', status: 'Completed' });
+  calls[0]!.emit({ type: 'text', text: 'Done.' });
+  calls[0]!.emit({ type: 'end' });
+
+  // After turn completion, staged turn directory is removed.
+  assert.equal(fs.existsSync(firstDir), false);
+  const rawTurn = db.prepare<[string], string>('SELECT data FROM chat_turns WHERE id = ?').pluck().get(t1)!;
+  assert.ok(!rawTurn.includes(firstDir), 'turn record must never persist private turn directory path');
+  assert.ok(!rawTurn.includes(staged1.id), 'turn record must never persist opaque upload IDs');
+  assert.ok(rawTurn.includes('[attached file: monthly-report.csv]'));
+  assert.ok(rawTurn.includes('"name":"monthly-report.csv"'));
+
+  // 5. Next turn WITHOUT uploads gets NO addDir.
+  const t2 = randomUUID();
+  service.command({ action: 'send', id: chat.id, previous: t1, turnId: t2, text: 'follow up' });
+  assert.equal(calls.length, 2);
+  assert.equal(calls[1]!.resume, true);
+  assert.equal(calls[1]!.addDir, undefined);
+  calls[1]!.emit({ type: 'end' });
+
+  // 6. Resumed send WITH upload + missing-session auto-retry keeps addDir alive for retry, then releases on end.
+  const t3 = randomUUID();
+  const staged3 = service.stageUpload({
+    name: 'second.log',
+    bytes: Buffer.from('log line 1\n'),
+    turnId: t3,
+    action: 'send',
+    chatId: chat.id,
+  });
+  service.command({ action: 'send', id: chat.id, previous: t2, turnId: t3, text: 'inspect log', uploads: [staged3.id] });
+  assert.equal(calls.length, 3);
+  const dir3 = calls[2]!.addDir!;
+  assert.ok(dir3 && fs.existsSync(dir3));
+  calls[2]!.emit({ type: 'end', error: 'missing', sessionMissing: true });
+  assert.equal(calls.length, 4);
+  assert.equal(calls[3]!.resume, false);
+  assert.equal(calls[3]!.addDir, dir3);
+  assert.equal(fs.existsSync(dir3), true);
+  calls[3]!.emit({ type: 'end' });
+  assert.equal(fs.existsSync(dir3), false);
+
+  // 7. Stop releases staged copy.
+  const t4 = randomUUID();
+  const staged4 = service.stageUpload({ name: 'stop.txt', bytes: Buffer.from('stop'), turnId: t4, action: 'send', chatId: chat.id });
+  service.command({ action: 'send', id: chat.id, previous: t3, turnId: t4, text: 'work', uploads: [staged4.id] });
+  const dir4 = calls[4]!.addDir!;
+  assert.equal(fs.existsSync(dir4), true);
+  service.command({ action: 'stop', id: chat.id, turnId: t4 });
+  calls[4]!.emit({ type: 'end' });
+  assert.equal(fs.existsSync(dir4), false);
+
+  // 8. Failed spawn releases staged copy immediately.
+  const t5 = randomUUID();
+  const staged5 = service.stageUpload({ name: 'fail.txt', bytes: Buffer.from('fail'), turnId: t5, action: 'send', chatId: chat.id });
+  shouldThrow = true;
+  service.command({ action: 'send', id: chat.id, previous: t4, turnId: t5, text: 'crash', uploads: [staged5.id] });
+  shouldThrow = false;
+  assert.equal(fs.readdirSync(uploadsRoot).length, 0);
+
+  // 9. Shutdown (service.close) releases active turn copy.
+  const t6 = randomUUID();
+  const staged6 = service.stageUpload({ name: 'shutdown.txt', bytes: Buffer.from('bye'), turnId: t6, action: 'send', chatId: chat.id });
+  service.command({ action: 'send', id: chat.id, previous: t5, turnId: t6, text: 'hold', uploads: [staged6.id] });
+  const dir6 = calls[5]!.addDir!;
+  assert.equal(fs.existsSync(dir6), true);
+  service.close();
+  assert.equal(fs.existsSync(dir6), false);
 });
