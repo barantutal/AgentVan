@@ -56,8 +56,33 @@ function fixture() {
     },
   } as unknown as AgentAdapter;
   const terminals = new TerminalManager(tmux as unknown as Tmux, store, sessions, new Map([['claude-code', adapter]]));
-  return { store, sessions, tmux, launches, terminals };
+  return { store, sessions, tmux, launches, terminals, adapter };
 }
+
+test('slow custom launches are neither closed nor restored while discovering servers', async () => {
+  const { store, tmux, terminals, adapter } = fixture();
+  let release!: () => void;
+  adapter.knownServers = () => new Promise(resolve => { release = () => resolve([]); });
+  const creating = terminals.create({ cwd: os.tmpdir(), profile: 'custom',
+    load: { servers: ['example'], tools: [], offPlugins: [], otherTools: false, chrome: false } });
+  const pending = store.listTerminals({ openOnly: true })[0]!;
+  store.saveTerminal({ ...pending, createdAt: new Date(0).toISOString() });
+  await terminals.reconcile();
+  assert.equal(store.getTerminal(pending.id)?.closedAt, null);
+  tmux.sessions = null;
+  await terminals.reconcile({ restoreAfter: 1 });
+  assert.equal(tmux.started.length, 0);
+  tmux.sessions = new Set();
+  const listing = terminals.reconcile();
+  release();
+  const { terminal } = await creating;
+  await listing;
+  assert.equal(tmux.started.length, 1);
+  assert.equal(store.getTerminal(terminal.id)?.closedAt, null);
+  await tmux.killSession(terminal.id);
+  await terminals.reconcile();
+  assert.ok(store.getTerminal(terminal.id)?.closedAt);
+});
 
 /** A terminal that was open in the database, created long enough ago to be reconciled. */
 function seedOpen(store: Store, id: string, currentSessionId: string | null) {
