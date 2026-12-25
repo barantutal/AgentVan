@@ -24,6 +24,7 @@ import { exportGit } from './handoffGit.ts';
 import { buildHandoffPackage, handoffPrompt, machinePrompt, workspaceStatus } from '../handoff.ts';
 import { prepareAttachments, AttachmentError, type ChatImage } from './attachments.ts';
 import { ChatUploads, UploadError, type UploadTarget } from './uploads.ts';
+import type { ReplyImageService } from './replyImages.ts';
 import { expandHome } from '../util.ts';
 
 export class ChatError extends Error {}
@@ -59,10 +60,21 @@ export type ChatEvent =
         | { kind: 'marker'; label: string };
     }
   | { type: 'commands'; commands: ChatSlashCommand[] }
+  | { type: 'artifact'; path: string }
   | { type: 'request'; request: ChatRequest; answer: (allow: boolean, answers?: string[][], automatic?: boolean, ownsImage?: (file: string) => boolean) => void }
   | { type: 'cancel'; id: string }
   | { type: 'end'; error?: string; errorKind?: HandoffTriggerKind; sessionMissing?: boolean };
-export type ChatProvider = (chat: ChatSummary, resume: boolean, text: string, emit: (event: ChatEvent) => void, images: ChatImage[]) => ChatRuntime;
+export interface ChatProviderOptions {
+  outputDir?: string;
+}
+export type ChatProvider = (
+  chat: ChatSummary,
+  resume: boolean,
+  text: string,
+  emit: (event: ChatEvent) => void,
+  images: ChatImage[],
+  options?: ChatProviderOptions,
+) => ChatRuntime;
 
 type Pending = Extract<ChatEvent, { type: 'request' }> & { timer: NodeJS.Timeout };
 type PhoneInput = { grant: string; authorized: () => boolean };
@@ -97,6 +109,8 @@ interface Live {
   runtime?: ChatRuntime;
   project?: string;
   uploads: AnswerFiles;
+  outputDir?: string;
+  registeredOutputs: Set<string>;
   queue: Pending[];
   blocked: Map<string, { item: Extract<TranscriptItem, { kind: 'marker' }>; count: number }>;
   tools: Map<string, Extract<TranscriptItem, { kind: 'tool' }>>;
@@ -175,6 +189,7 @@ export class ChatService {
     private antigravityBrainDir?: string,
     private claudeProjectsDir?: string,
     chatUploads?: ChatUploads,
+    private replyImages?: ReplyImageService,
   ) {
     this.chatUploads = chatUploads ?? new ChatUploads(
       uploadRoot ? path.join(path.dirname(uploadRoot), 'chat-uploads') : path.join(os.tmpdir(), 'agentvan-chat-uploads'),
@@ -371,6 +386,7 @@ export class ChatService {
   recover() {
     if (this.uploadRoot) AnswerFiles.recover(this.uploadRoot);
     this.chatUploads.recover();
+    this.replyImages?.recover();
     for (const chat of this.list()) {
       if (['working', 'approval', 'stopping'].includes(chat.status)) {
         const turn = this.readTurn(chat.turnId);
@@ -457,6 +473,15 @@ export class ChatService {
   onSaved(listener: (chat: ChatSummary, turn: ChatTurn) => void) {
     this.events.on('saved', listener);
     return () => { this.events.off('saved', listener); };
+  }
+
+  turns(id: string): ChatTurn[] {
+    this.get(id);
+    const live = this.live.get(id);
+    const rows = this.db.prepare<[string], string>('SELECT data FROM chat_turns WHERE chat_id = ? ORDER BY rowid')
+      .pluck().all(id).map(raw => JSON.parse(raw) as ChatTurn);
+    if (live && rows.length) rows[rows.length - 1] = live.turn;
+    return rows;
   }
 
   subscribe(id: string, send: (frame: ChatFrame) => void) {
@@ -589,6 +614,11 @@ export class ChatService {
     this.clearQueue(live);
     live.uploads.close();
     live.runtime?.close();
+    try {
+      this.replyImages?.captureTurn(live.chat, live.turn, live.outputDir, live.registeredOutputs);
+    } finally {
+      if (live.outputDir) this.replyImages?.releaseTurnOutput(live.turn.id);
+    }
     if (error) live.turn.error = error;
     if (errorKind) live.turn.errorKind = errorKind;
     const stopped = live.chat.status === 'stopping';
@@ -786,7 +816,8 @@ export class ChatService {
     try {
       const launch = { ...live.chat, source: undefined };
       const nextPrompt = context ? context + '\n\nCurrent request\n' + retry.prompt : retry.prompt;
-      live.runtime = provider(launch, false, nextPrompt, event => this.receive(live, event), retry.images);
+      live.runtime = provider(launch, false, nextPrompt, event => this.receive(live, event), retry.images,
+        live.outputDir ? { outputDir: live.outputDir } : undefined);
       if (this.live.get(live.chat.id) !== live) live.runtime.close();
       return true;
     } catch {
@@ -915,6 +946,12 @@ export class ChatService {
     if (event.type === 'commands') {
       this.chatCommands.set(live.chat.id, event.commands);
       this.publish(live);
+      return;
+    }
+    if (event.type === 'artifact') {
+      if (typeof event.path === 'string' && path.isAbsolute(event.path)) {
+        live.registeredOutputs.add(path.resolve(event.path));
+      }
       return;
     }
     if (event.type === 'subagent') {
@@ -1440,10 +1477,12 @@ export class ChatService {
         label: 'Auto requires Full tools. AgentVan will review requests under the selected tool profile.' });
     }
     const prompt = (cmd.text.trim() ? cmd.text : 'Review the attached files.') + files.context;
+    const outputDir = this.replyImages?.prepareTurnOutput(cmd.turnId);
     const live: Live = { chat, startedAt: Date.now(), restartingCodex,
       ...(cmd.action === 'send' && agent === 'claude-code' && !recoveringClaude && native?.kind !== 'compact'
         ? { claudeRetry: { prompt, images: files.images } } : {}),
       project: phoneGrant || portable ? undefined : projectIdentity(chat.cwd, agent), uploads: new AnswerFiles(this.uploadRoot),
+      outputDir, registeredOutputs: new Set<string>(),
       queue: [], tools: new Map(), blocked: new Map(), subagents: new Map(), subagentItems: new Map(), subagentMetricChecks: new Map(),
       turn: { queued, id: cmd.turnId, items: initialItems, history, permission: chat.permission, claudeProfile, codexProfile, antigravityProfile,
       model: chat.model, effort: chat.effort, fast: chat.fast,
@@ -1457,7 +1496,8 @@ export class ChatService {
       const launch = restartingCodex ? { ...chat, codexProfile, sessionId: undefined, source: undefined }
         : recoveringClaude ? { ...chat, source: undefined } : chat;
       live.runtime = provider(launch, cmd.action === 'send' && !restartingCodex && !recoveringClaude,
-        context ? context + '\n\nCurrent request\n' + prompt : prompt, event => this.receive(live, event), files.images);
+        context ? context + '\n\nCurrent request\n' + prompt : prompt, event => this.receive(live, event), files.images,
+        outputDir ? { outputDir } : undefined);
       if (this.live.get(chat.id) !== live) live.runtime.close();
     } catch { this.finish(live, 'Could not start ' + label + '. Check the project and installation.'); }
     return chat;

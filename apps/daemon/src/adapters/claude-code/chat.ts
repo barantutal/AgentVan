@@ -587,12 +587,13 @@ export function claudeProtocol(
 // Each turn owns its stdin and permission callbacks. Resume the same native transcript
 // for follow-ups so idle chats need no agent process.
 export function claudeChat(bin: string): ChatProvider {
-  return (chat, resume, text, emit, images) => {
+  return (chat, resume, text, emit, images, options) => {
     const env = { ...process.env };
     for (const key of Object.keys(env)) {
       if (/^(AGENTVAN_|CLAUDECODE$|CLAUDE_CODE_SESSION_ID|ANTHROPIC_)/.test(key)) delete env[key];
     }
     env.AGENTVAN_MANAGED = '1';
+    if (options?.outputDir) env.AGENTVAN_TURN_OUTPUT_DIR = options.outputDir;
     const child = spawn(bin, claudeChatArgs(chat, resume, text), { env, cwd: chat.cwd, stdio: ['pipe', 'pipe', 'pipe'] });
     let closed = false;
     let settled = false;

@@ -5,6 +5,8 @@ import { claudeChat } from './adapters/claude-code/chat.ts';
 import { sessionSource } from './chat/source.ts';
 import { ChatService } from './chat/service.ts';
 import { ChatUploads } from './chat/uploads.ts';
+import { ReplyImageService } from './chat/replyImages.ts';
+import { ProjectCatalog } from './projects.ts';
 import { Devices } from './mobile/devices.ts';
 import { MemoryReviews } from './memory-review.ts';
 import { readUserTurns } from './review-evidence.ts';
@@ -197,7 +199,20 @@ async function main() {
   );
   const reviews = new MemoryReviews(path.join(config.home, 'memory-reviews'), memory,
     orchestration.providers, readUserTurns(store, adapters, memory, search), memoryChanged);
-  const chats = new ChatService(db, {
+  let chats!: ChatService;
+  const projectCatalog = new ProjectCatalog({
+    store,
+    chats: { list: () => chats.list() },
+    memory,
+    orchestration,
+  });
+  const replyImages = new ReplyImageService({
+    db,
+    home: config.home,
+    catalog: projectCatalog,
+    store,
+  });
+  chats = new ChatService(db, {
     'claude-code': detected.bin ? claudeChat(detected.bin) : undefined,
     codex: detectedCodex.bin ? codexChat(detectedCodex.bin) : undefined,
     antigravity: detectedAntigravity.bin ? antigravityChat(detectedAntigravity.bin) : undefined,
@@ -205,7 +220,8 @@ async function main() {
     store.emit('change', { type: 'chat', chat });
     if (request) notifier.chatRequest(chat, request);
   }, id => sessionSource(store, search, id), path.join(config.home, 'answer-images'), undefined, config.claudeProjectsDir,
-    new ChatUploads(path.join(config.home, 'chat-uploads')));
+    new ChatUploads(path.join(config.home, 'chat-uploads')), replyImages);
+  replyImages.bindChats(chats);
   const offChatActivity = activity.bindChats(chats);
   const offChatSearch = chats.onSaved((chat, turn) => search.upsertChatTurn(chat.id, turn));
   store.on('change', message => {
@@ -217,6 +233,7 @@ async function main() {
     chatBins: { codex: detectedCodex.bin, 'claude-code': detected.bin, antigravity: detectedAntigravity.bin },
     activity,
     chats,
+    replyImages,
     devices,
     reviews,
     accounts,

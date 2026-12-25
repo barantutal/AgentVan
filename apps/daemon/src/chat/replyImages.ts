@@ -1,0 +1,960 @@
+import { createHash, randomBytes } from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import {
+  parseReplyImageLinks,
+  REPLY_IMAGE_LIMITS,
+  type ChatSummary,
+  type ChatTurn,
+  type ReplyImageMime,
+  type ReplyImageRef,
+  type ReplyImageScope,
+  type ReplyImageStatus,
+  type TranscriptItem,
+} from '@agentvan/shared';
+import type { DB } from '../db.ts';
+import type { ProjectCatalog } from '../projects.ts';
+import type { Store } from '../store.ts';
+import { extensionForMime, inspectImageBytes, sanitizeDownloadFilename } from './imageInspect.ts';
+
+export class ReplyImageError extends Error {
+  constructor(
+    readonly status: number,
+    message: string,
+  ) {
+    super(message);
+  }
+}
+
+interface ReplyImageRow {
+  id: string;
+  scope: ReplyImageScope;
+  conversation_id: string;
+  turn_id: string;
+  item_id: string;
+  href: string;
+  caption: string;
+  filename: string;
+  source_kind: 'project' | 'turn-output' | 'imported' | 'external';
+  source_path: string | null;
+  blob_digest: string | null;
+  mime: ReplyImageMime | null;
+  width: number | null;
+  height: number | null;
+  bytes: number | null;
+  status: ReplyImageStatus;
+  reason: string | null;
+  can_import: number;
+  created_at: string;
+  updated_at: string;
+}
+
+interface ChatAccessor {
+  get(id: string): ChatSummary;
+  turns(id: string): ChatTurn[];
+}
+
+export interface ReplyImageServiceDeps {
+  db: DB;
+  home: string;
+  catalog?: ProjectCatalog;
+  store?: Store;
+  chats?: ChatAccessor;
+}
+
+export interface ServedReplyImage {
+  bytes: Buffer;
+  mime: ReplyImageMime;
+  filename: string;
+  downloadName: string;
+  width: number;
+  height: number;
+}
+
+const IMAGE_ID_RE = /^[A-Za-z0-9_-]{16,64}$/;
+const TURN_DIR_RE = /^turn-[A-Za-z0-9_-]{6,}$/;
+const SENSITIVE_FILE_RE = /^(?:\.env(?:\..+)?|.+\.(?:pem|key|p12|pfx))$/i;
+
+function nowIso(): string {
+  return new Date().toISOString();
+}
+
+function removeTreeNoFollow(target: string): void {
+  const stat = fs.lstatSync(target, { throwIfNoEntry: false });
+  if (!stat) return;
+  if (stat.isSymbolicLink() || !stat.isDirectory()) {
+    fs.unlinkSync(target);
+    return;
+  }
+  for (const entry of fs.readdirSync(target)) {
+    const child = path.join(target, entry);
+    const childStat = fs.lstatSync(child, { throwIfNoEntry: false });
+    if (!childStat) continue;
+    if (childStat.isDirectory() && !childStat.isSymbolicLink()) {
+      removeTreeNoFollow(child);
+    } else {
+      fs.unlinkSync(child);
+    }
+  }
+  fs.rmdirSync(target);
+}
+
+function isInsideRoot(root: string, candidate: string): boolean {
+  const rel = path.relative(root, candidate);
+  return Boolean(rel) && !rel.startsWith('..') && !path.isAbsolute(rel);
+}
+
+function hasDisallowedSegments(rawPath: string): boolean {
+  if (!rawPath || /[\x00-\x1f\x7f\\]/.test(rawPath)) return true;
+  const trimmed = rawPath.replace(/^\/+/, '');
+  const parts = trimmed.split('/');
+  if (parts.some((p) => p === '' || p === '.' || p === '..' || p === '.git')) return true;
+  const base = parts[parts.length - 1] ?? '';
+  return SENSITIVE_FILE_RE.test(base);
+}
+
+function safeRealDir(raw: string | null | undefined): string | null {
+  if (!raw || !path.isAbsolute(raw)) return null;
+  try {
+    const real = fs.realpathSync.native(raw);
+    return fs.statSync(real).isDirectory() ? real : null;
+  } catch {
+    return null;
+  }
+}
+
+function readRegularImageFile(realPath: string):
+  | { ok: true; bytes: Buffer; mime: ReplyImageMime; width: number; height: number; byteLength: number }
+  | { ok: false; status: ReplyImageStatus; reason: string } {
+  let fd: number;
+  try {
+    fd = fs.openSync(realPath, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW);
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException)?.code;
+    if (code === 'ENOENT' || code === 'ENOTDIR') {
+      return { ok: false, status: 'missing', reason: 'Image file could not be found.' };
+    }
+    if (code === 'ELOOP') {
+      return { ok: false, status: 'denied', reason: 'Symbolic link target cannot be read.' };
+    }
+    return { ok: false, status: 'denied', reason: 'Image file cannot be opened.' };
+  }
+
+  try {
+    const stat = fs.fstatSync(fd);
+    if (!stat.isFile()) {
+      return { ok: false, status: 'denied', reason: 'Target is not a regular file.' };
+    }
+    if (stat.size === 0) {
+      return { ok: false, status: 'invalid', reason: 'Image file is empty.' };
+    }
+    if (stat.size > REPLY_IMAGE_LIMITS.maxBytes) {
+      return {
+        ok: false,
+        status: 'oversized',
+        reason: `Image exceeds the ${Math.round(REPLY_IMAGE_LIMITS.maxBytes / (1024 * 1024))} MiB size limit.`,
+      };
+    }
+
+    const cap = REPLY_IMAGE_LIMITS.maxBytes + 1;
+    const chunks: Buffer[] = [];
+    let total = 0;
+    const buf = Buffer.allocUnsafe(Math.min(stat.size + 1, 64 * 1024));
+    while (true) {
+      const n = fs.readSync(fd, buf, 0, Math.min(buf.length, cap - total), null);
+      if (n <= 0) break;
+      chunks.push(Buffer.from(buf.subarray(0, n)));
+      total += n;
+      if (total > REPLY_IMAGE_LIMITS.maxBytes) {
+        return {
+          ok: false,
+          status: 'oversized',
+          reason: `Image exceeds the ${Math.round(REPLY_IMAGE_LIMITS.maxBytes / (1024 * 1024))} MiB size limit.`,
+        };
+      }
+    }
+
+    const bytes = chunks.length === 1 ? chunks[0]! : Buffer.concat(chunks, total);
+    const inspected = inspectImageBytes(bytes);
+    if (!inspected.ok) {
+      return { ok: false, status: inspected.status, reason: inspected.reason };
+    }
+    return {
+      ok: true,
+      bytes,
+      mime: inspected.mime,
+      width: inspected.width,
+      height: inspected.height,
+      byteLength: inspected.bytes,
+    };
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
+export class ReplyImageService {
+  private readonly db: DB;
+  private readonly home: string;
+  private readonly turnOutputsRoot: string;
+  private readonly blobsRoot: string;
+  private readonly catalog?: ProjectCatalog;
+  private readonly store?: Store;
+  private chats?: ChatAccessor;
+  private readonly activeTurnDirs = new Map<string, string>();
+
+  constructor(deps: ReplyImageServiceDeps) {
+    this.db = deps.db;
+    this.home = deps.home;
+    this.turnOutputsRoot = path.join(deps.home, 'turn-outputs');
+    this.blobsRoot = path.join(deps.home, 'artifacts', 'blobs');
+    this.catalog = deps.catalog;
+    this.store = deps.store;
+    this.chats = deps.chats;
+  }
+
+  bindChats(chats: ChatAccessor): void {
+    this.chats = chats;
+  }
+
+  private ensurePrivateDir(dir: string): string {
+    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+    const stat = fs.lstatSync(dir);
+    if (!stat.isDirectory() || stat.isSymbolicLink()) {
+      throw new ReplyImageError(500, 'Image storage directory is unavailable.');
+    }
+    try {
+      fs.chmodSync(dir, 0o700);
+    } catch {
+      // Ignore on restricted filesystems.
+    }
+    return fs.realpathSync.native(dir);
+  }
+
+  /**
+   * Creates a private, owner-only per-turn output directory under `<home>/turn-outputs/turn-<id>`.
+   * Agents and tools spawned for this turn receive its path in `AGENTVAN_TURN_OUTPUT_DIR`.
+   */
+  prepareTurnOutput(turnId: string): string {
+    const safeId = turnId.replace(/[^A-Za-z0-9_-]/g, '');
+    if (safeId.length < 6) throw new ReplyImageError(400, 'Invalid turn ID.');
+    const root = this.ensurePrivateDir(this.turnOutputsRoot);
+    const dir = path.join(root, `turn-${safeId}`);
+    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+    const stat = fs.lstatSync(dir);
+    if (!stat.isDirectory() || stat.isSymbolicLink()) {
+      throw new ReplyImageError(500, 'Turn output directory is unavailable.');
+    }
+    try {
+      fs.chmodSync(dir, 0o700);
+    } catch {
+      // ignore
+    }
+    const realDir = fs.realpathSync.native(dir);
+    this.activeTurnDirs.set(turnId, realDir);
+    return realDir;
+  }
+
+  releaseTurnOutput(turnId: string): void {
+    const dir = this.activeTurnDirs.get(turnId);
+    this.activeTurnDirs.delete(turnId);
+    if (!dir) return;
+    const root = safeRealDir(this.turnOutputsRoot);
+    if (!root || path.dirname(dir) !== root || !TURN_DIR_RE.test(path.basename(dir))) return;
+    try {
+      removeTreeNoFollow(dir);
+    } catch {
+      // Startup recovery sweeps any remaining directories.
+    }
+  }
+
+  /** Removes abandoned per-turn output directories and stale staging files on startup. */
+  recover(): void {
+    const root = safeRealDir(this.turnOutputsRoot);
+    if (root) {
+      for (const entry of fs.readdirSync(root)) {
+        if (!TURN_DIR_RE.test(entry)) continue;
+        try {
+          removeTreeNoFollow(path.join(root, entry));
+        } catch {
+          // ignore
+        }
+      }
+    }
+    const blobs = safeRealDir(this.blobsRoot);
+    if (blobs) {
+      for (const entry of fs.readdirSync(blobs)) {
+        if (entry.endsWith('.tmp')) {
+          try {
+            fs.unlinkSync(path.join(blobs, entry));
+          } catch {
+            // ignore
+          }
+        }
+      }
+    }
+  }
+
+  private storeBlob(
+    bytes: Buffer,
+    meta: { mime: ReplyImageMime; width: number; height: number; byteLength: number },
+  ): string {
+    const digest = createHash('sha256').update(bytes).digest('hex');
+    const ext = extensionForMime(meta.mime);
+    const root = this.ensurePrivateDir(this.blobsRoot);
+    const finalPath = path.join(root, `${digest}${ext}`);
+
+    if (!fs.existsSync(finalPath)) {
+      const tmpPath = path.join(root, `.${digest}-${randomBytes(8).toString('hex')}.tmp`);
+      try {
+        fs.writeFileSync(tmpPath, bytes, { flag: 'wx', mode: 0o600 });
+        fs.renameSync(tmpPath, finalPath);
+      } catch (err) {
+        try {
+          fs.unlinkSync(tmpPath);
+        } catch {
+          // ignore
+        }
+        if (!fs.existsSync(finalPath)) throw err;
+      }
+    }
+
+    this.db
+      .prepare(
+        `INSERT OR IGNORE INTO reply_image_blobs (digest, mime, width, height, bytes, ext, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(digest, meta.mime, meta.width, meta.height, meta.byteLength, ext, nowIso());
+
+    return digest;
+  }
+
+  private readBlobBytes(digest: string): { bytes: Buffer; mime: ReplyImageMime; width: number; height: number } | null {
+    if (!/^[a-f0-9]{64}$/.test(digest)) return null;
+    const blob = this.db
+      .prepare<[string], { digest: string; mime: ReplyImageMime; width: number; height: number; ext: string }>(
+        'SELECT digest, mime, width, height, ext FROM reply_image_blobs WHERE digest = ?',
+      )
+      .get(digest);
+    if (!blob) return null;
+    const root = safeRealDir(this.blobsRoot);
+    if (!root) return null;
+    const target = path.join(root, `${blob.digest}${blob.ext}`);
+    if (!isInsideRoot(root, target)) return null;
+    let realTarget: string;
+    try {
+      realTarget = fs.realpathSync.native(target);
+    } catch {
+      return null;
+    }
+    if (!isInsideRoot(root, realTarget)) return null;
+    const read = readRegularImageFile(realTarget);
+    if (!read.ok) return null;
+    return { bytes: read.bytes, mime: read.mime, width: read.width, height: read.height };
+  }
+
+  private resolveConversationRoots(scope: ReplyImageScope, conversationId: string): { primary: string; roots: string[] } | null {
+    if (scope === 'chat') {
+      if (!this.chats) return null;
+      let chat: ChatSummary;
+      try {
+        chat = this.chats.get(conversationId);
+      } catch {
+        return null;
+      }
+      const primary = safeRealDir(chat.cwd);
+      if (!primary) return null;
+      const roots = [primary];
+      const checkoutRoot = safeRealDir(chat.checkoutRoot);
+      if (checkoutRoot && checkoutRoot !== primary && isInsideRoot(checkoutRoot, primary)) {
+        // Only allow the parent checkout root if it is also recognized as a known project.
+        const known = this.catalog ? this.catalog.resolveKnownProject(checkoutRoot) : { path: checkoutRoot, exists: true };
+        if (known && known.exists && known.path === checkoutRoot) {
+          roots.push(checkoutRoot);
+        }
+      }
+      return { primary, roots };
+    }
+
+    if (!this.store) return null;
+    const session = this.store.getSession(conversationId);
+    if (!session) return null;
+    const removed = new Set(this.store.listRemovedHistory());
+    if (removed.has(session.id)) return null;
+    const rawCwd = session.projectCwd ?? session.summary?.cwd ?? session.cwd;
+    const primary = safeRealDir(rawCwd);
+    if (!primary) return null;
+    if (this.catalog) {
+      const known = this.catalog.resolveKnownProject(primary);
+      if (!known || !known.exists) return null;
+      const roots = [primary];
+      if (known.path !== primary && isInsideRoot(known.path, primary)) roots.push(known.path);
+      return { primary, roots };
+    }
+    return { primary, roots: [primary] };
+  }
+
+  private evaluatePath(
+    candidatePath: string,
+    roots: { primary: string; roots: string[] },
+    turnOutputDir?: string,
+    registeredPaths?: ReadonlySet<string>,
+  ): {
+    sourceKind: 'project' | 'turn-output' | 'external';
+    sourcePath: string | null;
+    status: ReplyImageStatus;
+    reason?: string;
+    canImport: boolean;
+    file?: { bytes: Buffer; mime: ReplyImageMime; width: number; height: number; byteLength: number };
+  } {
+    if (hasDisallowedSegments(candidatePath)) {
+      return {
+        sourceKind: 'external',
+        sourcePath: null,
+        status: 'denied',
+        reason: 'Path is outside the conversation’s authorized project scope.',
+        canImport: false,
+      };
+    }
+
+    const isAbs = path.isAbsolute(candidatePath);
+
+    // 1. Check private per-turn output directory or explicitly adapter-registered output.
+    if (isAbs && turnOutputDir) {
+      const realTurnDir = safeRealDir(turnOutputDir);
+      if (realTurnDir && isInsideRoot(realTurnDir, path.resolve(candidatePath))) {
+        let realTarget: string;
+        try {
+          realTarget = fs.realpathSync.native(path.resolve(candidatePath));
+        } catch {
+          return {
+            sourceKind: 'turn-output',
+            sourcePath: null,
+            status: 'missing',
+            reason: 'Temporary screenshot was removed before it could be captured.',
+            canImport: true,
+          };
+        }
+        if (!isInsideRoot(realTurnDir, realTarget)) {
+          return {
+            sourceKind: 'external',
+            sourcePath: null,
+            status: 'denied',
+            reason: 'Symbolic link escapes the turn output directory.',
+            canImport: false,
+          };
+        }
+        const read = readRegularImageFile(realTarget);
+        if (!read.ok) {
+          return {
+            sourceKind: 'turn-output',
+            sourcePath: null,
+            status: read.status,
+            reason: read.reason,
+            canImport: read.status === 'missing',
+          };
+        }
+        return {
+          sourceKind: 'turn-output',
+          sourcePath: null,
+          status: 'ready',
+          canImport: false,
+          file: read,
+        };
+      }
+    }
+
+    if (isAbs && registeredPaths?.size) {
+      const resolved = path.resolve(candidatePath);
+      if (registeredPaths.has(resolved)) {
+        let realTarget: string;
+        try {
+          realTarget = fs.realpathSync.native(resolved);
+        } catch {
+          return {
+            sourceKind: 'turn-output',
+            sourcePath: null,
+            status: 'missing',
+            reason: 'Registered screenshot was removed before it could be captured.',
+            canImport: true,
+          };
+        }
+        if (realTarget !== resolved) {
+          return {
+            sourceKind: 'external',
+            sourcePath: null,
+            status: 'denied',
+            reason: 'Registered screenshot cannot be a symbolic link.',
+            canImport: false,
+          };
+        }
+        const read = readRegularImageFile(realTarget);
+        if (!read.ok) {
+          return {
+            sourceKind: 'turn-output',
+            sourcePath: null,
+            status: read.status,
+            reason: read.reason,
+            canImport: read.status === 'missing',
+          };
+        }
+        return {
+          sourceKind: 'turn-output',
+          sourcePath: null,
+          status: 'ready',
+          canImport: false,
+          file: read,
+        };
+      }
+    }
+
+    // 2. Resolve within authorized conversation project root(s).
+    let matchedRoot: string | null = null;
+    let lexicalTarget: string;
+
+    if (!isAbs) {
+      lexicalTarget = path.resolve(roots.primary, candidatePath);
+      if (isInsideRoot(roots.primary, lexicalTarget)) {
+        matchedRoot = roots.primary;
+      }
+    } else {
+      lexicalTarget = path.resolve(candidatePath);
+      for (const root of roots.roots) {
+        if (isInsideRoot(root, lexicalTarget)) {
+          if (!matchedRoot || root.length > matchedRoot.length) matchedRoot = root;
+        }
+      }
+    }
+
+    if (!matchedRoot) {
+      return {
+        sourceKind: 'external',
+        sourcePath: null,
+        status: 'denied',
+        reason: 'This image path is outside the conversation folder and was not registered by this turn. You can import the file explicitly.',
+        canImport: true,
+      };
+    }
+
+    let realFile: string;
+    try {
+      realFile = fs.realpathSync.native(lexicalTarget);
+    } catch {
+      return {
+        sourceKind: 'project',
+        sourcePath: lexicalTarget,
+        status: 'missing',
+        reason: 'Image file not found in the project folder.',
+        canImport: true,
+      };
+    }
+
+    if (!isInsideRoot(matchedRoot, realFile)) {
+      return {
+        sourceKind: 'external',
+        sourcePath: null,
+        status: 'denied',
+        reason: 'Symbolic link escapes the authorized project directory.',
+        canImport: false,
+      };
+    }
+
+    const read = readRegularImageFile(realFile);
+    if (!read.ok) {
+      return {
+        sourceKind: 'project',
+        sourcePath: realFile,
+        status: read.status,
+        reason: read.reason,
+        canImport: read.status === 'missing',
+      };
+    }
+
+    return {
+      sourceKind: 'project',
+      sourcePath: realFile,
+      status: 'ready',
+      canImport: false,
+      file: read,
+    };
+  }
+
+  /**
+   * Captures authorized temporary screenshots and registers image references for a turn's
+   * assistant items. Invoked on turn completion/stop/error before per-turn output cleanup.
+   */
+  captureTurn(
+    chat: ChatSummary,
+    turn: ChatTurn,
+    turnOutputDir?: string,
+    registeredPaths?: ReadonlySet<string>,
+  ): void {
+    const roots = this.resolveConversationRoots('chat', chat.id);
+    if (!roots) return;
+    for (const item of turn.items) {
+      if (item.kind !== 'assistant' || !item.text) continue;
+      this.syncAssistantItem({
+        scope: 'chat',
+        conversationId: chat.id,
+        turnId: turn.id,
+        itemId: item.id,
+        text: item.text,
+        roots,
+        turnOutputDir,
+        registeredPaths,
+      });
+    }
+  }
+
+  private syncAssistantItem(opts: {
+    scope: ReplyImageScope;
+    conversationId: string;
+    turnId: string;
+    itemId: string;
+    text: string;
+    roots: { primary: string; roots: string[] };
+    turnOutputDir?: string;
+    registeredPaths?: ReadonlySet<string>;
+  }): ReplyImageRow[] {
+    const candidates = parseReplyImageLinks(opts.text);
+    if (!candidates.length) return [];
+
+    const existingStmt = this.db.prepare<[string, string, string, string], ReplyImageRow>(
+      `SELECT * FROM reply_images
+       WHERE scope = ? AND conversation_id = ? AND item_id = ? AND href = ?`,
+    );
+    const upsertStmt = this.db.prepare(
+      `INSERT INTO reply_images (
+        id, scope, conversation_id, turn_id, item_id, href, caption, filename,
+        source_kind, source_path, blob_digest, mime, width, height, bytes,
+        status, reason, can_import, created_at, updated_at
+      ) VALUES (
+        @id, @scope, @conversation_id, @turn_id, @item_id, @href, @caption, @filename,
+        @source_kind, @source_path, @blob_digest, @mime, @width, @height, @bytes,
+        @status, @reason, @can_import, @created_at, @updated_at
+      )
+      ON CONFLICT(scope, conversation_id, item_id, href) DO UPDATE SET
+        caption = excluded.caption,
+        filename = excluded.filename,
+        source_kind = excluded.source_kind,
+        source_path = excluded.source_path,
+        blob_digest = COALESCE(reply_images.blob_digest, excluded.blob_digest),
+        mime = excluded.mime,
+        width = excluded.width,
+        height = excluded.height,
+        bytes = excluded.bytes,
+        status = excluded.status,
+        reason = excluded.reason,
+        can_import = excluded.can_import,
+        updated_at = excluded.updated_at`,
+    );
+
+    const rows: ReplyImageRow[] = [];
+    const seen = new Set<string>();
+    for (const candidate of candidates) {
+      if (seen.has(candidate.href)) continue;
+      seen.add(candidate.href);
+
+      const existing = existingStmt.get(opts.scope, opts.conversationId, opts.itemId, candidate.href);
+      // Preserve previously captured or explicitly imported blobs without overwriting.
+      if (existing && existing.blob_digest && existing.status === 'ready') {
+        const blobOk = this.readBlobBytes(existing.blob_digest) !== null;
+        if (blobOk) {
+          rows.push(existing);
+          continue;
+        }
+      }
+
+      const evaluated = this.evaluatePath(candidate.path, opts.roots, opts.turnOutputDir, opts.registeredPaths);
+      let blobDigest: string | null = null;
+      if (evaluated.status === 'ready' && evaluated.file && evaluated.sourceKind === 'turn-output') {
+        blobDigest = this.storeBlob(evaluated.file.bytes, evaluated.file);
+      }
+
+      const ts = nowIso();
+      const row: ReplyImageRow = {
+        id: existing?.id ?? randomBytes(18).toString('base64url'),
+        scope: opts.scope,
+        conversation_id: opts.conversationId,
+        turn_id: opts.turnId,
+        item_id: opts.itemId,
+        href: candidate.href,
+        caption: candidate.caption,
+        filename: candidate.filename,
+        source_kind: evaluated.sourceKind,
+        source_path: evaluated.sourcePath,
+        blob_digest: blobDigest,
+        mime: evaluated.file?.mime ?? null,
+        width: evaluated.file?.width ?? null,
+        height: evaluated.file?.height ?? null,
+        bytes: evaluated.file?.byteLength ?? null,
+        status: evaluated.status,
+        reason: evaluated.reason ?? null,
+        can_import: evaluated.canImport ? 1 : 0,
+        created_at: existing?.created_at ?? ts,
+        updated_at: ts,
+      };
+      upsertStmt.run(row);
+      rows.push(row);
+    }
+    return rows;
+  }
+
+  private toRef(row: ReplyImageRow, opts: { includeLocalPaths: boolean; requireRoot?: string }): ReplyImageRef {
+    let status = row.status;
+    let reason = row.reason ?? undefined;
+    let mime = row.mime ?? undefined;
+    let width = row.width ?? undefined;
+    let height = row.height ?? undefined;
+    let bytes = row.bytes ?? undefined;
+
+    if (opts.requireRoot && status === 'ready' && !row.blob_digest) {
+      const realGrant = safeRealDir(opts.requireRoot);
+      if (!realGrant || !row.source_path || !isInsideRoot(realGrant, row.source_path)) {
+        status = 'denied';
+        reason = 'This image is outside the shared folder.';
+        mime = undefined;
+        width = undefined;
+        height = undefined;
+        bytes = undefined;
+      }
+    }
+
+    const ref: ReplyImageRef = {
+      id: row.id,
+      href: row.href,
+      caption: row.caption,
+      filename: row.filename,
+      status,
+    };
+    if (status === 'ready' && mime && width && height) {
+      ref.mime = mime;
+      ref.width = width;
+      ref.height = height;
+      if (bytes !== undefined) ref.bytes = bytes;
+    }
+    if (reason && status !== 'ready') ref.reason = reason;
+    if (opts.includeLocalPaths) {
+      if (row.source_kind === 'project' && row.source_path && status !== 'denied') {
+        ref.displayPath = row.source_path;
+      }
+      if (row.can_import === 1 && status !== 'ready') {
+        ref.canImport = true;
+      }
+    }
+    return ref;
+  }
+
+  listForChat(
+    chatId: string,
+    opts: { includeLocalPaths?: boolean; requireRoot?: string } = {},
+  ): Record<string, ReplyImageRef[]> {
+    const includeLocalPaths = opts.includeLocalPaths ?? true;
+    const roots = this.resolveConversationRoots('chat', chatId);
+    if (!roots || !this.chats) throw new ReplyImageError(404, 'Chat unavailable.');
+    if (opts.requireRoot) {
+      const realGrant = safeRealDir(opts.requireRoot);
+      if (!realGrant || roots.primary !== realGrant) {
+        throw new ReplyImageError(403, 'Chat folder is not authorized.');
+      }
+    }
+
+    const items: Record<string, ReplyImageRef[]> = {};
+    for (const turn of this.chats.turns(chatId)) {
+      const turnOutputDir = this.activeTurnDirs.get(turn.id);
+      for (const item of turn.items) {
+        if (item.kind !== 'assistant' || !item.text) continue;
+        const rows = this.syncAssistantItem({
+          scope: 'chat',
+          conversationId: chatId,
+          turnId: turn.id,
+          itemId: item.id,
+          text: item.text,
+          roots,
+          turnOutputDir,
+        });
+        if (rows.length) {
+          items[item.id] = rows.map((row) => this.toRef(row, { includeLocalPaths, requireRoot: opts.requireRoot }));
+        }
+      }
+    }
+    return items;
+  }
+
+  listForSession(sessionId: string, transcriptItems: readonly TranscriptItem[]): Record<string, ReplyImageRef[]> {
+    const roots = this.resolveConversationRoots('session', sessionId);
+    if (!roots) throw new ReplyImageError(404, 'Session unavailable.');
+    const items: Record<string, ReplyImageRef[]> = {};
+    for (const item of transcriptItems) {
+      if (item.kind !== 'assistant' || !item.text) continue;
+      const rows = this.syncAssistantItem({
+        scope: 'session',
+        conversationId: sessionId,
+        turnId: sessionId,
+        itemId: item.id,
+        text: item.text,
+        roots,
+      });
+      if (rows.length) {
+        items[item.id] = rows.map((row) => this.toRef(row, { includeLocalPaths: true }));
+      }
+    }
+    return items;
+  }
+
+  /**
+   * Authorizes and reads verified image bytes bound strictly to `(scope, conversationId, imageId)`.
+   * Re-verifies permissions, realpath containment, O_NOFOLLOW, and binary signatures on every read.
+   */
+  readImage(opts: {
+    scope: ReplyImageScope;
+    conversationId: string;
+    imageId: string;
+    requireRoot?: string;
+  }): ServedReplyImage {
+    if (!IMAGE_ID_RE.test(opts.imageId)) {
+      throw new ReplyImageError(404, 'Image not found.');
+    }
+    const roots = this.resolveConversationRoots(opts.scope, opts.conversationId);
+    if (!roots) throw new ReplyImageError(404, 'Conversation not found.');
+
+    if (opts.requireRoot) {
+      const realGrant = safeRealDir(opts.requireRoot);
+      if (!realGrant || roots.primary !== realGrant) {
+        throw new ReplyImageError(403, 'Folder access is not authorized.');
+      }
+    }
+
+    const row = this.db
+      .prepare<[string, string, string], ReplyImageRow>(
+        'SELECT * FROM reply_images WHERE id = ? AND scope = ? AND conversation_id = ?',
+      )
+      .get(opts.imageId, opts.scope, opts.conversationId);
+
+    if (!row) throw new ReplyImageError(404, 'Image not found.');
+    if (row.status === 'denied') throw new ReplyImageError(403, row.reason ?? 'Access to this image is denied.');
+
+    if (row.blob_digest) {
+      const blob = this.readBlobBytes(row.blob_digest);
+      if (!blob) throw new ReplyImageError(404, 'Stored image artifact is no longer available.');
+      return {
+        bytes: blob.bytes,
+        mime: blob.mime,
+        filename: row.filename,
+        downloadName: sanitizeDownloadFilename(row.filename, blob.mime),
+        width: blob.width,
+        height: blob.height,
+      };
+    }
+
+    if (row.status !== 'ready') {
+      const code =
+        row.status === 'oversized' ? 413 : row.status === 'unsupported' ? 415 : row.status === 'invalid' ? 422 : 404;
+      throw new ReplyImageError(code, row.reason ?? 'Image is unavailable.');
+    }
+
+    if (row.source_kind !== 'project' || !row.source_path) {
+      throw new ReplyImageError(404, 'Image file is unavailable.');
+    }
+
+    const allowedRoots = opts.requireRoot ? [safeRealDir(opts.requireRoot)!].filter(Boolean) : roots.roots;
+    let realFile: string;
+    try {
+      realFile = fs.realpathSync.native(row.source_path);
+    } catch {
+      throw new ReplyImageError(404, 'Image file no longer exists.');
+    }
+    if (!allowedRoots.some((root) => isInsideRoot(root, realFile))) {
+      throw new ReplyImageError(403, 'Image path escapes the authorized directory.');
+    }
+
+    const read = readRegularImageFile(realFile);
+    if (!read.ok) {
+      const code =
+        read.status === 'denied'
+          ? 403
+          : read.status === 'oversized'
+            ? 413
+            : read.status === 'unsupported'
+              ? 415
+              : read.status === 'invalid'
+                ? 422
+                : 404;
+      throw new ReplyImageError(code, read.reason);
+    }
+
+    return {
+      bytes: read.bytes,
+      mime: read.mime,
+      filename: row.filename,
+      downloadName: sanitizeDownloadFilename(row.filename, read.mime),
+      width: read.width,
+      height: read.height,
+    };
+  }
+
+  /**
+   * Explicitly imports user-selected raw image bytes for an unavailable or unregistered local reference.
+   * Accepts bytes only (never reads a client-supplied path on the user's behalf).
+   */
+  importImage(opts: {
+    scope: ReplyImageScope;
+    conversationId: string;
+    imageId: string;
+    bytes: Buffer;
+  }): ReplyImageRef {
+    if (!IMAGE_ID_RE.test(opts.imageId)) {
+      throw new ReplyImageError(404, 'Image reference not found.');
+    }
+    const roots = this.resolveConversationRoots(opts.scope, opts.conversationId);
+    if (!roots) throw new ReplyImageError(404, 'Conversation not found.');
+
+    const row = this.db
+      .prepare<[string, string, string], ReplyImageRow>(
+        'SELECT * FROM reply_images WHERE id = ? AND scope = ? AND conversation_id = ?',
+      )
+      .get(opts.imageId, opts.scope, opts.conversationId);
+
+    if (!row) throw new ReplyImageError(404, 'Image reference not found.');
+    if (row.can_import !== 1 && row.status === 'ready') {
+      throw new ReplyImageError(409, 'Image is already available.');
+    }
+
+    const inspected = inspectImageBytes(opts.bytes);
+    if (!inspected.ok) {
+      const code = inspected.status === 'oversized' ? 413 : inspected.status === 'unsupported' ? 415 : 400;
+      throw new ReplyImageError(code, inspected.reason);
+    }
+
+    const digest = this.storeBlob(opts.bytes, {
+      mime: inspected.mime,
+      width: inspected.width,
+      height: inspected.height,
+      byteLength: inspected.bytes,
+    });
+
+    const ts = nowIso();
+    this.db
+      .prepare(
+        `UPDATE reply_images
+         SET source_kind = 'imported',
+             source_path = NULL,
+             blob_digest = ?,
+             mime = ?,
+             width = ?,
+             height = ?,
+             bytes = ?,
+             status = 'ready',
+             reason = NULL,
+             can_import = 0,
+             updated_at = ?
+         WHERE id = ?`,
+      )
+      .run(digest, inspected.mime, inspected.width, inspected.height, inspected.bytes, ts, row.id);
+
+    const updated = this.db
+      .prepare<[string], ReplyImageRow>('SELECT * FROM reply_images WHERE id = ?')
+      .get(row.id)!;
+
+    return this.toRef(updated, { includeLocalPaths: true });
+  }
+}
