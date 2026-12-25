@@ -3,6 +3,7 @@ import { HandoffGitError, receiveGit } from './chat/handoffGit.ts';
 import type { ChatAgent, HandoffGit } from '@agentvan/shared';
 import type { ActivityService } from './activity.ts';
 import { ChatError, projectDirectory, type ChatService } from './chat/service.ts';
+import { UploadError } from './chat/uploads.ts';
 import { providerInfo, type InfoAgent } from './chat/providerInfo.ts';
 import { homedir } from 'node:os';
 import { sessionSource } from './chat/source.ts';
@@ -25,6 +26,7 @@ import path from 'node:path';
 import { ConfigError } from './adapters/claude-code/project-config.ts';
 import {
   ALL_SEARCH_DOMAINS,
+  CHAT_UPLOAD_FILE_LIMIT,
   LAUNCH_AGENTS,
   MEMORY_TYPES,
   type CodeFilePreviewResponse,
@@ -469,6 +471,63 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
       if (err instanceof ChatError) return reply.code(409).send({ error: err.message });
       throw err;
     }
+  });
+
+  app.post<{ Querystring: { name?: string; turnId?: string; action?: string; chatId?: string; cwd?: string } }>(
+    '/api/chat-uploads',
+    {
+      bodyLimit: CHAT_UPLOAD_FILE_LIMIT,
+      preParsing: async (req, reply, payload) => {
+        if (!deps.chats) {
+          return reply.code(503).send({ error: 'Chat is unavailable.' });
+        }
+        const ct = String(req.headers['content-type'] ?? '').split(';')[0]?.trim().toLowerCase();
+        if (ct !== 'application/octet-stream') {
+          return reply.code(415).send({ error: 'Upload raw file bytes with application/octet-stream.' });
+        }
+        let release: (() => void) | undefined;
+        try {
+          release = deps.chats.beginUpload();
+        } catch (err) {
+          if (err instanceof UploadError) {
+            return reply.code(err.status).send({ error: err.message });
+          }
+          throw err;
+        }
+        req.raw.once('close', release);
+        reply.raw.once('close', release);
+        reply.raw.once('finish', release);
+        return payload;
+      },
+    },
+    async (req, reply) => {
+      reply.header('cache-control', 'no-store');
+      if (!deps.chats) return reply.code(503).send({ error: 'Chat is unavailable.' });
+      if (req.raw.aborted) return reply.code(499).send({ error: 'Upload cancelled.' });
+      if (!Buffer.isBuffer(req.body) || req.body.length === 0) {
+        return reply.code(400).send({ error: 'Empty file.' });
+      }
+      try {
+        return deps.chats.stageUpload({
+          name: req.query.name,
+          bytes: req.body,
+          turnId: req.query.turnId,
+          action: req.query.action,
+          chatId: req.query.chatId,
+          cwd: req.query.cwd,
+        });
+      } catch (err) {
+        if (err instanceof UploadError) return reply.code(err.status).send({ error: err.message });
+        if (err instanceof ChatError) return reply.code(409).send({ error: err.message });
+        throw err;
+      }
+    },
+  );
+
+  app.delete<{ Params: { id: string } }>('/api/chat-uploads/:id', async (req, reply) => {
+    reply.header('cache-control', 'no-store');
+    if (!deps.chats) return reply.code(503).send({ error: 'Chat is unavailable.' });
+    return { ok: true, cancelled: deps.chats.cancelUpload(req.params.id) };
   });
 
   app.get<{ Params: { id: string } }>('/ws/chat/:id', { websocket: true }, (socket, req) => {

@@ -1,11 +1,12 @@
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { EventEmitter } from 'node:events';
 import {
-  canArchiveChat, codexAgentsEnabled, nativeChatCommand, phoneChatRestriction, phoneChatText, type ChatArchiveRequest,
+  canArchiveChat, CHAT_FILE_LIMIT, codexAgentsEnabled, nativeChatCommand, phoneChatRestriction, phoneChatText, type ChatArchiveRequest,
   EFFORT_CHOICES, MODEL_CHOICES, type ChatAgent, type ChatChanges, type ChatFileInfo, type ChatPreferenceRequest, type ChatCommand, type ChatFrame, type ChatRequest,
-  type ChatSlashCommand, type ChatStatus, type ChatSubagent, type ChatSubagentStatus, type ChatSubagentTranscript, type ChatSummary, type ChatTurn, type EpisodeDTO, type HandoffTriggerKind, type TranscriptItem,
+  type ChatSlashCommand, type ChatStatus, type ChatSubagent, type ChatSubagentStatus, type ChatSubagentTranscript, type ChatSummary, type ChatTurn, type ChatUploadResponse, type EpisodeDTO, type HandoffTriggerKind, type TranscriptItem,
 } from '@agentvan/shared';
 import { readAntigravitySubagentTranscript } from '../adapters/antigravity/subagents.ts';
 import { claudeSessionTranscriptState } from '../adapters/claude-code/chat.ts';
@@ -22,6 +23,7 @@ import { checkout, fileDiff } from './changes.ts';
 import { exportGit } from './handoffGit.ts';
 import { buildHandoffPackage, handoffPrompt, machinePrompt, workspaceStatus } from '../handoff.ts';
 import { prepareAttachments, AttachmentError, type ChatImage } from './attachments.ts';
+import { ChatUploads, UploadError, type UploadTarget } from './uploads.ts';
 import { expandHome } from '../util.ts';
 
 export class ChatError extends Error {}
@@ -160,6 +162,8 @@ export class ChatService {
   private chatCommands = new Map<string, ChatSlashCommand[]>();
   private recentSubagents = new Map<string, { items: TranscriptItem[]; model?: string; tokens?: number }>();
 
+  private chatUploads: ChatUploads;
+
   constructor(
     private db: DB,
     private providers: Partial<Record<ChatAgent, ChatProvider>>,
@@ -168,7 +172,63 @@ export class ChatService {
     private uploadRoot?: string,
     private antigravityBrainDir?: string,
     private claudeProjectsDir?: string,
-  ) {}
+    chatUploads?: ChatUploads,
+  ) {
+    this.chatUploads = chatUploads ?? new ChatUploads(
+      uploadRoot ? path.join(path.dirname(uploadRoot), 'chat-uploads') : path.join(os.tmpdir(), 'agentvan-chat-uploads'),
+    );
+  }
+
+  beginUpload(): () => void {
+    return this.chatUploads.beginUpload();
+  }
+
+  stageUpload(opts: {
+    name: unknown;
+    bytes: Buffer;
+    turnId: unknown;
+    action: unknown;
+    chatId?: unknown;
+    cwd?: unknown;
+  }): ChatUploadResponse {
+    if (typeof opts.turnId !== 'string' || !uuid.test(opts.turnId)) {
+      throw new UploadError('Invalid turn.', 400);
+    }
+    if (this.db.prepare<[string], string>('SELECT id FROM chat_turns WHERE id = ?').get(opts.turnId)) {
+      throw new UploadError('This turn already exists. Start a new send.', 409);
+    }
+    let target: UploadTarget;
+    if (opts.action === 'send') {
+      if (typeof opts.chatId !== 'string' || !opts.chatId.trim() || opts.cwd !== undefined) {
+        throw new UploadError('Invalid chat target.', 400);
+      }
+      const chat = this.get(opts.chatId);
+      if (chat.agent !== 'claude-code') {
+        throw new UploadError('External file uploads are supported only in local Claude Chat.', 400);
+      }
+      this.chatUploads.assertOutsideProject(chat.cwd);
+      target = { action: 'send', chatId: chat.id };
+    } else if (opts.action === 'create') {
+      if (typeof opts.cwd !== 'string' || !opts.cwd.trim() || opts.chatId !== undefined) {
+        throw new UploadError('Choose a project folder.', 400);
+      }
+      target = { action: 'create', cwd: projectDirectory(opts.cwd) };
+      this.chatUploads.assertOutsideProject(target.cwd);
+    } else {
+      throw new UploadError('Invalid upload action.', 400);
+    }
+    // A previously started chat may already have access to the parent directory.
+    for (const { chat } of this.live.values()) this.chatUploads.assertOutsideProject(chat.cwd);
+    return this.chatUploads.stage({ name: opts.name, bytes: opts.bytes, turnId: opts.turnId, target });
+  }
+
+  cancelUpload(id: string): boolean {
+    return this.chatUploads.cancel(id);
+  }
+
+  sweepUploads(): number {
+    return this.chatUploads.sweep();
+  }
 
   private cacheSubagent(chatId: string, subId: string, entry: { items: TranscriptItem[]; model?: string; tokens?: number }) {
     const key = `${chatId}:${subId}`;
@@ -308,6 +368,7 @@ export class ChatService {
   // must never mark the running daemon's active chats as interrupted.
   recover() {
     if (this.uploadRoot) AnswerFiles.recover(this.uploadRoot);
+    this.chatUploads.recover();
     for (const chat of this.list()) {
       if (['working', 'approval', 'stopping'].includes(chat.status)) {
         const turn = this.readTurn(chat.turnId);
@@ -1167,12 +1228,28 @@ export class ChatService {
       if (e instanceof AttachmentError) throw new ChatError(e.message);
       throw e;
     }
-    if (typeof cmd.text !== 'string' || (!cmd.text.trim() && !files.info.length) || cmd.text.length > 64000) {
+    const uploads = cmd.uploads;
+    if (uploads !== undefined && (!Array.isArray(uploads) || uploads.length > CHAT_FILE_LIMIT ||
+        uploads.some(id => typeof id !== 'string' || !id))) {
+      throw new ChatError('Invalid upload reference.');
+    }
+    const hasUploads = !!uploads?.length;
+    if (typeof cmd.text !== 'string' || (!cmd.text.trim() && !files.info.length && !hasUploads) || cmd.text.length > 64000) {
       throw new ChatError('Enter a message up to 64,000 characters or attach a file.');
     }
     const previous = cmd.action === 'send' ? this.get(cmd.id) : undefined;
     const agent = cmd.action === 'create' ? cmd.agent ?? 'claude-code' : previous!.agent;
     if (agent !== 'claude-code' && agent !== 'codex' && agent !== 'antigravity') throw new ChatError('Unsupported chat agent.');
+    if (hasUploads) {
+      if (phoneGrant || (cmd.action === 'create' && cmd.portable === true)) throw new ChatError(stale);
+      if (agent !== 'claude-code') throw new ChatError('External file uploads are supported only in local Claude Chat.');
+      if (cmd.action === 'create' && (cmd.source || cmd.from)) {
+        throw new ChatError('External file uploads are not supported when continuing or handing off a chat.');
+      }
+      if (nativeChatCommand(agent, cmd.text)) throw new ChatError('Remove uploaded files before using this command.');
+      // Phase 1 keeps the send flow closed until the Claude adapter supports per-turn file grants.
+      throw new ChatError('External file uploads are not enabled for Claude Chat turns yet.');
+    }
     if (cmd.claudeProfile !== undefined && (agent !== 'claude-code' ||
         !['files', 'core', 'lean', 'full'].includes(cmd.claudeProfile))) throw new ChatError('Invalid Claude tool profile.');
     const { codexProfile } = cmd;
@@ -1319,6 +1396,15 @@ export class ChatService {
         if (chat.permission === 'full') throw new ChatError('Choose a permission mode other than one-turn Full access for goals.');
       }
     }
+    // Recheck at launch, including ordinary turns while another chat has copies.
+    if (this.chatUploads.hasCopies) {
+      try {
+        this.chatUploads.assertOutsideProject(chat.cwd);
+      } catch (err) {
+        if (err instanceof UploadError) throw new ChatError(err.message);
+        throw err;
+      }
+    }
     if (claudeSessionState === 'empty') chat.sessionId = randomUUID();
     const context = restartingCodex || recoveringClaude ? this.excerpts(chat.id, '') : '';
     if (!restartingCodex) chat.codexProfile = codexProfile;
@@ -1365,5 +1451,6 @@ export class ChatService {
 
   close() {
     for (const live of this.live.values()) this.finish(live, lost);
+    this.chatUploads.close();
   }
 }
