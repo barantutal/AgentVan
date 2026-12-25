@@ -1,9 +1,23 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { contextWeight } from '@agentvan/shared';
+import { tsImport } from 'tsx/esm/api';
 import { chatContextBanner, chatDrop, quoteText, matchesChat, mergeChatPage, fileMention, slashMention, messageKeys } from '../src/chatTools.ts';
 
 const folder = { kind: 'file', webkitGetAsEntry: () => ({ isDirectory: true }) };
+
+test('attachment-only inputs reject mixed folder transfers before reading any bytes', async () => {
+  const { readFiles } = await tsImport('../src/components/AnswerFiles.tsx', import.meta.url);
+  const file = new File(['hello'], 'note.txt');
+  const transfer = { items: [{ kind: 'string' }, { kind: 'file' }], files: [file] };
+  assert.equal((await readFiles([], transfer))[0].name, 'note.txt');
+  let read = false;
+  file.arrayBuffer = async () => { read = true; throw new Error('Unexpected read'); };
+  transfer.items.push(folder);
+  transfer.files.push(new File([], 'src'));
+  await assert.rejects(readFiles([], transfer), /folder path/);
+  assert.equal(read, false);
+});
 
 test('dropping folders inserts quoted references and keeps only regular files as attachments', () => {
   const file = new File(['hello'], 'note.txt');

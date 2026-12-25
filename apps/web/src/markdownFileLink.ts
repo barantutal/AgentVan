@@ -6,19 +6,24 @@ export interface FileReference {
 }
 
 export function markdownFileLink(href: string): FileReference | null {
+  // Split URL delimiters before decoding literal # and ? characters in filenames.
+  const anchor = /#L(\d+)(?:C\d+)?(?:-L?\d+)?$/.exec(href);
+  const rawPath = anchor ? href.slice(0, anchor.index) : href;
+  if (/[?#]/.test(rawPath)) return null;
   let path: string;
   try {
-    path = decodeURIComponent(href.replace(/^file:\/\/(?=\/)/i, ''));
+    path = decodeURIComponent(rawPath.replace(/^file:\/\/(?=\/)/i, ''));
   } catch {
     return null;
   }
 
-  const suffix = /(?::(\d+)(?::\d+)?|#L(\d+)(?:C\d+)?(?:-L?\d+)?)$/.exec(path);
-  const line = suffix ? Number(suffix[1] ?? suffix[2]) : undefined;
+  const suffix = anchor ? null : /:(\d+)(?::\d+)?$/.exec(path);
+  const location = anchor ?? suffix;
+  const line = location ? Number(location[1]) : undefined;
   if (line !== undefined && (!Number.isSafeInteger(line) || line < 1)) return null;
   if (suffix) path = path.slice(0, suffix.index);
 
-  if (/[\\:?#\x00-\x1f\x7f]/.test(path)) return null;
+  if (/[\\:\x00-\x1f\x7f]/.test(path)) return null;
   const parts = path.replace(/^\.?\//, '').split('/');
   if (parts.some(part => !part || part === '.' || part === '..' || part === '.git')) return null;
   return { path: path.replace(/^\.\//, ''), line };

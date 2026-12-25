@@ -348,6 +348,19 @@ test('Claude Chat supports Auto and Plan permission modes and handles ExitPlanMo
   assert.match(sent.at(-1)?.response?.response?.message ?? '', /Plan mode stays active/i);
 });
 
+test('a failed resume alone does not justify replaying a turn in a new session', () => {
+  for (const [reason, hint] of [
+    ['authentication failed', /claude login/i],
+    ['network error', /network connection/i],
+    ['session is in use', /could not complete/i],
+  ] as const) {
+    const failure = classifyClaudeError('Cannot resume session: ' + reason);
+    assert.equal(failure.sessionMissing, undefined);
+    assert.match(failure.error, hint);
+  }
+  assert.equal(classifyClaudeError('Cannot resume session: session not found').sessionMissing, true);
+});
+
 test('Claude Chat classifies specific errors accurately from protocol and stderr without false sign-in hints', async t => {
   const missing = classifyClaudeError('No conversation found with session ID: 11111111-1111-1111-1111-111111111111');
   assert.equal(missing.sessionMissing, true);

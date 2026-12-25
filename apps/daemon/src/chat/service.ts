@@ -762,6 +762,7 @@ export class ChatService {
       return this.publish(live, 'working');
     }
     if (event.type === 'edited') {
+      live.hasProviderOutput = true;
       this.recordFiles(live.chat, event.paths, false);
       return;
     }

@@ -1,4 +1,5 @@
 import { useRef, useState } from 'react';
+import { chatDrop } from '../chatTools.ts';
 import { CHAT_BYTE_LIMIT, CHAT_FILE_LIMIT, CHAT_TEXT_LIMIT, type ChatAttachment } from '@agentvan/shared';
 
 export type DraftFile = ChatAttachment & { bytes: number; image?: string };
@@ -17,8 +18,9 @@ async function readFile(file: File): Promise<DraftFile> {
   return { name: file.name, data: btoa(raw), bytes: bytes.length, image };
 }
 
-export async function readFiles(existing: DraftFile[], list: FileList | File[]) {
-  const incoming = Array.from(list);
+export async function readFiles(existing: DraftFile[], list: FileList | File[] | DataTransfer) {
+  // Answer and phone inputs only accept attachments, never local folder paths.
+  const incoming = 'items' in list ? chatDrop(list, '').files : Array.from(list);
   if (incoming.length + existing.length > CHAT_FILE_LIMIT) throw new Error('Attach up to four files in total.');
   const total = existing.reduce((n, f) => n + f.bytes, 0) + incoming.reduce((n, f) => n + f.size, 0);
   if (total > CHAT_BYTE_LIMIT) throw new Error('Attachments exceed 4 MiB.');
@@ -41,23 +43,23 @@ export function FileInput({ value, edit, files = [], all, change, reading, busy,
 }) {
   const picker = useRef<HTMLInputElement>(null);
   const [error, setError] = useState('');
-  async function add(list: FileList) {
-    if (disabled || reading || !list.length) return;
+  async function add(source: FileList | DataTransfer) {
+    if (disabled || reading || !('items' in source ? source.files : source).length) return;
     busy(true);
     setError('');
     try {
-      const added = await readFiles(all, list);
+      const added = await readFiles(all, source);
       if (picker.current) change([...files, ...added]);
     } catch (e) { setError(e instanceof Error ? e.message : 'Could not read files.'); }
     finally { busy(false); }
   }
   return <div className="answer-files mt-1 space-y-1" onDragOver={e => e.preventDefault()}
-    onDrop={e => { e.preventDefault(); void add(e.dataTransfer.files); }}>
+    onDrop={e => { e.preventDefault(); void add(e.dataTransfer); }}>
     <textarea id={id} rows={id ? 5 : 2} maxLength={message ? 4000 : 1000} aria-label={message ? 'Message' : 'Your answer'}
       disabled={disabled} placeholder={message ? 'Write a message or attach a file…' : 'Write your answer or attach a file…'}
       className="block w-full resize-y rounded-lg border border-border bg-bg px-3 py-2 focus:border-accent"
       onPaste={e => {
-        if (e.clipboardData.files.length) { e.preventDefault(); void add(e.clipboardData.files); }
+        if (e.clipboardData.files.length) { e.preventDefault(); void add(e.clipboardData); }
       }} value={value} onChange={e => edit(e.target.value)} />
     <input type="file" ref={picker} multiple hidden onChange={e => {
       if (e.currentTarget.files) void add(e.currentTarget.files);
