@@ -4,10 +4,7 @@ import { fold, isLiveExternalSession, isShellTerminal, needsAttention, type Sear
 import { type RefObject, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { api } from '../api.ts';
 import { IS_MAC, formatCost, projectLabels, relativeTime, sessionTitle, statusLabel, statusTone } from '../format.ts';
-import { enableNotifications, notificationState } from '../notifications.ts';
 import { currentSession, currentView, orderedAgentTerminals, orderedShellTerminals, type Pane, type RailView, useStore } from '../store.ts';
-import { setThemePref, type ThemePref, useThemePref } from '../theme.ts';
-import { hasUpdateIndicator, useUpdateStore } from '../updates.ts';
 import { Highlight } from './Highlight.tsx';
 import { ResizablePanel } from './ResizablePanel.tsx';
 import { Icon, type IconName } from './Icon.tsx';
@@ -15,6 +12,8 @@ import { NEW_MEMORY, usePendingCount } from './AgentVanMemory.tsx';
 import { Logo } from './Logo.tsx';
 import { MemoryPanel } from './MemoryPanel.tsx';
 import { ProviderQuotaButton } from './ProviderQuotaButton.tsx';
+import { RailMenu } from './RailMenu.tsx';
+import { useRailTips } from './RailTip.tsx';
 import { StatusDot, TONE_TEXT } from './StatusDot.tsx';
 
 /** Sessions shown initially in a folder group, and how many "show more" adds */
@@ -730,12 +729,9 @@ export function SearchBox({
   );
 }
 
-const THEME_LABEL: Record<ThemePref, string> = { system: 'System', light: 'Light', dark: 'Dark' };
-const THEME_NEXT: Record<ThemePref, ThemePref> = { system: 'dark', dark: 'light', light: 'system' };
-const THEME_ICON: Record<ThemePref, IconName> = { system: 'monitor', dark: 'moon', light: 'sun' };
-
 const railButton =
   'relative flex size-10 shrink-0 items-center justify-center rounded-[10px] text-muted transition-colors hover:bg-raised hover:text-text';
+const railDivider = 'my-1 h-px w-6 shrink-0 bg-border';
 
 function TerminalsSidebarPanel() {
   const terminals = useStore((s) => s.terminals);
@@ -808,46 +804,12 @@ function RailSleepIndicator() {
       disabled={!connected || sleepBusy}
       onClick={() => void setSleepDisabled(false)}
       aria-label="System sleep is disabled (click to re-enable)"
-      title="macOS sleep is disabled (pmset disablesleep 1). Click to re-enable sleep, or manage in Settings."
+      data-tip="Sleep disabled · click to re-enable"
       className={`${railButton} bg-raised text-attention hover:text-attention disabled:opacity-50`}
     >
       <Icon name="coffee" />
       <span aria-hidden className="absolute right-2 top-2 size-2 rounded-full bg-attention" />
     </button>
-  );
-}
-
-function NotificationButton() {
-  const [state, setState] = useState(notificationState());
-  if (state === 'unsupported') return null;
-  if (state === 'default') {
-    return (
-      <button
-        type="button"
-        onClick={() => void enableNotifications().then(setState)}
-        aria-label="Turn on notifications"
-        title="Turn on notifications: get notified when a session asks you something or finishes"
-        className={railButton}
-      >
-        <Icon name="bell-off" />
-        <span aria-hidden className="absolute right-2 top-2 size-2 rounded-full bg-lime" />
-      </button>
-    );
-  }
-  const denied = state === 'denied';
-  return (
-    <span
-      role="img"
-      aria-label={denied ? 'Notifications blocked in the browser' : 'Notifications on'}
-      title={
-        denied
-          ? 'Notifications are blocked in the browser. You can allow them in site settings; until then desktop notifications come from the daemon.'
-          : 'Notifications on: you are notified when a session asks you something or finishes. Choose which in Settings.'
-      }
-      className="flex size-10 shrink-0 items-center justify-center text-muted"
-    >
-      <Icon name={denied ? 'bell-off' : 'bell'} />
-    </span>
   );
 }
 
@@ -908,11 +870,14 @@ function OrchestrationSidebarPanel() {
   );
 }
 
-/** Left icon rail: logo, Sessions, Terminals, Orchestrator and Memory, notifications, theme and daemon status. */
+/**
+ * Left icon rail in three groups: search, the views, and Machines; then live status (sleep, provider limits)
+ * and one menu for everything else. A count badge means something is waiting on the user; a dot only says
+ * there is something to see.
+ */
 function Rail({ view }: { view: RailView }) {
   const showSidebar = useStore((s) => s.showSidebar);
   const sidebarOpen = useStore((s) => s.sidebarOpen);
-  const toggleSidebar = useStore((s) => s.toggleSidebar);
   const connected = useStore((s) => s.connected);
   const waiting = useStore((s) => {
     const liveTerminalSessions = new Set<string>();
@@ -948,35 +913,37 @@ function Rail({ view }: { view: RailView }) {
     (s) => Object.values(s.orchestrationRuns).filter((r) => r.pendingDecision !== null).length,
   );
   const pending = usePendingCount();
-  const theme = useThemePref();
-  const setSettingsTab = useStore((s) => s.setSettingsTab);
-  const setShortcutsOpen = useStore((s) => s.setShortcutsOpen);
   const openGlobalSearch = useStore((s) => s.openGlobalSearch);
-  const updateStatus = useUpdateStore((s) => s.status);
-  const updateIndicator = hasUpdateIndicator(updateStatus);
+  const tips = useRailTips();
 
   const navItems: Array<{
     value: RailView;
     icon: IconName;
     label: string;
+    /** How many items wait on the user; shown as a count */
     badge: number;
-    badgeTone?: 'lime' | 'attention';
+    /** Something to see that does not need the user; shown as a dot */
     dot?: boolean;
+    /** Appended to the accessible name */
     detail: string;
-    title: string;
+    /** Appended to the hover label */
+    summary: string;
   }> = [
     {
       value: 'sessions',
       icon: 'sessions',
       label: 'Sessions',
       badge: waiting,
-      badgeTone: 'attention',
       detail: waiting > 0 ? `, ${waiting} ${waiting === 1 ? 'session is' : 'sessions are'} waiting on you` : '',
-      title: view === 'sessions' ? `Sessions (click to ${sidebarOpen ? 'hide' : 'show'} sidebar)` : 'Sessions',
+      summary: waiting > 0 ? `${waiting} waiting on you` : '',
     },
     {
-      value: 'chat', icon: 'chat', label: 'Chats', title: 'Chats', badge: approvals,
-      badgeTone: 'attention', detail: approvals ? ', needs your input' : '',
+      value: 'chat',
+      icon: 'chat',
+      label: 'Chats',
+      badge: approvals,
+      detail: approvals ? ', needs your input' : '',
+      summary: approvals ? `${approvals} ${approvals === 1 ? 'needs' : 'need'} your input` : '',
     },
     {
       value: 'terminals',
@@ -985,25 +952,24 @@ function Rail({ view }: { view: RailView }) {
       badge: 0,
       dot: shellCount > 0,
       detail: shellCount > 0 ? `, ${shellCount} open` : '',
-      title: view === 'terminals' ? `Terminals (click to ${sidebarOpen ? 'hide' : 'show'} sidebar)` : shellCount > 0 ? `Terminals (${shellCount})` : 'Terminals',
+      summary: shellCount > 0 ? `${shellCount} open` : '',
     },
     {
       value: 'orchestration',
       icon: 'orchestration',
       label: 'Orchestrator',
       badge: orchWaiting,
-      badgeTone: 'attention',
       detail: orchWaiting > 0 ? `, ${orchWaiting} ${orchWaiting === 1 ? 'run awaits' : 'runs await'} your decision` : '',
-      title: view === 'orchestration' ? `Orchestrator (click to ${sidebarOpen ? 'hide' : 'show'} sidebar)` : 'Orchestrator',
+      summary: orchWaiting > 0 ? `${orchWaiting} ${orchWaiting === 1 ? 'awaits' : 'await'} your decision` : '',
     },
     {
       value: 'memory',
       icon: 'memory',
       label: 'Memory',
-      badge: pending,
-      badgeTone: 'lime',
+      badge: 0,
+      dot: pending > 0,
       detail: pending > 0 ? `, ${pending} ${pending === 1 ? 'proposal' : 'proposals'} awaiting approval` : '',
-      title: view === 'memory' ? `Memory (click to ${sidebarOpen ? 'hide' : 'show'} sidebar)` : 'Memory',
+      summary: pending > 0 ? `${pending} ${pending === 1 ? 'proposal' : 'proposals'} to review` : '',
     },
   ];
 
@@ -1011,19 +977,33 @@ function Rail({ view }: { view: RailView }) {
     <nav
       aria-label="Main menu"
       className="rail shell-dark flex w-14 shrink-0 flex-col items-center gap-1.5 overflow-y-auto overflow-x-hidden border-r border-border py-3"
+      {...tips.handlers}
     >
-      <span role="img" aria-label="AgentVan" title="AgentVan" className="mb-3 flex shrink-0">
+      <span
+        role="img"
+        aria-label={connected ? 'AgentVan, daemon running' : 'AgentVan, no connection to daemon'}
+        data-tip={connected ? `Daemon running · ${window.location.host}` : 'No connection to daemon, retrying'}
+        className="relative mb-2 flex shrink-0"
+      >
         <Logo size={32} />
+        <span
+          aria-hidden
+          className={`absolute -bottom-[3px] -right-[3px] size-2.5 rounded-full shadow-[0_0_0_2px_var(--rail-bg)] ${
+            connected ? 'bg-done' : 'bg-error'
+          }`}
+        />
       </span>
       <button
         type="button"
         onClick={() => openGlobalSearch({ tab: 'all' })}
         aria-label={`Search across projects (${IS_MAC ? '⌘K' : 'Ctrl K'})`}
-        title={`Search everything (${IS_MAC ? '⌘K' : 'Ctrl K'}) · Code (${IS_MAC ? '⌘⇧F' : 'Ctrl ⇧ F'})`}
-        className={`${railButton} mb-1 border border-border/70 bg-bg/60`}
+        data-tip={`Search everything · ${IS_MAC ? '⌘K' : 'Ctrl K'} · Code ${IS_MAC ? '⌘⇧F' : 'Ctrl ⇧ F'}`}
+        className={railButton}
       >
-        <Icon name="search" size={17} />
+        <Icon name="search" size={18} />
       </button>
+
+      <span aria-hidden className={railDivider} />
       {navItems.map((item) => {
         const selected = view === item.value;
         return (
@@ -1034,7 +1014,14 @@ function Rail({ view }: { view: RailView }) {
             aria-current={selected ? 'page' : undefined}
             aria-expanded={selected ? sidebarOpen : undefined}
             aria-label={item.label + item.detail}
-            title={item.title}
+            // The active icon is also the way back to a hidden sidebar, so its label says so.
+            data-tip={
+              selected
+                ? `${item.label} · click to ${sidebarOpen ? 'hide' : 'show'} sidebar`
+                : item.summary
+                  ? `${item.label} · ${item.summary}`
+                  : item.label
+            }
             className={`relative flex size-10 shrink-0 items-center justify-center rounded-xl transition-colors ${
               selected
                 ? 'bg-raised text-text'
@@ -1046,9 +1033,7 @@ function Rail({ view }: { view: RailView }) {
             {item.badge > 0 && (
               <span
                 aria-hidden
-                className={`absolute right-0.5 top-1 flex h-4 min-w-4 items-center justify-center rounded-full px-1 text-[10px] font-bold tabular-nums text-ink ${
-                  item.badgeTone === 'lime' ? 'bg-lime' : 'bg-attention'
-                }`}
+                className="absolute right-0.5 top-1 flex h-4 min-w-4 items-center justify-center rounded-full bg-attention px-1 text-[10px] font-bold tabular-nums text-ink"
               >
                 {item.badge}
               </span>
@@ -1060,69 +1045,19 @@ function Rail({ view }: { view: RailView }) {
         );
       })}
 
-      {window.agentvanDesktop?.machines && <Machines />}
-      {!sidebarOpen && (
-        <button
-          type="button"
-          onClick={toggleSidebar}
-          aria-label="Show sidebar"
-          title={`Show sidebar (${IS_MAC ? '⌘B' : 'Ctrl ⇧ B'})`}
-          className={railButton}
-        >
-          <Icon name="sidebar" size={17} />
-        </button>
+      {window.agentvanDesktop?.machines && (
+        <>
+          <span aria-hidden className={railDivider} />
+          <Machines />
+        </>
       )}
 
       <div className="flex-1" />
 
       <RailSleepIndicator />
       <ProviderQuotaButton />
-      <button
-        type="button"
-        onClick={() => setShortcutsOpen(true)}
-        aria-label="Keyboard shortcuts"
-        title={`Keyboard shortcuts (${IS_MAC ? '⌘/' : 'Ctrl /'})`}
-        className={railButton}
-      >
-        <Icon name="help" />
-      </button>
-      <button
-        type="button"
-        onClick={() => setSettingsTab(updateIndicator ? 'updates' : 'general')}
-        aria-label={updateIndicator && updateStatus?.latestVersion ? `Settings (AgentVan ${updateStatus.latestVersion} update available)` : 'Settings'}
-        title={updateIndicator && updateStatus?.latestVersion ? `Settings · AgentVan ${updateStatus.latestVersion} update` : 'Settings'}
-        className={railButton}
-      >
-        <Icon name="settings" />
-        {updateIndicator && (
-          <span
-            aria-hidden
-            className={`absolute right-2 top-2 size-2 rounded-full ${
-              updateStatus?.state === 'downloaded' || updateStatus?.state === 'postponed'
-                ? 'bg-accent'
-                : 'bg-attention'
-            }`}
-          />
-        )}
-      </button>
-      <NotificationButton />
-      <button
-        type="button"
-        onClick={() => setThemePref(THEME_NEXT[theme])}
-        aria-label={`Theme: ${THEME_LABEL[theme]}`}
-        title={`Theme: ${THEME_LABEL[theme]} (click to change)`}
-        className={railButton}
-      >
-        <Icon name={THEME_ICON[theme]} />
-      </button>
-      <span
-        role="img"
-        aria-label={connected ? 'Daemon running' : 'No connection to daemon'}
-        title={connected ? `Daemon running · ${window.location.host}` : 'No connection to daemon, retrying'}
-        className={`mb-1 mt-2.5 size-2 shrink-0 rounded-full ${
-          connected ? 'bg-done shadow-[0_0_0_3px_rgba(76,195,138,0.18)]' : 'bg-error'
-        }`}
-      />
+      <RailMenu triggerClassName={railButton} />
+      {tips.element}
     </nav>
   );
 }
@@ -1233,11 +1168,13 @@ export function Sidebar() {
           )}
         </div>
 
-        <div className="flex shrink-0 items-center gap-2 border-t border-border px-[18px] py-3 text-xs text-muted">
-          <span aria-hidden className={`size-[7px] shrink-0 rounded-full ${connected ? 'bg-done' : 'bg-error'}`} />
-          <span>{connected ? 'Daemon running' : 'No connection to daemon, retrying'}</span>
-          {connected && <span className="ml-auto font-mono text-[11px] text-faint">{window.location.host}</span>}
-        </div>
+        {/* While connected, the rail's logo dot and menu carry the daemon status; a lost connection gets a full line. */}
+        {!connected && (
+          <div role="status" className="flex shrink-0 items-center gap-2 border-t border-border px-[18px] py-3 text-xs text-muted">
+            <span aria-hidden className="size-[7px] shrink-0 rounded-full bg-error" />
+            <span>No connection to daemon, retrying</span>
+          </div>
+        )}
       </ResizablePanel>
     </>
   );
