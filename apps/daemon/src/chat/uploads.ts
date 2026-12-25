@@ -141,12 +141,19 @@ export function formatClaimedUploadsPrompt(claimed: ClaimedUploads): string {
   );
 }
 
-function verifyStagedFile(dir: string, diskPath: string, expectedBytes: number): boolean {
+function verifyStagedFile(dir: string, diskPath: string, expectedBytes: number, expectedDigest?: string): boolean {
   try {
     const dirStat = fs.lstatSync(dir);
     if (!dirStat.isDirectory() || dirStat.isSymbolicLink()) return false;
     const fileStat = fs.lstatSync(diskPath);
-    return fileStat.isFile() && !fileStat.isSymbolicLink() && fileStat.nlink === 1 && fileStat.size === expectedBytes;
+    if (!fileStat.isFile() || fileStat.isSymbolicLink() || fileStat.nlink !== 1 || fileStat.size !== expectedBytes) {
+      return false;
+    }
+    if (expectedDigest) {
+      const actualDigest = createHash('sha256').update(fs.readFileSync(diskPath)).digest('hex');
+      if (actualDigest !== expectedDigest) return false;
+    }
+    return true;
   } catch {
     return false;
   }
@@ -331,7 +338,7 @@ export class ChatUploads {
       if (!entry || entry.expiresAt <= cutoff || entry.turnId !== turnId || !sameTarget(entry.target, target)) {
         throw new UploadError('Upload reference is invalid or expired. Attach the file again.', 409);
       }
-      if (!verifyStagedFile(entry.dir, entry.diskPath, entry.file.bytes)) {
+      if (!verifyStagedFile(entry.dir, entry.diskPath, entry.file.bytes, entry.file.digest)) {
         this.pending.delete(id);
         safeRemoveOwnedDir(this.root, entry.dir);
         throw new UploadError('Uploaded file is no longer available. Attach the file again.', 409);
@@ -356,7 +363,7 @@ export class ChatUploads {
       for (const entry of entries) {
         const destPath = path.join(turnDir, entry.diskName);
         fs.renameSync(entry.diskPath, destPath);
-        if (!verifyStagedFile(turnDir, destPath, entry.file.bytes)) {
+        if (!verifyStagedFile(turnDir, destPath, entry.file.bytes, entry.file.digest)) {
           throw new UploadError('Could not prepare uploaded files. Try again.', 500);
         }
         safeRemoveOwnedDir(this.root, entry.dir);

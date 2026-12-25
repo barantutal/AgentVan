@@ -612,11 +612,11 @@ export class ChatService {
     clearTimeout(live.timeout);
     this.clearQueue(live);
     live.claudeRetry = undefined;
+    if (error) live.turn.error = this.displayText(live, error);
     live.uploads.close();
     live.claimedUploads?.release();
     live.claimedUploads = undefined;
     live.runtime?.close();
-    if (error) live.turn.error = error;
     if (errorKind) live.turn.errorKind = errorKind;
     const stopped = live.chat.status === 'stopping';
     if (stopped) live.turn.items.push({ kind: 'marker', id: randomUUID(), label: 'Stopped', at: now() });
@@ -676,14 +676,16 @@ export class ChatService {
       }
     }
     const timestamp = now();
+    const safeDescription = event.description ? this.displayText(live, event.description) : undefined;
+    const safeActivity = event.activity ? this.displayText(live, event.activity) : undefined;
     if (!entry) {
       entry = {
         id: event.id,
         ...(live.chat.agent === 'codex' && { parentThreadId: live.chat.sessionId }),
         ...(event.childId ? { childId: event.childId } : {}),
         role: event.role?.trim() || 'subagent',
-        ...(event.description ? { description: event.description } : {}),
-        ...(event.activity ? { activity: event.activity } : {}),
+        ...(safeDescription ? { description: safeDescription } : {}),
+        ...(safeActivity ? { activity: safeActivity } : {}),
         status: event.status ?? 'running',
         startedAt: timestamp,
         ...(event.status && event.status !== 'running' ? { endedAt: timestamp } : {}),
@@ -711,8 +713,8 @@ export class ChatService {
       if (incomingRole && (genericRoles.has(entry.role) || !genericRoles.has(incomingRole))) {
         entry.role = incomingRole;
       }
-      if (event.description && !entry.description) entry.description = event.description;
-      if (event.activity) entry.activity = event.activity;
+      if (safeDescription && !entry.description) entry.description = safeDescription;
+      if (safeActivity) entry.activity = safeActivity;
       if (event.model) entry.model = event.model;
       if (event.tokens !== undefined && (entry.tokens === undefined || event.tokens > entry.tokens)) {
         entry.tokens = event.tokens;
@@ -861,7 +863,14 @@ export class ChatService {
     }
     if (event.type === 'edited') {
       live.hasProviderOutput = true;
-      this.recordFiles(live.chat, event.paths, false);
+      const stagedDir = live.claimedUploads?.dir;
+      const projectPaths = stagedDir
+        ? event.paths.filter(p => {
+          const resolved = path.resolve(live.chat.cwd, p);
+          return resolved !== stagedDir && !resolved.startsWith(stagedDir + path.sep);
+        })
+        : event.paths;
+      this.recordFiles(live.chat, projectPaths, false);
       return;
     }
     const items = live.turn.items;
