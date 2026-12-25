@@ -167,17 +167,20 @@ test('mobile listener serves authorized chat images without host paths and enfor
   assert.equal(pageRes.statusCode, 200);
   const rawBody = pageRes.body;
   assert.ok(!rawBody.includes(projectA), 'host project path must not appear in mobile image metadata');
+  assert.ok(!rawBody.includes(tempPath));
+  assert.ok(!rawBody.includes('/tmp/example-screen.png'));
   const page = pageRes.json() as PhoneChatPage;
   const assistant = page.messages.find((m) => m.kind === 'assistant')!;
   assert.equal(assistant.images?.length, 3);
   for (const img of assistant.images!) {
+    assert.ok(assistant.text.includes('(' + img.href + ')'));
     assert.equal(img.displayPath, undefined);
     assert.equal(img.canImport, undefined);
   }
 
   const readyTemp = assistant.images!.find((i) => i.filename === 'temp-shot.png')!;
   const readyProject = assistant.images!.find((i) => i.filename === 'view.png')!;
-  const deniedTmp = assistant.images!.find((i) => i.href === '/tmp/example-screen.png')!;
+  const deniedTmp = assistant.images!.find((i) => i.filename === 'example-screen.png')!;
   assert.equal(readyTemp.status, 'ready');
   assert.equal(readyProject.status, 'ready');
   assert.equal(deniedTmp.status, 'denied');
@@ -308,4 +311,58 @@ test('paired remote desktop machineClient fetches authorized remote images and f
     variant: 'thumb',
   });
   assert.equal(afterDeviceRevoke.error, 'unpaired');
+});
+
+test('a nested folder grant cannot read captured checkout siblings, including by ID', async (t) => {
+  const { projectA, devices, calls, chats, replyImages, app } = await setupMobileFixture(t);
+  const shared = path.join(projectA, 'screens');
+  const file = path.join(projectA, 'private.png');
+  const bytes = makePng(9, 12, [1, 2, 3]);
+  fs.writeFileSync(file, bytes);
+  const chat = chats.command({ action: 'create', cwd: shared, model: '', text: 'nested', turnId: randomUUID() },
+    { root: projectA, files: [] });
+  calls[0]!.emit({ type: 'text', text: '[Sibling](' + file + ')' });
+  calls[0]!.emit({ type: 'end' });
+  fs.unlinkSync(file);
+  const ref = Object.values(replyImages.listForChat(chat.id)).flat()[0]!;
+  assert.ok(replyImages.readImage({ scope: 'chat', conversationId: chat.id, imageId: ref.id }).bytes.equals(bytes));
+  const pair = await app.inject({ method: 'POST', url: '/pair', headers: { host: HOST, origin: ORIGIN },
+    payload: { code: devices.invite().code, name: 'Nested' } });
+  const headers = { host: HOST, origin: ORIGIN, cookie: pair.headers['set-cookie']!.toString().split(';')[0]! };
+  devices.allowProject(devices.active[0]!.id, shared, 'chatProjects');
+  const url = '/api/chat/' + chat.id;
+  for (const query of ['?variant=thumb', '?variant=original', '?download=1']) {
+    assert.equal((await app.inject({ method: 'GET', url: url + '/images/' + ref.id + query, headers })).statusCode, 403);
+  }
+  const page = await app.inject({ method: 'GET', url, headers });
+  assert.equal(page.statusCode, 200);
+  assert.ok(!page.body.includes(projectA));
+  const image = (page.json() as PhoneChatPage).messages.at(-1)!.images![0]!;
+  assert.equal(image.status, 'denied');
+  assert.equal(image.width, undefined);
+});
+
+test('phone history limits preview resolution to the current page and visible text', async (t) => {
+  const { projectA, devices, calls, chats, app } = await setupMobileFixture(t);
+  const chat = chats.command({ action: 'create', cwd: projectA, model: '', text: 'history', turnId: randomUUID() });
+  calls[0]!.emit({ type: 'text', text: '[Old](old.png)' });
+  calls[0]!.emit({ type: 'end' });
+  for (let i = 1; i <= 6; i++) {
+    chats.command({ action: 'send', id: chat.id, previous: chats.get(chat.id).turnId, turnId: randomUUID(), text: 'next' });
+    calls[i]!.emit({ type: 'text', text: 'x'.repeat(4000) + '[Hidden](hidden.png)' });
+    calls[i]!.emit({ type: 'end' });
+  }
+  const allTurns = t.mock.method(chats, 'turns');
+  const pair = await app.inject({ method: 'POST', url: '/pair', headers: { host: HOST, origin: ORIGIN },
+    payload: { code: devices.invite().code, name: 'Paged' } });
+  const headers = { host: HOST, origin: ORIGIN, cookie: pair.headers['set-cookie']!.toString().split(';')[0]! };
+  devices.allowProject(devices.active[0]!.id, projectA, 'chatProjects');
+  const url = '/api/chat/' + chat.id;
+  const page = await app.inject({ method: 'GET', url, headers });
+  assert.equal(page.statusCode, 200);
+  assert.ok(!page.body.includes('hidden.png'));
+  const older = await app.inject({ method: 'GET', url: url + '?before=' + page.json().before, headers });
+  assert.equal(older.statusCode, 200);
+  assert.equal(older.json().messages.at(-1).images[0].filename, 'old.png');
+  assert.equal(allTurns.mock.callCount(), 0);
 });

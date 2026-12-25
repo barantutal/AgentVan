@@ -129,7 +129,8 @@ function readRegularImageFile(realPath: string):
   | { ok: false; status: ReplyImageStatus; reason: string } {
   let fd: number;
   try {
-    fd = fs.openSync(realPath, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW);
+    // Opening a FIFO synchronously without a writer would block the daemon before fstat.
+    fd = fs.openSync(realPath, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
   } catch (err) {
     const code = (err as NodeJS.ErrnoException)?.code;
     if (code === 'ENOENT' || code === 'ENOTDIR') {
@@ -221,6 +222,15 @@ export class ReplyImageService {
     this.chats = chats;
   }
 
+  // The configured home may itself be an alias. Nothing below it may redirect
+  // cleanup or blob reads to a different directory.
+  private managedDir(dir: string): string | null {
+    const home = safeRealDir(this.home);
+    if (!home) return null;
+    const expected = path.join(home, path.relative(this.home, dir));
+    return safeRealDir(dir) === expected ? expected : null;
+  }
+
   private ensurePrivateDir(dir: string): string {
     fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
     const stat = fs.lstatSync(dir);
@@ -232,7 +242,9 @@ export class ReplyImageService {
     } catch {
       // Ignore on restricted filesystems.
     }
-    return fs.realpathSync.native(dir);
+    const real = this.managedDir(dir);
+    if (!real) throw new ReplyImageError(500, 'Image storage directory is unavailable.');
+    return real;
   }
 
   /**
@@ -263,7 +275,7 @@ export class ReplyImageService {
     const dir = this.activeTurnDirs.get(turnId);
     this.activeTurnDirs.delete(turnId);
     if (!dir) return;
-    const root = safeRealDir(this.turnOutputsRoot);
+    const root = this.managedDir(this.turnOutputsRoot);
     if (!root || path.dirname(dir) !== root || !TURN_DIR_RE.test(path.basename(dir))) return;
     try {
       removeTreeNoFollow(dir);
@@ -274,7 +286,7 @@ export class ReplyImageService {
 
   /** Removes abandoned per-turn output directories, stale staging files and orphan blobs on startup. */
   recover(): void {
-    const root = safeRealDir(this.turnOutputsRoot);
+    const root = this.managedDir(this.turnOutputsRoot);
     if (root) {
       for (const entry of fs.readdirSync(root)) {
         if (!TURN_DIR_RE.test(entry)) continue;
@@ -312,7 +324,7 @@ export class ReplyImageService {
 
     let removedFiles = 0;
     let removedTempFiles = 0;
-    const blobsDir = safeRealDir(this.blobsRoot);
+    const blobsDir = this.managedDir(this.blobsRoot);
     if (blobsDir) {
       const activeFiles = new Set(
         this.db
@@ -334,7 +346,7 @@ export class ReplyImageService {
           }
           continue;
         }
-        if (!activeFiles.has(entry)) {
+        if (/^[a-f0-9]{64}\.(?:png|jpg|webp)$/.test(entry) && !activeFiles.has(entry)) {
           try {
             fs.unlinkSync(full);
             removedFiles++;
@@ -426,19 +438,12 @@ export class ReplyImageService {
       )
       .get(digest);
     if (!blob) return null;
-    const root = safeRealDir(this.blobsRoot);
+    const root = this.managedDir(this.blobsRoot);
     if (!root) return null;
     const target = path.join(root, `${blob.digest}${blob.ext}`);
     if (!isInsideRoot(root, target)) return null;
-    let realTarget: string;
-    try {
-      realTarget = fs.realpathSync.native(target);
-    } catch {
-      return null;
-    }
-    if (!isInsideRoot(root, realTarget)) return null;
-    const read = readRegularImageFile(realTarget);
-    if (!read.ok) return null;
+    const read = readRegularImageFile(target);
+    if (!read.ok || createHash('sha256').update(read.bytes).digest('hex') !== digest) return null;
     return { bytes: read.bytes, mime: read.mime, width: read.width, height: read.height };
   }
 
@@ -483,6 +488,16 @@ export class ReplyImageService {
     return { primary, roots: [primary] };
   }
 
+  private isProjectFile(root: string, file: string): boolean {
+    if (!isInsideRoot(root, file) || hasDisallowedSegments(path.relative(root, file))) return false;
+    // A broad project (e.g. the user's home) must not turn private artifacts
+    // or another turn's output into ordinary project files.
+    const home = safeRealDir(this.home);
+    if (!home) return false;
+    const first = path.relative(home, file).split(path.sep)[0];
+    return first !== 'artifacts' && first !== 'turn-outputs' && first !== 'answer-images' && first !== 'chat-uploads';
+  }
+
   private evaluatePath(
     candidatePath: string,
     roots: { primary: string; roots: string[] },
@@ -511,7 +526,7 @@ export class ReplyImageService {
     // 1. Check private per-turn output directory or explicitly adapter-registered output.
     if (isAbs && turnOutputDir) {
       const realTurnDir = safeRealDir(turnOutputDir);
-      if (realTurnDir && isInsideRoot(realTurnDir, path.resolve(candidatePath))) {
+      if (realTurnDir === turnOutputDir && isInsideRoot(realTurnDir, path.resolve(candidatePath))) {
         let realTarget: string;
         try {
           realTarget = fs.realpathSync.native(path.resolve(candidatePath));
@@ -638,12 +653,12 @@ export class ReplyImageService {
       };
     }
 
-    if (!isInsideRoot(matchedRoot, realFile)) {
+    if (!this.isProjectFile(matchedRoot, realFile)) {
       return {
         sourceKind: 'external',
         sourcePath: null,
         status: 'denied',
-        reason: 'Symbolic link escapes the authorized project directory.',
+        reason: 'Image target is outside the authorized project scope.',
         canImport: false,
       };
     }
@@ -796,11 +811,10 @@ export class ReplyImageService {
       // Preserve previously captured or explicitly imported blobs without overwriting,
       // even if the source filename is later reused or removed.
       if (existing && existing.blob_digest && existing.status === 'ready') {
-        const blobOk = this.readBlobBytes(existing.blob_digest) !== null;
-        if (blobOk) {
-          rows.push(existing);
-          continue;
-        }
+        // Metadata requests and streaming updates must not decode every earlier
+        // screenshot. Only readImage opens and validates captured bytes.
+        rows.push(existing);
+        continue;
       }
       // Once a turn has finished and released its private output directory, retain the
       // turn-time diagnosis (e.g. oversized, missing, invalid) rather than reclassifying as denied.
@@ -824,15 +838,13 @@ export class ReplyImageService {
         try {
           blobDigest = this.storeBlob(evaluated.file.bytes, evaluated.file);
         } catch (err) {
-          if (err instanceof ReplyImageError && err.status === 507) {
-            if (evaluated.sourceKind === 'turn-output') {
-              status = 'oversized';
-              reason = err.message;
-              canImport = true;
-            }
-            // For project files, degrade gracefully to reading the original file on demand.
-          } else {
-            throw err;
+          // A failed snapshot must not interrupt the provider or lose the reply.
+          // Project files can still be read on demand.
+          if (evaluated.sourceKind === 'turn-output') {
+            const full = err instanceof ReplyImageError && err.status === 507;
+            status = full ? 'oversized' : 'missing';
+            reason = full ? err.message : 'Temporary image could not be saved.';
+            canImport = true;
           }
         }
       }
@@ -866,24 +878,24 @@ export class ReplyImageService {
     return rows;
   }
 
+  private withinGrant(row: ReplyImageRow, root: string): boolean {
+    // Capturing a project file does not expand a device's folder grant.
+    // Turn outputs and explicit imports are owned by the conversation itself.
+    if (row.source_kind !== 'project') return true;
+    return !!row.source_path && this.isProjectFile(root, row.source_path);
+  }
+
   private toRef(row: ReplyImageRow, opts: { includeLocalPaths: boolean; requireRoot?: string }): ReplyImageRef {
     let status = row.status;
     let reason = row.reason ?? undefined;
-    let mime = row.mime ?? undefined;
-    let width = row.width ?? undefined;
-    let height = row.height ?? undefined;
-    let bytes = row.bytes ?? undefined;
+    const mime = row.mime ?? undefined;
+    const width = row.width ?? undefined;
+    const height = row.height ?? undefined;
+    const bytes = row.bytes ?? undefined;
 
-    if (opts.requireRoot && status === 'ready' && !row.blob_digest) {
-      const realGrant = safeRealDir(opts.requireRoot);
-      if (!realGrant || !row.source_path || !isInsideRoot(realGrant, row.source_path)) {
-        status = 'denied';
-        reason = 'This image is outside the shared folder.';
-        mime = undefined;
-        width = undefined;
-        height = undefined;
-        bytes = undefined;
-      }
+    if (opts.requireRoot && !this.withinGrant(row, opts.requireRoot)) {
+      status = 'denied';
+      reason = 'This image is outside the shared folder.';
     }
 
     const ref: ReplyImageRef = {
@@ -913,9 +925,9 @@ export class ReplyImageService {
 
   listForChat(
     chatId: string,
-    opts: { includeLocalPaths?: boolean; requireRoot?: string } = {},
+    opts: { includeLocalPaths?: boolean; requireRoot?: string; turns?: readonly ChatTurn[] } = {},
   ): Record<string, ReplyImageRef[]> {
-    const includeLocalPaths = opts.includeLocalPaths ?? true;
+    const includeLocalPaths = !opts.requireRoot && (opts.includeLocalPaths ?? true);
     const roots = this.resolveConversationRoots('chat', chatId);
     if (!roots || !this.chats) throw new ReplyImageError(404, 'Chat unavailable.');
     if (opts.requireRoot) {
@@ -926,7 +938,7 @@ export class ReplyImageService {
     }
 
     const items: Record<string, ReplyImageRef[]> = {};
-    for (const turn of this.chats.turns(chatId)) {
+    for (const turn of opts.turns ?? this.chats.turns(chatId)) {
       const turnOutputDir = this.activeTurnDirs.get(turn.id);
       for (const item of turn.items) {
         if (item.kind !== 'assistant' || !item.text) continue;
@@ -935,12 +947,12 @@ export class ReplyImageService {
           conversationId: chatId,
           turnId: turn.id,
           itemId: item.id,
-          text: item.text,
-          roots,
+          text: opts.requireRoot ? item.text.slice(0, 4000) : item.text,
+          roots: opts.requireRoot ? { primary: roots.primary, roots: [roots.primary] } : roots,
           turnOutputDir,
         });
         if (rows.length) {
-          items[item.id] = rows.map((row) => this.toRef(row, { includeLocalPaths, requireRoot: opts.requireRoot }));
+          items[item.id] = rows.map((row) => this.toRef(row, { includeLocalPaths, requireRoot: opts.requireRoot && roots.primary }));
         }
       }
     }
@@ -1000,6 +1012,10 @@ export class ReplyImageService {
     if (!row) throw new ReplyImageError(404, 'Image not found.');
     if (row.status === 'denied') throw new ReplyImageError(403, row.reason ?? 'Access to this image is denied.');
 
+    if (opts.requireRoot && !this.withinGrant(row, roots.primary)) {
+      throw new ReplyImageError(403, 'This image is outside the shared folder.');
+    }
+
     if (row.blob_digest) {
       const blob = this.readBlobBytes(row.blob_digest);
       if (!blob) throw new ReplyImageError(404, 'Stored image artifact is no longer available.');
@@ -1030,7 +1046,7 @@ export class ReplyImageService {
     } catch {
       throw new ReplyImageError(404, 'Image file no longer exists.');
     }
-    if (!allowedRoots.some((root) => isInsideRoot(root, realFile))) {
+    if (!allowedRoots.some((root) => this.isProjectFile(root, realFile))) {
       throw new ReplyImageError(403, 'Image path escapes the authorized directory.');
     }
 

@@ -352,6 +352,8 @@ export function extensionForMime(mime: ReplyImageMime): string {
 
 export function sanitizeDownloadFilename(raw: string, mime: ReplyImageMime): string {
   const base = raw
+    // The quoted filename response header must contain only ASCII.
+    .replace(/[^\x00-\x7f]/g, '_')
     .replace(/[\x00-\x1f\x7f"\\/;<>:*?|]/g, '')
     .replace(/\s+/g, ' ')
     .trim()

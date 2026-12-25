@@ -338,3 +338,69 @@ test('handles cancelled turns, stale staging/orphan cleanup, storage limits and 
   assert.equal(tightRefs.find((r) => r.href === bigOut)?.status, 'oversized');
   assert.equal(tightRefs.find((r) => r.href === './screens/legacy-ok.png')?.status, 'ready');
 });
+
+test('recovery never follows redirected storage roots or removes unrelated files', (t) => {
+  const { home, project } = makeWorkspace(t);
+  const stack = openStack(home);
+  t.after(() => stack.close());
+  const turn = path.join(project, 'turn-abcdef');
+  const blobs = path.join(project, 'blobs');
+  fs.mkdirSync(turn);
+  fs.mkdirSync(blobs);
+  const source = path.join(blobs, '0'.repeat(64) + '.png');
+  fs.writeFileSync(source, 'keep');
+  fs.symlinkSync(project, path.join(home, 'turn-outputs'));
+  fs.symlinkSync(project, path.join(home, 'artifacts'));
+  stack.replyImages.recover();
+  assert.ok(fs.existsSync(turn));
+  assert.equal(fs.readFileSync(source, 'utf8'), 'keep');
+
+  fs.unlinkSync(path.join(home, 'artifacts'));
+  fs.mkdirSync(path.join(home, 'artifacts'));
+  const managed = path.join(home, 'artifacts', 'blobs');
+  fs.symlinkSync(blobs, managed);
+  stack.replyImages.pruneOrphans();
+  assert.ok(fs.existsSync(source));
+  fs.unlinkSync(managed);
+  fs.mkdirSync(managed);
+  fs.writeFileSync(path.join(managed, 'notes.txt'), 'keep');
+  stack.replyImages.pruneOrphans();
+  assert.ok(fs.existsSync(path.join(managed, 'notes.txt')));
+});
+
+test('unavailable preview storage does not prevent a text reply from completing', (t) => {
+  const { home, project } = makeWorkspace(t);
+  const stack = openStack(home);
+  t.after(() => stack.close());
+  fs.writeFileSync(path.join(home, 'artifacts'), 'unavailable');
+  fs.writeFileSync(path.join(project, 'shot.png'), makePng(4, 4, [10, 20, 30]));
+  const chat = stack.chats.command({ action: 'create', cwd: project, model: '', text: 'go', turnId: randomUUID() });
+  const call = stack.calls[0]!;
+  call.emit({ type: 'text', text: 'Done [shot](shot.png)' });
+  call.emit({ type: 'end' });
+  assert.equal(stack.chats.get(chat.id).status, 'ready');
+  assert.equal(fs.existsSync(call.outputDir!), false);
+  assert.equal(stack.chats.turns(chat.id)[0]?.items.at(-1)?.kind, 'assistant');
+});
+
+test('broad project access never reimports private artifacts and substituted blob bytes are rejected', (t) => {
+  const { home, root, project } = makeWorkspace(t);
+  const stack = openStack(home);
+  t.after(() => stack.close());
+  const bytes = makePng(4, 4, [255, 0, 0]);
+  fs.writeFileSync(path.join(project, 'source.png'), bytes);
+  const chat = stack.chats.command({ action: 'create', cwd: project, model: '', text: 'source', turnId: randomUUID() });
+  stack.calls[0]!.emit({ type: 'text', text: '![Source](source.png)' });
+  stack.calls[0]!.emit({ type: 'end' });
+  const dir = path.join(home, 'artifacts', 'blobs');
+  const file = path.join(dir, fs.readdirSync(dir)[0]!);
+  const other = stack.chats.command({ action: 'create', cwd: root, model: '', text: 'other', turnId: randomUUID() });
+  stack.calls[1]!.emit({ type: 'text', text: '[Private](' + file + ')' });
+  stack.calls[1]!.emit({ type: 'end' });
+  assert.equal(Object.values(stack.replyImages.listForChat(other.id)).flat()[0]?.status, 'denied');
+
+  const ref = Object.values(stack.replyImages.listForChat(chat.id)).flat()[0]!;
+  fs.writeFileSync(file, makePng(4, 4, [0, 0, 255]));
+  assert.throws(() => stack.replyImages.readImage({ scope: 'chat', conversationId: chat.id, imageId: ref.id }),
+    /no longer available/);
+});

@@ -12,6 +12,7 @@ const primary = 'rounded-lg bg-accent px-3 py-2 text-sm font-medium text-accent-
 const secondary = 'rounded-lg border border-border bg-panel px-3 py-2 text-sm hover:bg-raised disabled:opacity-50';
 const field = 'min-w-0 rounded-lg border border-border bg-panel px-3 py-2 text-sm focus:border-accent';
 const uncertain = ' Check the chat before retrying.';
+const noDirectImageUrl = () => '';
 
 function Review({ request, disabled, act }: {
   request: PhoneChatRequest; disabled: boolean; act: (payload: object) => void;
@@ -191,7 +192,7 @@ export function RemoteChat({ machine, chat, refresh, drafts, handoff }: {
     return {
       byItem,
       loading: false,
-      imageUrl: () => '',
+      imageUrl: noDirectImageUrl,
       loadImageSrc: loadRemoteImageSrc,
       downloadImage: downloadRemoteImage,
     };

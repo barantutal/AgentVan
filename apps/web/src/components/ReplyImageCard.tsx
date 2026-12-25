@@ -108,12 +108,30 @@ function RemoteOrDirectImage({
   onFailed: () => void;
 }) {
   const [src, setSrc] = useState<string | null>(loadImageSrc ? null : thumbUrl);
+  const placeholder = useRef<HTMLDivElement>(null);
+  const [nearby, setNearby] = useState(false);
+
+  // Native lazy loading only applies after src exists. Defer the desktop IPC
+  // request itself until the card approaches the viewport.
+  useEffect(() => {
+    if (!loadImageSrc || nearby) return;
+    if (!placeholder.current || typeof IntersectionObserver === 'undefined') {
+      setNearby(true);
+      return;
+    }
+    const observer = new IntersectionObserver(entries => {
+      if (entries.some(entry => entry.isIntersecting)) setNearby(true);
+    }, { rootMargin: '400px' });
+    observer.observe(placeholder.current);
+    return () => observer.disconnect();
+  }, [loadImageSrc, nearby]);
 
   useEffect(() => {
     if (!loadImageSrc) {
       setSrc(thumbUrl);
       return;
     }
+    if (!nearby) return;
     let active = true;
     let ownedObjectUrl: string | null = null;
     loadImageSrc(refItem.id, 'thumb').then(
@@ -133,11 +151,12 @@ function RemoteOrDirectImage({
       active = false;
       if (ownedObjectUrl) URL.revokeObjectURL(ownedObjectUrl);
     };
-  }, [loadImageSrc, refItem.id, thumbUrl, onFailed]);
+  }, [loadImageSrc, refItem.id, thumbUrl, onFailed, nearby]);
 
   if (!src) {
     return (
       <div
+        ref={placeholder}
         role="status"
         aria-label={`Loading ${label}`}
         className="flex h-full w-full items-center justify-center bg-raised/60 text-xs text-faint"
@@ -181,6 +200,7 @@ export function ReplyImageCard({
   const filename = ref?.filename ?? entry.candidate.filename;
   const label = imageAccessibleLabel(caption, filename);
   const [loadError, setLoadError] = useState(false);
+  const onLoadFailed = useCallback(() => setLoadError(true), []);
   const [importing, setImporting] = useState(false);
   const [importError, setImportError] = useState('');
   const [copiedPath, setCopiedPath] = useState(false);
@@ -352,7 +372,7 @@ export function ReplyImageCard({
             label={label}
             thumbUrl={thumbUrl}
             loadImageSrc={adapter.loadImageSrc}
-            onFailed={() => setLoadError(true)}
+            onFailed={onLoadFailed}
           />
         </button>
       </div>

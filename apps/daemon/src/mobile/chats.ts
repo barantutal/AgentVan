@@ -5,7 +5,7 @@ import type { HandoffGit } from '@agentvan/shared';
 import { PassThrough } from 'node:stream';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import type { TaskDeps } from './tasks.ts';
-import { isHandoffMode, MODEL_CHOICES, phoneChatText, type ChatAttachment, type ChatRequest, type ChatSummary, type ChatTurn, type PhoneChat,
+import { isHandoffMode, MODEL_CHOICES, parseReplyImageLinks, phoneChatText, type ChatAttachment, type ChatRequest, type ChatSummary, type ChatTurn, type PhoneChat,
   type ChatAnswer, type PhoneChatRequest, type PhoneChatOptions, type PhoneChatPage, type ReplyImageRef } from '@agentvan/shared';
 import { ChatError, type ChatService } from '../chat/service.ts';
 import { ReplyImageError, type ReplyImageService } from '../chat/replyImages.ts';
@@ -28,6 +28,29 @@ function inProject(cwd: string, request: ChatRequest): request is PhoneChatReque
   if (JSON.stringify(request).length > 32000) return false;
   if (request.tool === 'AskUserQuestion') return true;
   return filesInProject(cwd, request);
+}
+
+// Keep Markdown destinations and image metadata in sync without sending host
+// paths. A link is only a lookup key in the message, never a download URL.
+function sharedReply(text: string, refs?: ReplyImageRef[]) {
+  const images: ReplyImageRef[] = [];
+  const byHref = new Map(refs?.map(ref => [ref.href, ref]));
+  let visible = '';
+  let cursor = 0;
+  for (const [index, link] of parseReplyImageLinks(text).entries()) {
+    const ref = byHref.get(link.href);
+    const href = index.toString(36) + '.' + link.filename.split('.').at(-1);
+    const label = link.caption === link.href || link.caption === link.path ? link.filename : link.caption;
+    visible += text.slice(cursor, link.start);
+    if (ref) {
+      visible += (link.syntax === 'image' ? '!' : '') + '[' + label + '](' + href + ')';
+      images.push({ ...ref, href, caption: label });
+    } else {
+      visible += label || link.filename;
+    }
+    cursor = link.end;
+  }
+  return { text: visible + text.slice(cursor), images };
 }
 
 // Keep tool details on desktop. A phone sees answer history only for its own current grant.
@@ -56,12 +79,15 @@ function messagesFor(
         activity.push(item.label);
       else if (item.label.startsWith('AskUserQuestion · ')) activity.push('Question resolved');
     } else {
-      const itemImages = item.kind === 'assistant' ? imagesByItem?.[item.id] : undefined;
+      const raw = item.text.slice(0, 4000);
+      const { text, images } = item.kind === 'assistant'
+        ? sharedReply(raw, imagesByItem?.[item.id])
+        : { text: raw, images: [] };
       messages.push({
         kind: item.kind,
-        text: item.text.slice(0, 4000),
-        truncated: item.text.length > 4000,
-        ...(itemImages?.length ? { itemId: item.id, images: itemImages } : {}),
+        text: text.slice(0, 4000),
+        truncated: item.text.length > 4000 || text.length > 4000,
+        ...(images.length ? { itemId: item.id, images } : {}),
       });
     }
   }
@@ -82,6 +108,14 @@ function messagesFor(
 export function chatRoutes(api: FastifyInstance, chats: ChatService | undefined, devices: Devices,
   identify: (req: FastifyRequest) => Device | undefined, adapters: TaskDeps['adapters'], replyImages?: ReplyImageService) {
   const streams = new Set<PassThrough>();
+  function sharedImages(chatId: string, root: string, turns: ChatTurn[]) {
+    try {
+      return replyImages?.listForChat(chatId, { requireRoot: root, turns });
+    } catch {
+      // A preview failure must not break message history or the live stream.
+      return undefined;
+    }
+  }
   const offIdle = chats?.onIdle(chat => {
     if (chat.agent === 'gemini') return;
     devices.notifyChatResult(chat.id, chat.cwd, chat.status === 'error' ? 'failed' : chat.status === 'stopped' ? 'stopped' : 'done');
@@ -278,9 +312,7 @@ export function chatRoutes(api: FastifyInstance, chats: ChatService | undefined,
     if (before !== undefined && (typeof before !== 'string' || !/^[1-9]\d*$/.test(before) || !Number.isSafeInteger(+before)))
       return reply.code(400).send({ error: 'Invalid cursor.' });
     const page = chats.page(chat.id, before ? +before : undefined);
-    const imagesByItem = replyImages
-      ? replyImages.listForChat(chat.id, { includeLocalPaths: false, requireRoot: current.grant.path })
-      : undefined;
+    const imagesByItem = sharedImages(chat.id, current.grant.path, page.turns);
     const messages = page.turns.flatMap(turn => messagesFor(turn, current.grant.id, imagesByItem));
     const pending = !before && control === 'decide' ? chats.pending(chat.id) : undefined;
     const visible = pending && inProject(chat.cwd, pending) ? { ...pending } : undefined;
@@ -336,9 +368,7 @@ export function chatRoutes(api: FastifyInstance, chats: ChatService | undefined,
           return;
         }
         const done = latest.status !== 'working';
-        const imagesByItem = replyImages
-          ? replyImages.listForChat(chat.id, { includeLocalPaths: false, requireRoot: grant.path })
-          : undefined;
+        const imagesByItem = sharedImages(chat.id, grant.path, [turn]);
         stream.write('data: ' + JSON.stringify({ messages: messagesFor(turn, grant.id, imagesByItem), done }) + '\n\n');
         if (done) stream.end();
       };

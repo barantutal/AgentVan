@@ -626,6 +626,19 @@ export class ChatService {
     this.publish(live, live.queue.length ? 'approval' : 'working');
   }
 
+  private captureImages(live: Live, final = false) {
+    if (!this.replyImages) return;
+    try {
+      if (final) this.replyImages.captureTurn(live.chat, live.turn, live.outputDir, live.registeredOutputs);
+      else this.replyImages.captureTurnIncremental(live.chat, live.turn, live.outputDir, live.registeredOutputs);
+    } catch {
+      // Image I/O is best effort. Always publish the text and final turn state.
+      console.warn('Could not capture reply images.');
+    } finally {
+      if (final && live.outputDir) this.replyImages.releaseTurnOutput(live.turn.id);
+    }
+  }
+
   private finish(live: Live, error?: string, errorKind?: HandoffTriggerKind) {
     if (this.live.get(live.chat.id) !== live) return;
     this.live.delete(live.chat.id);
@@ -633,11 +646,7 @@ export class ChatService {
     this.clearQueue(live);
     live.uploads.close();
     live.runtime?.close();
-    try {
-      this.replyImages?.captureTurn(live.chat, live.turn, live.outputDir, live.registeredOutputs);
-    } finally {
-      if (live.outputDir) this.replyImages?.releaseTurnOutput(live.turn.id);
-    }
+    this.captureImages(live, true);
     if (error) live.turn.error = error;
     if (errorKind) live.turn.errorKind = errorKind;
     const stopped = live.chat.status === 'stopping';
@@ -970,7 +979,7 @@ export class ChatService {
     if (event.type === 'artifact') {
       if (typeof event.path === 'string' && path.isAbsolute(event.path)) {
         live.registeredOutputs.add(path.resolve(event.path));
-        this.replyImages?.captureTurnIncremental(live.chat, live.turn, live.outputDir, live.registeredOutputs);
+        this.captureImages(live);
       }
       return;
     }
@@ -1001,15 +1010,12 @@ export class ChatService {
         if (event.subagentId) item.subagentId = event.subagentId;
         live.tools.delete(event.key);
       }
-    } else if (!event.separate && last?.kind === 'assistant') {
-      last.text += event.text;
-      if (this.replyImages && event.text.includes(')') && parseReplyImageLinks(last.text).length > 0) {
-        this.replyImages.captureTurnIncremental(live.chat, live.turn, live.outputDir, live.registeredOutputs);
-      }
     } else {
-      items.push({ ...base, kind: 'assistant', text: event.text });
-      if (this.replyImages && event.text.includes(')') && parseReplyImageLinks(event.text).length > 0) {
-        this.replyImages.captureTurnIncremental(live.chat, live.turn, live.outputDir, live.registeredOutputs);
+      const item = !event.separate && last?.kind === 'assistant' ? last : undefined;
+      if (item) item.text += event.text;
+      else items.push({ ...base, kind: 'assistant', text: event.text });
+      if (this.replyImages && event.text.includes(')') && parseReplyImageLinks(item?.text ?? event.text).length) {
+        this.captureImages(live);
       }
     }
     if (!live.queue.length) this.deadline(live, TURN_TIMEOUT_MS);
@@ -1591,7 +1597,12 @@ export class ChatService {
         label: 'Auto requires Full tools. AgentVan will review requests under the selected tool profile.' });
     }
     const prompt = (cmd.text.trim() ? cmd.text : 'Review the attached files.') + files.context;
-    const outputDir = this.replyImages?.prepareTurnOutput(cmd.turnId);
+    let outputDir: string | undefined;
+    try {
+      outputDir = this.replyImages?.prepareTurnOutput(cmd.turnId);
+    } catch {
+      console.warn('Turn image output directory unavailable.');
+    }
     const live: Live = { chat, startedAt: Date.now(), restartingCodex,
       ...(cmd.action === 'send' && agent === 'claude-code' && !recoveringClaude && native?.kind !== 'compact'
         ? { claudeRetry: { prompt, images: files.images } } : {}),
