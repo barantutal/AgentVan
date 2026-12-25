@@ -158,7 +158,8 @@ export function classifyClaudeError(
       errorKind: 'usage_limit',
     };
   }
-  if (/no conversation found|session(?:\s+id)?\s+not found|could not find (?:conversation|session)|cannot resume.*session/i.test(text)) {
+  // sessionMissing can replay the prompt. A failed resume alone is ambiguous.
+  if (/\b(?:no conversation found|session(?:\s+id)?\s+not found|could not find (?:conversation|session))\b/i.test(text)) {
     return {
       error: 'Claude could not find the local session to resume. Send again to continue in a fresh session or start a new chat.',
       sessionMissing: true,

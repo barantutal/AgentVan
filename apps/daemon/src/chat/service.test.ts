@@ -1396,4 +1396,13 @@ test('missing Claude session recovers proactively from disk check and reactively
   assert.equal(calls.length, 7);
   assert.equal(service.get(first.id).status, 'error');
   assert.equal(service.page(first.id).turns.at(-1)?.error, 'missing 2');
+
+  // A completed edit is already a side effect, even without streamed text.
+  fs.writeFileSync(path.join(projDir, `${service.get(first.id).sessionId}.jsonl`), '{"type":"user"}\n');
+  service.command({ action: 'send', id: first.id, previous: fifth.turnId, turnId: randomUUID(), text: 'Sixth turn' });
+  assert.equal(calls[7]!.resume, true);
+  calls[7]!.emit({ type: 'edited', paths: [path.join(projDir, 'edited.txt')] });
+  calls[7]!.emit({ type: 'end', error: 'missing after edit', sessionMissing: true });
+  assert.equal(calls.length, 8);
+  assert.equal(service.get(first.id).status, 'error');
 });

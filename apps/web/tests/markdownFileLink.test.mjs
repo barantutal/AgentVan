@@ -40,6 +40,13 @@ test('relative paths, file URLs, encoded spaces and line anchors keep their loca
   assert.equal(filePreview(markdownFileLink('README.md'), null, [{ path: '/other' }]), null);
 });
 
+test('encoded filename characters stay separate from line anchors', () => {
+  assert.deepEqual(markdownFileLink('src/notes%23L12'), { path: 'src/notes#L12', line: undefined });
+  assert.deepEqual(markdownFileLink('file:///demo/a%3Fb%23L12#L7'), { path: '/demo/a?b#L12', line: 7 });
+  assert.equal(markdownFileLink('src/a.ts?raw=1'), null);
+  assert.equal(markdownFileLink('src/a.ts#section'), null);
+});
+
 test('invalid paths and non-file schemes never become preview buttons', () => {
   for (const href of ['//host/file', 'file://host/file', 'data:text/plain,hello', 'javascript:alert(1)',
     '../file', '/demo/%2e%2e/file', './.git/config', '%00', '%gg', 'src/a.ts:0', 'a.ts:99999999999999999']) {

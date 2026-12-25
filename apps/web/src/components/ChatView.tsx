@@ -1138,7 +1138,10 @@ export function ChatView({
               onPaste={e => {
                 if (!e.clipboardData.files.length) return;
                 e.preventDefault();
-                if (!locked) void draft.add(e.clipboardData.files);
+                if (!locked) {
+                  shortcuts.reset();
+                  void draft.add(e.clipboardData);
+                }
               }}
               value={text} readOnly={busy || draft.reading || !!retry} onChange={e => shortcuts.change(e.target.value, e.target.selectionStart)}
               onClick={shortcuts.reset}
