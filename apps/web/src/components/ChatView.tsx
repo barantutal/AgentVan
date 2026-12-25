@@ -9,7 +9,25 @@ import { EarlierMessages, OriginalSession, SourceEditor, type SessionDraft } fro
 import { chatCostUsd, formatContext, formatCost, IS_MAC, sessionTitle } from '../format.ts';
 import { contextStamp, newChatPane, type Find, useStore } from '../store.ts';
 import { CompactNotice, ContextNotice, useContextWeight } from './ContextNotice.tsx';
-import { AttachButton, CheckoutPicker, ChatTools, DraftFiles, PermissionPicker, useAttachments } from './ChatComposer.tsx';
+import {
+  AttachButton,
+  CheckoutPicker,
+  ChatTools,
+  DraftFiles,
+  ExternalPathHintBanner,
+  FileNameMismatchBanner,
+  PermissionPicker,
+  UploadProgressBanner,
+  useAttachments,
+  type PendingNameMismatch,
+} from './ChatComposer.tsx';
+import {
+  detectExternalPathHint,
+  supportsExternalUploads,
+  uploadDraftFilesForTurn,
+  type ExternalPathHint,
+  type UploadProgress,
+} from '../chatExternalFiles.ts';
 import { ChatSubagentBar, SubagentContextView } from './ChatSubagents.tsx';
 import { ChatPanel, ChatShell, type ChatTab } from './ChatWorkspace.tsx';
 import { FindBar, useConversationFind } from './FindBar.tsx';
@@ -419,8 +437,27 @@ export function ChatView({
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const [retry, setRetry] = useState<ChatCommand>();
-  const draft = useAttachments(setError, id);
+  const [uploadProgress, setUploadProgress] = useState<UploadProgress>();
+  const [dismissedPath, setDismissedPath] = useState<{ raw: string; mode: 'text' | 'cancel' }>();
+  const [sendPromptHint, setSendPromptHint] = useState(false);
+  const [pendingMismatch, setPendingMismatch] = useState<PendingNameMismatch>();
+  const hintForPickerRef = useRef<ExternalPathHint | null>(null);
+  const uploadAbortRef = useRef<AbortController | null>(null);
+  const sendingRef = useRef(false);
+  const chat = data?.chat;
+  const agent: ChatAgent = chat?.agent ?? selected;
+  const draft = useAttachments(setError, id, agent === 'claude-code' && !origin);
   const { text, setText } = draft;
+  useEffect(() => {
+    setDismissedPath(undefined);
+    setSendPromptHint(false);
+    setPendingMismatch(undefined);
+    setUploadProgress(undefined);
+    return () => {
+      uploadAbortRef.current?.abort();
+      uploadAbortRef.current = null;
+    };
+  }, [id]);
   const seededPrompt = useRef(false);
   useEffect(() => {
     if (!id && initialPrompt && !seededPrompt.current) {
@@ -447,7 +484,6 @@ export function ChatView({
     setContextScrollSeq(seq => seq + 1);
   }, []);
   useEffect(() => { setActiveSubagentId(null); setHandoffTarget(undefined); }, [id]);
-  const chat = data?.chat;
   const limitTrigger = chatLimitTrigger(chat, data?.turns);
   const limitKey = chat && limitTrigger ? `${chat.id}:${limitTrigger.turnId}` : '';
   const session = useStore(s => chat?.sessionId ? s.sessions[chat.sessionId] : undefined);
@@ -511,8 +547,7 @@ export function ChatView({
   const queued = data?.turns.flatMap(turn => turn.queued?.map(m => ({ ...m, turnId: turn.id })) ?? []);
   const sidebarOpen = useStore(s => s.sidebarOpen);
   const closeSidebar = () => useStore.getState().setSidebarOpen(false);
-  const locked = busy || picking || !!retry || draft.reading || summarizing;
-  const agent: ChatAgent = chat?.agent ?? selected;
+  const locked = busy || picking || !!retry || draft.reading || summarizing || !!uploadProgress;
   const [limits, setLimits] = useState<{ agent: ChatAgent; key: string }>();
   const quote = useRef<(source: string) => void>(() => {});
   quote.current = source => {
@@ -568,17 +603,35 @@ export function ChatView({
   const missingSession = chat?.status === 'error' && !chat.sessionId;
   const running = chat && ['working', 'approval', 'stopping'].includes(chat.status);
   const disabled = busy || (id ? !online : !connected);
-  const canDirect = !!running && chat.status !== 'stopping' && !disabled && !locked && !!text.trim() && !draft.files.length;
+  const largeUploadsSupported = supportsExternalUploads({ agent, isOrigin: Boolean(origin), text });
+  const incompatibleUploads = draft.hasUploads && !largeUploadsSupported;
+  const activeProjectCwd = chat?.cwd ?? cwd.trim();
+  const detectedPathHint = useMemo(
+    () => (largeUploadsSupported && !running ? detectExternalPathHint(text, activeProjectCwd) : null),
+    [largeUploadsSupported, running, text, activeProjectCwd],
+  );
+  useEffect(() => {
+    if (dismissedPath && detectedPathHint?.raw !== dismissedPath.raw) {
+      setDismissedPath(undefined);
+    }
+    if (!detectedPathHint) {
+      setSendPromptHint(false);
+    }
+  }, [detectedPathHint, dismissedPath]);
+  const visiblePathHint = detectedPathHint && !pendingMismatch && dismissedPath?.raw !== detectedPathHint.raw
+    ? detectedPathHint
+    : null;
+  const canDirect = !!running && chat.status !== 'stopping' && !disabled && !locked && !!text.trim() && !draft.hasFiles;
   const steerable = supervisedCapable && !nativeChatCommand(agent, text) &&
     (!pending || (pending.tool === 'AskUserQuestion' && pending.blocking === false));
-  const ready = !!(id || override || project.data) && available(agent) && !missingSession && !disabled && !running && !locked && !!(id || cwd.trim());
-  const canSend = (input: string) => ready && (!!input.trim() || !!draft.files.length) && input.length <= 64000;
+  const ready = !!(id || override || project.data) && available(agent) && !missingSession && !disabled && !running && !locked && !!(id || cwd.trim()) && !incompatibleUploads;
+  const canSend = (input: string) => ready && (!!input.trim() || draft.hasFiles) && input.length <= 64000;
   const suggestTrigger = useRef<HTMLButtonElement>(null);
   const canSuggest = canSuggestChatRoute({
     isNewChat: !id,
     hasOrigin: Boolean(origin),
     isSeededHandoff: Boolean(initialPrompt),
-    hasAttachments: draft.files.length > 0,
+    hasAttachments: draft.hasFiles,
     draftText: text,
     connected,
     availableAgents: installed,
@@ -672,7 +725,7 @@ export function ChatView({
   function runAppCommand(name: AppCommand, rest: string) {
     if (locked) return;
     if (unavailable[name]) return setError(unavailable[name]);
-    if (name === 'new' && !id && (origin || draft.files.length || rest) &&
+    if (name === 'new' && !id && (origin || draft.hasFiles || rest) &&
         !window.confirm('Discard this draft and start a new chat?')) return;
     shortcuts.reset();
     setError('');
@@ -754,6 +807,9 @@ export function ChatView({
       } else if (cmd.action === 'create' || cmd.action === 'send') {
         selectSubagent(null);
         draft.clear();
+        setDismissedPath(undefined);
+        setSendPromptHint(false);
+        setPendingMismatch(undefined);
         setMode(undefined);
         setTools(undefined);
         setModelOverride(undefined);
@@ -766,10 +822,18 @@ export function ChatView({
         setRetry(cmd);
         setError('Delivery is uncertain. Retry with the same message ID to avoid sending twice.');
       } else {
+        if ((cmd.action === 'create' || cmd.action === 'send') && cmd.uploads?.length) {
+          void Promise.allSettled(cmd.uploads.map(uploadId => api.cancelChatUpload(uploadId)));
+        }
         setRetry(undefined);
         setError(e instanceof Error ? e.message : 'Request failed.');
       }
     } finally { setBusy(false); }
+  }
+
+  function openHintPicker(hint: ExternalPathHint) {
+    hintForPickerRef.current = hint;
+    draft.hintPicker.current?.click();
   }
 
   function direct(action: 'queue' | 'steer') {
@@ -785,23 +849,74 @@ export function ChatView({
     requestAnimationFrame(() => input.current?.focus());
     return true;
   }
-  function submit(template?: string) {
+  async function submit(template?: string, skipPathHint = false) {
+    if (sendingRef.current) return;
     if (canDirect) return direct('queue');
     if (runTypedCommand(template ?? text)) return;
     const content = template ?? message;
     if (!canSend(content)) return;
+    if (!skipPathHint && !template && detectedPathHint && !(dismissedPath?.raw === detectedPathHint.raw && dismissedPath.mode === 'text')) {
+      setDismissedPath(undefined);
+      setSendPromptHint(true);
+      return;
+    }
+    if (pendingMismatch) return;
     if (permission === 'full' && !window.confirm(`Allow ${label} full access for this turn? It can run commands, change files outside the project and use the network without prompts.`)) return;
-    const prompt = { confirmFull: permission === 'full', turnId: crypto.randomUUID(), text: content, attachments: draft.payload, permission, claudeProfile, codexProfile, antigravityProfile };
-    const source = origin && { id: origin.session.id, revision: origin.preview.revision,
-      mode: fork ? 'fork' as const : 'summary' as const };
-    const modelUpdate = modelChanged ? {
-      model: activeChoice.model,
-      effort: activeChoice.effort,
-      ...(agent === 'codex' ? { fast: activeChoice.fast } : {}),
-    } : {};
-    void command(chat ? { action: 'send', id, previous: chat.turnId, ...modelUpdate, ...prompt } :
-      { action: 'create', agent, cwd: cwd.trim(), projectId: project.data?.projectId, model: activeChoice.model,
-        effort: activeChoice.effort || undefined, fast: activeChoice.fast || undefined, source, ...prompt });
+
+    sendingRef.current = true;
+    const turnId = crypto.randomUUID();
+    let uploadedIds: string[] | undefined;
+    try {
+      if (draft.uploads.length) {
+        const controller = new AbortController();
+        uploadAbortRef.current = controller;
+        setError('');
+        try {
+          uploadedIds = await uploadDraftFilesForTurn({
+            client: api,
+            uploads: draft.uploads,
+            turnId,
+            target: chat ? { action: 'send', chatId: id } : { action: 'create', cwd: cwd.trim() },
+            signal: controller.signal,
+            onProgress: setUploadProgress,
+          });
+        } catch (err) {
+          if (err instanceof DOMException && err.name === 'AbortError') {
+            setError('Upload cancelled. Your draft and attachments were kept.');
+          } else {
+            setError(err instanceof Error ? err.message : 'Could not upload the attached file.');
+          }
+          return;
+        } finally {
+          uploadAbortRef.current = null;
+          setUploadProgress(undefined);
+        }
+      }
+
+      const prompt = {
+        confirmFull: permission === 'full',
+        turnId,
+        text: content,
+        attachments: draft.payload,
+        ...(uploadedIds?.length ? { uploads: uploadedIds } : {}),
+        permission,
+        claudeProfile,
+        codexProfile,
+        antigravityProfile,
+      };
+      const source = origin && { id: origin.session.id, revision: origin.preview.revision,
+        mode: fork ? 'fork' as const : 'summary' as const };
+      const modelUpdate = modelChanged ? {
+        model: activeChoice.model,
+        effort: activeChoice.effort,
+        ...(agent === 'codex' ? { fast: activeChoice.fast } : {}),
+      } : {};
+      await command(chat ? { action: 'send', id, previous: chat.turnId, ...modelUpdate, ...prompt } :
+        { action: 'create', agent, cwd: cwd.trim(), projectId: project.data?.projectId, model: activeChoice.model,
+          effort: activeChoice.effort || undefined, fast: activeChoice.fast || undefined, source, ...prompt });
+    } finally {
+      sendingRef.current = false;
+    }
   }
 
   return (
@@ -827,8 +942,8 @@ export function ChatView({
             <OriginalSession id={origin.session.id} />
           </div>}
           {!id && !origin && <button className="ml-auto flex items-center gap-2 rounded-lg px-3 py-2 text-xs font-medium hover:bg-raised"
-            title={draft.files.length ? 'Remove attachments to open a terminal' : 'Review terminal settings before starting'}
-            disabled={locked || !!draft.files.length} onClick={() => useStore.getState().openLauncher({ agent, cwd: cwd || undefined, prompt: text })}>
+            title={draft.hasFiles ? 'Remove attachments to open a terminal' : 'Review terminal settings before starting'}
+            disabled={locked || draft.hasFiles} onClick={() => useStore.getState().openLauncher({ agent, cwd: cwd || undefined, prompt: text })}>
             <Icon name="terminal" size={15} /> Open in terminal
           </button>}
           {id && <div className="ml-auto flex shrink-0 items-center gap-1 text-xs font-medium">
@@ -1117,8 +1232,11 @@ export function ChatView({
               }}
             />
           )}
-          {!id && !origin && <PromptTemplates draft={text} attached={!!draft.files.length} locked={locked}
-            ready={ready} insert={value => { shortcuts.reset(); setText(value); input.current?.focus(); }} start={submit} />}
+          {!id && !origin && <PromptTemplates draft={text} attached={draft.hasFiles} locked={locked}
+            ready={ready} insert={value => { shortcuts.reset(); setText(value); input.current?.focus(); }} start={value => void submit(value)} />}
+          {incompatibleUploads && <p role="alert" className="mb-2 text-xs text-error">
+            Large text attachments are supported only in regular local Claude Chat turns. Remove them before using slash commands, another provider, or session handoff.
+          </p>}
           <div className={'relative rounded-2xl border bg-bg p-3 shadow-sm transition-colors focus-within:border-accent/70 focus-within:ring-3 focus-within:ring-accent/10 @min-[900px]/chat:p-4 ' + (dragging ? 'border-accent' : 'border-border')}
             onDragOver={e => {
               if (e.dataTransfer.types.includes('Files')) { e.preventDefault(); setDragging(!locked); }
@@ -1136,6 +1254,68 @@ export function ChatView({
             {dragging && <div className="pointer-events-none absolute inset-0 z-10 grid place-items-center rounded-2xl bg-panel/95 text-sm text-accent">
               {window.agentvanDesktop?.pathForFile ? 'Drop files to attach or folders to insert their paths' : 'Drop files to attach'}
             </div>}
+            <input
+              hidden
+              ref={draft.hintPicker}
+              type="file"
+              disabled={locked}
+              onChange={async e => {
+                const picked = e.currentTarget.files?.[0];
+                e.currentTarget.value = '';
+                const hint = hintForPickerRef.current;
+                hintForPickerRef.current = null;
+                if (!picked || !hint) return;
+                const result = await draft.pickForHint(picked, hint);
+                if (result.mismatch) {
+                  setPendingMismatch(result.mismatch);
+                  setSendPromptHint(false);
+                } else if (result.attached) {
+                  setPendingMismatch(undefined);
+                  setSendPromptHint(false);
+                  setDismissedPath(undefined);
+                  input.current?.focus();
+                }
+              }}
+            />
+            {uploadProgress && <UploadProgressBanner progress={uploadProgress} onCancel={() => uploadAbortRef.current?.abort()} />}
+            {pendingMismatch && (
+              <FileNameMismatchBanner
+                mismatch={pendingMismatch}
+                disabled={locked}
+                onConfirm={() => {
+                  draft.confirmMismatch(pendingMismatch);
+                  setPendingMismatch(undefined);
+                  setSendPromptHint(false);
+                  input.current?.focus();
+                }}
+                onRepick={() => openHintPicker(pendingMismatch.hint)}
+                onCancel={() => {
+                  setPendingMismatch(undefined);
+                  setSendPromptHint(false);
+                  input.current?.focus();
+                }}
+              />
+            )}
+            {visiblePathHint && (
+              <ExternalPathHintBanner
+                hint={visiblePathHint}
+                onSendPrompt={sendPromptHint}
+                disabled={locked}
+                onAttach={() => openHintPicker(visiblePathHint)}
+                onSendAsText={() => {
+                  const shouldSend = sendPromptHint;
+                  setDismissedPath({ raw: visiblePathHint.raw, mode: 'text' });
+                  setSendPromptHint(false);
+                  if (shouldSend) void submit(undefined, true);
+                  else input.current?.focus();
+                }}
+                onCancel={() => {
+                  setDismissedPath({ raw: visiblePathHint.raw, mode: 'cancel' });
+                  setSendPromptHint(false);
+                  input.current?.focus();
+                }}
+              />
+            )}
             <DraftFiles draft={draft} disabled={locked} />
             {shortcuts.menu}
             <textarea ref={input} {...shortcuts.slashProps} rows={3} maxLength={64000} aria-label={'Message ' + (agent === 'claude-code' ? 'Claude' : label)} placeholder={running ? 'Queue a follow-up with Enter…' : 'Ask ' + label + ' anything or type / for commands…'}
@@ -1155,14 +1335,20 @@ export function ChatView({
                 if (shortcuts.keyDown(e)) return;
                 if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
                   e.preventDefault();
-                  if (!e.repeat) submit();
+                  if (!e.repeat) void submit();
                 }
               }} />
             <div className="flex items-center gap-1.5">
-              <AttachButton draft={draft} disabled={locked} />
+              <AttachButton draft={draft} disabled={locked} allowLargeText={largeUploadsSupported} />
               {!id ? <ModelPicker triggerRef={modelTrigger} agent={agent} models={models} value={activeChoice} change={setChoice} disabled={modelDisabled}
                 available={available} missing={kind => kind !== 'claude-code' && !installed ? '(restart required)' : '(not installed)'}
                 selectAgent={kind => {
+                  if (kind !== 'claude-code' && draft.hasUploads) {
+                    if (!window.confirm(`Switch to ${agents[kind]}? Large text attachments are supported only in local Claude Chat and will be removed.`)) {
+                      return;
+                    }
+                    draft.clearUploads();
+                  }
                   setLimits(undefined);
                   setSelected(kind);
                   setTools(undefined);
@@ -1173,7 +1359,7 @@ export function ChatView({
                   setChoice({ model: '', effort: '', fast: false });
                   setError('');
                 }}
-                openGemini={origin ? undefined : !draft.files.length && (() => useStore.getState().openLauncher({ agent: 'gemini', cwd: cwd || undefined, prompt: text,
+                openGemini={origin ? undefined : !draft.hasFiles && (() => useStore.getState().openLauncher({ agent: 'gemini', cwd: cwd || undefined, prompt: text,
                   note: 'Gemini Chat is awaiting live verification. Continue in an interactive terminal.' }))} />
               : chat ? <ModelPicker
                 triggerRef={modelTrigger}
@@ -1215,7 +1401,7 @@ export function ChatView({
                   <button className={primary} title="Send when the current turn finishes" disabled={!canDirect} onClick={() => direct('queue')}>Queue</button>
                 </>}
                 {running ? <button className={button} disabled={disabled || chat.status === 'stopping'} onClick={() => void command({ action: 'stop', id, turnId: chat.turnId })}>Stop</button> :
-                  <button disabled={!canSend(message)} onClick={() => submit()} className={primary}>{chat?.status === 'error' ? 'Resume & send' : 'Send'} <span aria-hidden>↑</span></button>}
+                  <button disabled={!canSend(message)} onClick={() => void submit()} className={primary}>{uploadProgress ? 'Uploading…' : chat?.status === 'error' ? 'Resume & send' : 'Send'} <span aria-hidden>↑</span></button>}
               </div>
             </div>
           </div>
@@ -1256,8 +1442,12 @@ export function ChatView({
           {permission === 'plan' && <p className="mt-1 px-2 text-xs text-muted">Plan mode · {label} explores and proposes a plan without editing files. Switch modes to implement.</p>}
           {permission === 'auto' && <p className="mt-1 px-2 text-xs text-muted">{label} reviews requests automatically. It may approve commands and access without asking you.</p>}
           {permission === 'accept-edits' && <p className="mt-1 px-2 text-xs text-muted">Project file edits are applied automatically. Other requests still need review.</p>}
-          {running && !!draft.files.length && <p className="mt-1 px-2 text-xs text-muted">Send attachments after this turn finishes.</p>}
-          {!!draft.files.length && <p className="mt-1 px-2 text-[11px] text-muted">File contents will be sent to {label} with your message.</p>}
+          {running && draft.hasFiles && <p className="mt-1 px-2 text-xs text-muted">Send attachments after this turn finishes.</p>}
+          {draft.hasFiles && <p className="mt-1 px-2 text-[11px] text-muted">
+            {draft.hasUploads
+              ? 'Large text files are uploaded on Send as temporary private copies for this turn only.'
+              : `File contents will be sent to ${label} with your message.`}
+          </p>}
           {!id && agent !== 'claude-code' && !models.length && <p className="mt-1 px-2 text-[11px] text-faint">
             Using the CLI default until models are available.
           </p>}
