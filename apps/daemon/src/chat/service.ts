@@ -107,6 +107,7 @@ interface Live {
   project?: string;
   uploads: AnswerFiles;
   claimedUploads?: ClaimedUploads;
+  pathFragments?: Map<{ text: string }, string>;
   uploadDigest?: string;
   queue: Pending[];
   blocked: Map<string, { item: Extract<TranscriptItem, { kind: 'marker' }>; count: number }>;
@@ -252,6 +253,30 @@ export class ChatService {
     return live.claimedUploads ? live.claimedUploads.display(afterAnswer) : afterAnswer;
   }
 
+  // Keep incomplete paths out of streamed frames until the next chunk disambiguates them.
+  private appendAssistant(live: Live, item: { text: string }, chunk: string) {
+    const uploads = live.claimedUploads;
+    if (!uploads) {
+      item.text += chunk;
+      return;
+    }
+    const text = (live.pathFragments?.get(item) ?? '') + chunk;
+    live.pathFragments?.delete(item);
+    const paths = uploads.files.map(file => file.path);
+    const max = Math.max(...paths.map(file => file.length));
+    let end = text.length;
+    for (let i = Math.max(0, end - max); i < end; i++) {
+      if (text[i] !== uploads.dir[0]) continue;
+      const tail = text.slice(i);
+      if (paths.some(file => tail.length < file.length && file.startsWith(tail))) {
+        (live.pathFragments ??= new Map()).set(item, tail);
+        end = i;
+        break;
+      }
+    }
+    item.text += this.displayText(live, text.slice(0, end));
+  }
+
   private displayFiles(live: Live, files?: string[]): string[] | undefined {
     if (!files) return undefined;
     return files.map(file => this.displayText(live, file));
@@ -341,6 +366,16 @@ export class ChatService {
       disk = await readAntigravitySubagentTranscript(diskId, this.antigravityBrainDir);
     } else if (chat.agent === 'claude-code') {
       disk = await readClaudeSubagentTranscript(chat.sessionId ?? chat.id, diskId, this.claudeProjectsDir);
+      if (disk) {
+        const redact = this.chatUploads.transcriptRedactor();
+        for (const item of disk.items) {
+          if (item.kind === 'tool') {
+            item.summary = redact(item.summary);
+            if (item.files) item.files = item.files.map(redact);
+          } else if (item.kind === 'marker') item.label = redact(item.label);
+          else item.text = redact(item.text);
+        }
+      }
     } else if (chat.agent === 'codex' && meta) {
       const metrics = this.codexMetrics(meta);
       if (metrics) disk = { childId: meta.id, ...metrics, items: indexedTranscript(this.db, meta.id, MAX_SUBAGENT_ITEMS) };
@@ -610,11 +645,13 @@ export class ChatService {
     clearTimeout(live.timeout);
     this.clearQueue(live);
     live.claudeRetry = undefined;
+    for (const [item, tail] of live.pathFragments ?? []) item.text += this.displayText(live, tail);
+    live.pathFragments = undefined;
+    if (error) live.turn.error = this.displayText(live, error);
     live.uploads.close();
     live.claimedUploads?.release();
     live.claimedUploads = undefined;
     live.runtime?.close();
-    if (error) live.turn.error = error;
     if (errorKind) live.turn.errorKind = errorKind;
     const stopped = live.chat.status === 'stopping';
     if (stopped) live.turn.items.push({ kind: 'marker', id: randomUUID(), label: 'Stopped', at: now() });
@@ -674,14 +711,16 @@ export class ChatService {
       }
     }
     const timestamp = now();
+    const safeDescription = event.description ? this.displayText(live, event.description) : undefined;
+    const safeActivity = event.activity ? this.displayText(live, event.activity) : undefined;
     if (!entry) {
       entry = {
         id: event.id,
         ...(live.chat.agent === 'codex' && { parentThreadId: live.chat.sessionId }),
         ...(event.childId ? { childId: event.childId } : {}),
         role: event.role?.trim() || 'subagent',
-        ...(event.description ? { description: event.description } : {}),
-        ...(event.activity ? { activity: event.activity } : {}),
+        ...(safeDescription ? { description: safeDescription } : {}),
+        ...(safeActivity ? { activity: safeActivity } : {}),
         status: event.status ?? 'running',
         startedAt: timestamp,
         ...(event.status && event.status !== 'running' ? { endedAt: timestamp } : {}),
@@ -709,8 +748,8 @@ export class ChatService {
       if (incomingRole && (genericRoles.has(entry.role) || !genericRoles.has(incomingRole))) {
         entry.role = incomingRole;
       }
-      if (event.description && !entry.description) entry.description = event.description;
-      if (event.activity) entry.activity = event.activity;
+      if (safeDescription && !entry.description) entry.description = safeDescription;
+      if (safeActivity) entry.activity = safeActivity;
       if (event.model) entry.model = event.model;
       if (event.tokens !== undefined && (entry.tokens === undefined || event.tokens > entry.tokens)) {
         entry.tokens = event.tokens;
@@ -730,13 +769,15 @@ export class ChatService {
       }
       const itemBase = { id: randomUUID(), at: timestamp };
       if (event.item.kind === 'user') {
-        buffer.items.push({ ...itemBase, kind: 'user', text: event.item.text });
+        buffer.items.push({ ...itemBase, kind: 'user', text: this.displayText(live, event.item.text) });
       } else if (event.item.kind === 'assistant') {
         const last = buffer.items.at(-1);
         if (!event.item.separate && last?.kind === 'assistant') {
-          last.text += event.item.text;
+          this.appendAssistant(live, last, event.item.text);
         } else {
-          buffer.items.push({ ...itemBase, kind: 'assistant', text: event.item.text });
+          const item = { ...itemBase, kind: 'assistant' as const, text: '' };
+          this.appendAssistant(live, item, event.item.text);
+          buffer.items.push(item);
         }
       } else if (event.item.kind === 'tool') {
         const toolItem: Extract<TranscriptItem, { kind: 'tool' }> = {
@@ -756,7 +797,7 @@ export class ChatService {
           buffer.tools.delete(event.item.key);
         }
       } else if (event.item.kind === 'marker') {
-        buffer.items.push({ ...itemBase, kind: 'marker', label: event.item.label });
+        buffer.items.push({ ...itemBase, kind: 'marker', label: this.displayText(live, event.item.label) });
       }
       if (buffer.items.length > MAX_SUBAGENT_ITEMS) {
         buffer.items.splice(0, buffer.items.length - MAX_SUBAGENT_ITEMS);
@@ -859,7 +900,14 @@ export class ChatService {
     }
     if (event.type === 'edited') {
       live.hasProviderOutput = true;
-      this.recordFiles(live.chat, event.paths, false);
+      const stagedDir = live.claimedUploads?.dir;
+      const projectPaths = stagedDir
+        ? event.paths.filter(p => {
+          const resolved = path.resolve(live.chat.cwd, p);
+          return resolved !== stagedDir && !resolved.startsWith(stagedDir + path.sep);
+        })
+        : event.paths;
+      this.recordFiles(live.chat, projectPaths, false);
       return;
     }
     const items = live.turn.items;
@@ -970,9 +1018,11 @@ export class ChatService {
         live.tools.delete(event.key);
       }
     } else if (!event.separate && last?.kind === 'assistant') {
-      last.text += event.text;
+      this.appendAssistant(live, last, event.text);
     } else {
-      items.push({ ...base, kind: 'assistant', text: event.text });
+      const item = { ...base, kind: 'assistant' as const, text: '' };
+      this.appendAssistant(live, item, event.text);
+      items.push(item);
     }
     if (!live.queue.length) this.deadline(live, TURN_TIMEOUT_MS);
     live.flush ??= setTimeout(() => this.publish(live), 50);
