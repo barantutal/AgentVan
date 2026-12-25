@@ -421,7 +421,7 @@ test('both question protocols route a selection to its original request', () => 
   assert.deepEqual(sent.at(-1), { id: 'input', result: { answers: { q1: { answers: ['Green'] } } } });
 });
 
-test('only a completed approved patch records a chat edit', () => {
+test('only a completed approved patch records a chat edit and evidence', () => {
   for (const status of ['completed', 'failed', 'declined']) {
     const { begin, receive, events, notify } = fixture();
     begin();
@@ -433,7 +433,67 @@ test('only a completed approved patch records a chat edit', () => {
     assert.equal(events.filter(e => e.type === 'edited').length, 0);
     notify('item/completed', { item: { id: 'diff', type: 'fileChange', status } });
     assert.deepEqual(events.filter(e => e.type === 'edited'),
-      status === 'completed' ? [{ type: 'edited', paths: ['/example/file'] }] : []);
+      status === 'completed'
+        ? [{ type: 'edited', paths: ['/example/file'], itemId: 'diff', changes: [{ path: '/example/file', kind: 'update', diff: '-old\n+new', moveTo: undefined }] }]
+        : []);
+  }
+});
+
+test('Codex emits verified automatic patch evidence and flags discrepancies between accepted and completed patches', () => {
+  // Approved patch whose completed payload differs from accepted data marks invalidEvidence.
+  const mismatch = fixture();
+  mismatch.begin();
+  mismatch.notify('item/started', { item: { id: 'diff', type: 'fileChange', changes } });
+  mismatch.receive(approval);
+  const req = mismatch.events.at(-1)!;
+  assert.equal(req.type, 'request');
+  req.answer(true);
+  mismatch.notify('item/completed', {
+    item: {
+      id: 'diff',
+      type: 'fileChange',
+      status: 'completed',
+      changes: [{ path: '/example/file', kind: { type: 'update', move_path: null }, diff: '-old\n+tampered' }],
+    },
+  });
+  const mismatchEdits = mismatch.events.filter(e => e.type === 'edited');
+  assert.equal(mismatchEdits.length, 1);
+  assert.equal(mismatchEdits[0]!.invalidEvidence, true);
+  assert.equal(mismatchEdits[0]!.changes, undefined);
+  assert.deepEqual(mismatchEdits[0]!.paths, ['/example/file']);
+
+  // Full / auto mode verifies automatic patch on completion without approval request.
+  for (const permission of ['full', 'auto'] as const) {
+    const { receive, sent, events, notify } = fixture({ permission });
+    receive({ id: 'account', result: { account: { type: 'chatgpt' } } });
+    receive({ id: 'config', result: { config: { mcp_servers: {} } } });
+    receive({
+      id: 'thread',
+      result: {
+        thread: { id: 'native' },
+        cwd: chat.cwd,
+        sandbox: permission === 'full' ? { type: 'dangerFullAccess' } : { type: 'readOnly', networkAccess: false },
+        approvalPolicy: permission === 'full' ? 'never' : 'on-request',
+        approvalsReviewer: permission === 'auto' ? 'auto_review' : 'user',
+        modelProvider: 'openai',
+      },
+    });
+    receive({ id: 'turn', result: { turn: { id: 'turn' } } });
+    assert.ok(sent.some(m => m.method === 'turn/start'));
+    notify('item/started', { item: { id: 'auto-1', type: 'fileChange', changes } });
+    notify('item/completed', { item: { id: 'auto-1', type: 'fileChange', status: 'completed', changes } });
+    const edits = events.filter(e => e.type === 'edited');
+    assert.equal(edits.length, 1);
+    assert.equal(edits[0]!.itemId, 'auto-1');
+    assert.equal(edits[0]!.invalidEvidence, undefined);
+    assert.equal(edits[0]!.changes?.[0]?.diff, '-old\n+new');
+
+    // Malformed completed changes in automatic mode flag invalidEvidence.
+    notify('item/completed', { item: { id: 'auto-2', type: 'fileChange', status: 'completed', changes: [{ bad: true }] } });
+    const invalidEdit = events.filter(e => e.type === 'edited').at(-1);
+    assert.equal(invalidEdit?.itemId, 'auto-2');
+    assert.equal(invalidEdit?.invalidEvidence, true);
+    assert.equal(invalidEdit?.changes, undefined);
   }
 });
 

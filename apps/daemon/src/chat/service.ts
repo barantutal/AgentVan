@@ -5,8 +5,8 @@ import path from 'node:path';
 import { EventEmitter } from 'node:events';
 import {
   canArchiveChat, CHAT_FILE_LIMIT, codexAgentsEnabled, HANDOFF_BUDGETS, nativeChatCommand, phoneChatRestriction, phoneChatText, type ChatArchiveRequest,
-  EFFORT_CHOICES, MODEL_CHOICES, type ChatAgent, type ChatChanges, type ChatFileInfo, type ChatPreferenceRequest, type ChatCommand, type ChatFrame, type ChatRequest,
-  type ChatSlashCommand, type ChatStatus, type ChatSubagent, type ChatSubagentStatus, type ChatSubagentTranscript, type ChatSummary, type ChatTurn, type ChatUploadResponse, type EpisodeDTO, type HandoffDestination, type HandoffMode, type HandoffTriggerKind, type TranscriptItem,
+  EFFORT_CHOICES, MODEL_CHOICES, type ChatAgent, type ChatChanges, type ChatFileChange, type ChatFileInfo, type ChatPreferenceRequest, type ChatCommand, type ChatFrame, type ChatRequest,
+  type ChatSlashCommand, type ChatStatus, type ChatSubagent, type ChatSubagentStatus, type ChatSubagentTranscript, type ChatSummary, type ChatTurn, type ChatTurnReviewIntent, type ChatUploadResponse, type EpisodeDTO, type HandoffDestination, type HandoffMode, type HandoffTriggerKind, type TranscriptItem,
 } from '@agentvan/shared';
 import { readAntigravitySubagentTranscript } from '../adapters/antigravity/subagents.ts';
 import { claudeSessionTranscriptState } from '../adapters/claude-code/chat.ts';
@@ -24,6 +24,7 @@ import { exportGit } from './handoffGit.ts';
 import { buildHandoffPackage, handoffPrompt, machinePrompt, workspaceStatus, type HandoffSummaryExtras } from '../handoff.ts';
 import { prepareAttachments, AttachmentError, type ChatImage } from './attachments.ts';
 import { ChatUploads, UploadError, type UploadTarget } from './uploads.ts';
+import { ReviewEvidenceCollector, type FrozenReviewEvidence, type ReviewEvidenceResult } from './reviewEvidence.ts';
 import { expandHome } from '../util.ts';
 
 export class ChatError extends Error {}
@@ -38,7 +39,7 @@ export type ChatEvent =
   | { type: 'usage'; tokens?: number; costUsd?: number }
   | { type: 'session'; id: string }
   | { type: 'text'; text: string; separate?: boolean }
-  | { type: 'edited'; paths: string[] }
+  | { type: 'edited'; paths: string[]; itemId?: string; changes?: ChatFileChange[]; invalidEvidence?: boolean }
   | { type: 'tool'; name: string; detail: string; key?: string; files?: string[]; subagentId?: string }
   | { type: 'result'; key: string; status: string; files?: string[]; subagentId?: string }
   | {
@@ -87,6 +88,25 @@ interface SubagentLiveBuffer {
   tools: Map<string, Extract<TranscriptItem, { kind: 'tool' }>>;
 }
 
+export interface ChatReviewTurnLaunch {
+  chat: ChatSummary;
+  turnId: string;
+  action: 'create' | 'send';
+  isLocalDirectSend: boolean;
+  intent?: ChatTurnReviewIntent;
+}
+
+export interface ChatReviewHooks {
+  /** Decide whether this turn should capture review evidence. Never throws into author flow. */
+  prepareTurn(launch: ChatReviewTurnLaunch): { enabled: boolean } | null;
+  /** Reserve the review record before publishing the final turn. Returns a jobId when dispatch should follow. */
+  beforePublishSuccess?(chat: ChatSummary, turnId: string, result: ReviewEvidenceResult): string | undefined;
+  /** Dispatch an already-reserved review after the final turn is published (never awaited). */
+  afterPublishSuccess?(jobId: string, evidence: FrozenReviewEvidence): void;
+  /** Notify when a turn ends without succeeding (error, stop, etc.). */
+  onTurnAborted?(chat: ChatSummary, turnId: string): void;
+}
+
 interface Live {
   chat: ChatSummary;
   startedAt: number;
@@ -97,6 +117,7 @@ interface Live {
   runtime?: ChatRuntime;
   project?: string;
   uploads: AnswerFiles;
+  reviewCollector?: ReviewEvidenceCollector;
   queue: Pending[];
   blocked: Map<string, { item: Extract<TranscriptItem, { kind: 'marker' }>; count: number }>;
   tools: Map<string, Extract<TranscriptItem, { kind: 'tool' }>>;
@@ -165,6 +186,7 @@ export class ChatService {
   private recentSubagents = new Map<string, { items: TranscriptItem[]; model?: string; tokens?: number }>();
 
   private chatUploads: ChatUploads;
+  private reviewHooks?: ChatReviewHooks;
 
   constructor(
     private db: DB,
@@ -175,10 +197,16 @@ export class ChatService {
     private antigravityBrainDir?: string,
     private claudeProjectsDir?: string,
     chatUploads?: ChatUploads,
+    reviewHooks?: ChatReviewHooks,
   ) {
     this.chatUploads = chatUploads ?? new ChatUploads(
       uploadRoot ? path.join(path.dirname(uploadRoot), 'chat-uploads') : path.join(os.tmpdir(), 'agentvan-chat-uploads'),
     );
+    this.reviewHooks = reviewHooks;
+  }
+
+  setReviewHooks(hooks?: ChatReviewHooks) {
+    this.reviewHooks = hooks;
   }
 
   beginUpload(): () => void {
@@ -616,7 +644,36 @@ export class ChatService {
     const queued = live.turn.queued;
     const next = !error && !stopped && live.chat.sessionId && queued?.[0];
     if (next) delete live.turn.queued;
+    let reviewJobId: string | undefined;
+    let frozenEvidence: FrozenReviewEvidence | undefined;
+    if (live.reviewCollector) {
+      if (!error && !stopped) {
+        const result = live.reviewCollector.freeze();
+        live.reviewCollector = undefined;
+        try {
+          reviewJobId = this.reviewHooks?.beforePublishSuccess?.(live.chat, live.turn.id, result);
+          if (result.ok) frozenEvidence = result.evidence;
+        } catch {
+          // A review storage error must never fail the author turn.
+        }
+      } else {
+        live.reviewCollector.discard();
+        live.reviewCollector = undefined;
+        try {
+          this.reviewHooks?.onTurnAborted?.(live.chat, live.turn.id);
+        } catch {
+          // Ignore review hook failures when aborting a turn.
+        }
+      }
+    }
     this.publish(live, error ? 'error' : stopped ? 'stopped' : 'ready');
+    if (reviewJobId && frozenEvidence) {
+      try {
+        this.reviewHooks?.afterPublishSuccess?.(reviewJobId, frozenEvidence);
+      } catch {
+        // Never fail the author turn after publish.
+      }
+    }
     const durationMs = Math.max(0, Date.now() - live.startedAt);
     this.events.emit('activity', { type: 'request_resolved', chat: live.chat, turnId: live.turn.id } satisfies ChatActivityEvent);
     this.events.emit('activity', {
@@ -631,7 +688,7 @@ export class ChatService {
         if (phone && !phone.authorized()) throw new ChatError(stale);
         this.command({ action: 'send', id: live.chat.id, previous: live.turn.id, turnId: next.id, text: next.text,
           claudeProfile: live.chat.claudeProfile, codexProfile: live.chat.codexProfile, antigravityProfile: live.chat.antigravityProfile },
-          undefined, queued!.slice(1), phone?.grant);
+          undefined, queued!.slice(1), phone?.grant, true);
       } catch {
         live.turn.queued = queued;
         live.turn.error = 'Could not start the queued message. Review and send it again.';
@@ -838,6 +895,10 @@ export class ChatService {
     if (event.type === 'edited') {
       live.hasProviderOutput = true;
       this.recordFiles(live.chat, event.paths, false);
+      if (live.reviewCollector) {
+        if (event.invalidEvidence) live.reviewCollector.recordInvalidEvidence();
+        else live.reviewCollector.record(event.itemId, event.changes);
+      }
       return;
     }
     const items = live.turn.items;
@@ -1180,7 +1241,11 @@ export class ChatService {
       if (existing || live.turn.queued?.some(m => m.id === cmd.messageId)) throw new ChatError(stale);
       if (!this.canSteer(live)) throw new ChatError('Steering is unavailable for this turn. Queue the message instead.');
       live.steering = cmd.messageId;
-      if (phone) live.project = undefined;
+      if (phone) {
+        live.project = undefined;
+        live.reviewCollector?.discard();
+        live.reviewCollector = undefined;
+      }
       try {
         await live.runtime.steer(cmd.messageId, cmd.text);
       } catch {
@@ -1207,7 +1272,7 @@ export class ChatService {
     return this.command(cmd, undefined, undefined, grant);
   }
 
-  command(cmd: ChatCommand, baseline?: ChatChanges, queued?: ChatTurn['queued'], phoneGrant?: string): ChatSummary {
+  command(cmd: ChatCommand, baseline?: ChatChanges, queued?: ChatTurn['queued'], phoneGrant?: string, autoQueued?: boolean): ChatSummary {
     if (!cmd || typeof cmd.turnId !== 'string' || !uuid.test(cmd.turnId)) throw new ChatError('Invalid turn.');
     if (cmd.action !== 'create' && typeof cmd.id !== 'string') throw new ChatError('Invalid chat.');
     if (cmd.action === 'dismiss-unsent') {
@@ -1369,10 +1434,24 @@ export class ChatService {
     }
     if (phoneGrant || portable) {
       // Never inherit desktop tools, automatic approvals or a saved project rule.
-      if (claudeProfile || codexProfile || antigravityProfile || (!portable && cmd.permission && cmd.permission !== 'ask')) throw new ChatError(stale);
+      if (claudeProfile || codexProfile || antigravityProfile || cmd.review !== undefined || (!portable && cmd.permission && cmd.permission !== 'ask')) throw new ChatError(stale);
       if (cmd.action === 'send' && (cmd.model !== undefined || cmd.effort !== undefined || cmd.fast !== undefined)) throw new ChatError(stale);
       if (previous && this.phoneControls(previous).restriction && cmd.permission !== 'ask') throw new ChatError(stale);
       if (previous?.permission === 'deny-edits' && cmd.permission) throw new ChatError(stale);
+    }
+    if (cmd.review !== undefined) {
+      if (typeof cmd.review !== 'object' || cmd.review === null || (cmd.review.mode !== 'next-turn' && cmd.review.mode !== 'auto')) {
+        throw new ChatError('Invalid review option.');
+      }
+      if (agent !== 'codex') {
+        throw new ChatError('Second opinion review is currently supported only in Codex Chat.');
+      }
+      if (cmd.review.reviewer !== undefined && cmd.review.reviewer !== 'claude-code') {
+        throw new ChatError('Unsupported reviewer agent.');
+      }
+      if (cmd.review.model !== undefined) {
+        validateModelOptions('claude-code', cmd.review.model, undefined, undefined);
+      }
     }
     if (cmd.permission && ['supervised', 'full'].includes(cmd.permission) && agent !== 'codex' && agent !== 'antigravity') {
       throw new ChatError('This mode requires Codex or Antigravity.');
@@ -1530,11 +1609,30 @@ export class ChatService {
       initialItems.push({ kind: 'marker', id: randomUUID(), at: now(),
         label: 'Auto requires Full tools. AgentVan will review requests under the selected tool profile.' });
     }
+    const isLocalDirectSend = !phoneGrant && !portable && !autoQueued && !native;
+    let reviewCollector: ReviewEvidenceCollector | undefined;
+    if (this.reviewHooks) {
+      try {
+        const prepared = this.reviewHooks.prepareTurn({
+          chat,
+          turnId: cmd.turnId,
+          action: cmd.action,
+          isLocalDirectSend,
+          intent: isLocalDirectSend ? cmd.review : undefined,
+        });
+        if (prepared?.enabled) {
+          reviewCollector = new ReviewEvidenceCollector(chat.id, cmd.turnId, chat.cwd);
+        }
+      } catch {
+        // Review setup errors must never fail the author turn.
+      }
+    }
     const prompt = (cmd.text.trim() ? cmd.text : 'Review the attached files.') + files.context;
     const live: Live = { chat, startedAt: Date.now(), restartingCodex,
       ...(cmd.action === 'send' && agent === 'claude-code' && !recoveringClaude && native?.kind !== 'compact'
         ? { claudeRetry: { prompt, images: files.images } } : {}),
       project: phoneGrant || portable ? undefined : projectIdentity(chat.cwd, agent), uploads: new AnswerFiles(this.uploadRoot),
+      reviewCollector,
       queue: [], tools: new Map(), blocked: new Map(), subagents: new Map(), subagentItems: new Map(), subagentMetricChecks: new Map(),
       turn: { queued, id: cmd.turnId, items: initialItems, history, permission: chat.permission, claudeProfile, codexProfile, antigravityProfile,
       model: chat.model, effort: chat.effort, fast: chat.fast,
