@@ -408,8 +408,9 @@ export function ChatView({
   // Snapshot once so changing preferences in another window cannot redirect a draft.
   const [initial] = useState(() => {
     const { settings, chatAgents } = useStore.getState();
-    const defaults = chatDefaults(settings, chatAgents);
-    const source = chatAgents?.find(a => a === origin?.session.agentKind);
+    const eligible = origin ? chatAgents?.filter(a => a !== 'gemini') : chatAgents;
+    const defaults = chatDefaults(settings, eligible);
+    const source = eligible?.find(a => a === origin?.session.agentKind);
     return source ? { agent: source, model: source === 'claude-code' ? settings?.launchModel ?? '' : '' } : defaults;
   });
   const [composer] = useState(() => desktopComposer({
@@ -525,6 +526,7 @@ export function ChatView({
   const closeSidebar = () => useStore.getState().setSidebarOpen(false);
   const locked = busy || picking || !!retry || draft.reading || summarizing;
   const agent: ChatAgent = chat?.agent ?? selected;
+  const isGemini = agent === 'gemini';
   const [limits, setLimits] = useState<{ agent: ChatAgent; key: string }>();
   const quote = useRef<(source: string) => void>(() => {});
   quote.current = source => {
@@ -538,7 +540,9 @@ export function ChatView({
   const supervisedCapable = agent === 'codex' || agent === 'antigravity';
   const project = useProjectPermissions(chat?.cwd ?? cwd.trim(), agent);
   const override = mode && mode.turnId === chat?.turnId && mode.key === project.key ? mode.value : undefined;
-  const permission = override ?? chat?.permission ?? (!id ? project.data?.mode : undefined) ?? (!id && supervisedCapable ? 'supervised' : 'ask');
+  const permission: ChatPermission = isGemini
+    ? 'deny-edits'
+    : (override ?? chat?.permission ?? (!id ? project.data?.mode : undefined) ?? (!id && supervisedCapable ? 'supervised' : 'ask'));
   const savedTools = agent === 'codex'
     ? (chat?.status === 'working' ? data?.turns.at(-1)?.codexProfile : chat?.codexProfile)
     : agent === 'antigravity'
@@ -554,7 +558,7 @@ export function ChatView({
   const canFork = origin?.preview.canFork && agent === origin.session.agentKind;
   const fork = !!canFork && !preferSummary;
   const message = origin && !fork ? [summary.trim(), text.trim()].filter(Boolean).join('\n\n') : text;
-  const available = (kind: ChatAgent) => installed?.includes(kind) ?? kind === 'claude-code';
+  const available = (kind: ChatAgent) => !(origin && kind === 'gemini') && (installed?.includes(kind) ?? kind === 'claude-code');
   const models = useAgentModels(agent, !id || !!chat);
   const savedChoice: ModelChoice | undefined = chat
     ? { model: chat.model, effort: chat.effort ?? '', fast: !!chat.fast }
@@ -583,8 +587,15 @@ export function ChatView({
   const canDirect = !!running && chat.status !== 'stopping' && !disabled && !locked && !!text.trim() && !draft.files.length;
   const steerable = data?.canSteer && !nativeChatCommand(agent, text) &&
     (!pending || (pending.tool === 'AskUserQuestion' && pending.blocking === false));
-  const ready = !!(id || override || project.data) && available(agent) && !missingSession && !disabled && !running && !locked && !!(id || cwd.trim());
-  const canSend = (input: string) => ready && (!!input.trim() || !!draft.files.length) && input.length <= 64000;
+  const ready = !!(id || override || isGemini || project.data) && available(agent) && !missingSession && !disabled && !running && !locked && !!(id || cwd.trim());
+  const canSend = (input: string) => ready && (!isGemini || !draft.files.length) && (!!input.trim() || (!isGemini && !!draft.files.length)) && input.length <= 64000;
+  const failedGeminiPrompt = chat?.agent === 'gemini' && chat.status === 'error'
+    ? (() => {
+        const lastTurn = data?.turns.at(-1);
+        const firstUser = lastTurn?.items.find((i): i is Extract<ChatTurn['items'][number], { kind: 'user' }> => i.kind === 'user');
+        return firstUser?.text ?? '';
+      })()
+    : '';
   const suggestTrigger = useRef<HTMLButtonElement>(null);
   const canSuggest = canSuggestChatRoute({
     isNewChat: !id,
@@ -665,8 +676,8 @@ export function ChatView({
   const modelDisabled = locked || !!waiting || (!!id && (missingSession || !available(agent)));
   const unavailable = {
     model: waiting ?? (modelDisabled ? 'Model selection is unavailable' : undefined),
-    permissions: waiting,
-    tools: waiting ?? (permission === 'deny-edits' ? 'Change read-only permissions first' : undefined),
+    permissions: waiting ?? (isGemini ? 'Gemini Chat currently supports Read only mode' : undefined),
+    tools: waiting ?? (isGemini ? 'Tool profiles are unavailable for Gemini Chat' : permission === 'deny-edits' ? 'Change read-only permissions first' : undefined),
     handoff: !chat ? 'Start a chat before handing off' : waiting,
     new: undefined,
   };
@@ -803,17 +814,26 @@ export function ChatView({
     const content = template ?? message;
     if (!canSend(content)) return;
     if (permission === 'full' && !window.confirm(`Allow ${label} full access for this turn? It can run commands, change files outside the project and use the network without prompts.`)) return;
-    const prompt = { confirmFull: permission === 'full', turnId: crypto.randomUUID(), text: content, attachments: draft.payload, permission, claudeProfile, codexProfile, antigravityProfile };
+    const prompt = {
+      confirmFull: permission === 'full',
+      turnId: crypto.randomUUID(),
+      text: content,
+      attachments: isGemini ? undefined : draft.payload,
+      permission,
+      claudeProfile,
+      codexProfile,
+      antigravityProfile,
+    };
     const source = origin && { id: origin.session.id, revision: origin.preview.revision,
       mode: fork ? 'fork' as const : 'summary' as const };
     const modelUpdate = modelChanged ? {
       model: activeChoice.model,
-      effort: activeChoice.effort,
+      effort: isGemini ? undefined : activeChoice.effort,
       ...(agent === 'codex' ? { fast: activeChoice.fast } : {}),
     } : {};
     void command(chat ? { action: 'send', id, previous: chat.turnId, ...modelUpdate, ...prompt } :
       { action: 'create', agent, cwd: cwd.trim(), projectId: project.data?.projectId, model: activeChoice.model,
-        effort: activeChoice.effort || undefined, fast: activeChoice.fast || undefined, source, ...prompt });
+        effort: isGemini ? undefined : (activeChoice.effort || undefined), fast: agent === 'codex' ? (activeChoice.fast || undefined) : undefined, source, ...prompt });
   }
 
   return (
@@ -909,7 +929,7 @@ export function ChatView({
                 <Icon name="routes" size={15} />
                 <span className="hidden @min-[580px]/chat:inline">Routes</span>
               </button>
-              <ContinueOnPhone chat={chat} />
+              {chat.agent !== 'gemini' && <ContinueOnPhone chat={chat} />}
               <button aria-label="Shell" title="Shell" aria-pressed={shell} onClick={() => setShell(!shell)}
                 className="rounded-md p-2 hover:bg-hover aria-pressed:bg-hover aria-pressed:text-accent"><Icon name="terminal" size={15} /></button>
               <button aria-label="Changes" title="Changes, context and handoff" aria-expanded={!!tab}
@@ -1064,8 +1084,57 @@ export function ChatView({
             Start from the original session summary
           </button>}
           {connected && !installed && <p className="mb-2 text-xs text-attention">Restart AgentVan to enable the new agent selector.</p>}
-          {!available(agent) && <p role="alert" className="mb-2 text-xs text-error">Install {label} and restart AgentVan to use this agent.</p>}
-          {missingSession && <button className={button + ' mb-2'} onClick={() => open('')}>Start a new chat</button>}
+          {!available(agent) && <p role="alert" className="mb-2 text-xs text-error">
+            {agent === 'gemini'
+              ? 'Gemini Chat is currently disabled or unavailable. Existing messages stay readable here.'
+              : `Install ${label} and restart AgentVan to use this agent.`}
+          </p>}
+          {chat?.agent === 'gemini' && chat.status === 'error' && !running && (
+            <div className="mb-2 flex flex-wrap items-center gap-2 rounded-lg border border-border bg-bg px-3 py-2 text-xs">
+              <span className="text-muted">Review your message, retry after fixing sign-in or model selection, or continue in a terminal.</span>
+              <div className="ml-auto flex flex-wrap items-center gap-2">
+                {failedGeminiPrompt && text.trim() !== failedGeminiPrompt.trim() && (
+                  <button type="button" className={button} disabled={locked} onClick={() => {
+                    shortcuts.reset();
+                    setText(failedGeminiPrompt);
+                    input.current?.focus();
+                  }}>Load failed prompt</button>
+                )}
+                {available('gemini') && (text.trim() || failedGeminiPrompt) && (
+                  <button type="button" className={primary} disabled={locked || disabled} onClick={() => {
+                    const retryText = text.trim() || failedGeminiPrompt;
+                    if (chat.sessionId) {
+                      void command({
+                        action: 'send',
+                        id: chat.id,
+                        previous: chat.turnId,
+                        turnId: crypto.randomUUID(),
+                        text: retryText,
+                        permission: 'deny-edits',
+                        ...(modelChanged ? { model: activeChoice.model } : {}),
+                      });
+                    } else {
+                      void command({
+                        action: 'create',
+                        agent: 'gemini',
+                        cwd: chat.cwd,
+                        model: activeChoice.model,
+                        permission: 'deny-edits',
+                        turnId: crypto.randomUUID(),
+                        text: retryText,
+                      });
+                    }
+                  }}>Retry</button>
+                )}
+                <button type="button" className={button} disabled={locked} onClick={() => useStore.getState().openLauncher({
+                  agent: 'gemini',
+                  cwd: chat.cwd,
+                  prompt: text.trim() || failedGeminiPrompt,
+                })}>Open terminal…</button>
+              </div>
+            </div>
+          )}
+          {missingSession && chat?.agent !== 'gemini' && <button className={button + ' mb-2'} onClick={() => open('')}>Start a new chat</button>}
           {chat && subagents.length > 0 && (
             <ChatSubagentBar
               subagents={subagents}
@@ -1136,12 +1205,16 @@ export function ChatView({
             ready={ready} insert={value => { shortcuts.reset(); setText(value); input.current?.focus(); }} start={submit} />}
           <div className={'relative rounded-2xl border bg-bg p-3 shadow-sm transition-colors focus-within:border-accent/70 focus-within:ring-3 focus-within:ring-accent/10 @min-[900px]/chat:p-4 ' + (dragging ? 'border-accent' : 'border-border')}
             onDragOver={e => {
-              if (e.dataTransfer.types.includes('Files')) { e.preventDefault(); setDragging(!locked); }
+              if (e.dataTransfer.types.includes('Files')) { e.preventDefault(); setDragging(!locked && !isGemini); }
             }}
             onDragLeave={e => { if (!e.currentTarget.contains(e.relatedTarget as Node)) setDragging(false); }}
             onDrop={e => {
               e.preventDefault();
               setDragging(false);
+              if (isGemini) {
+                setError('Attachments are not supported in Gemini Chat yet.');
+                return;
+              }
               if (!locked) {
                 shortcuts.reset();
                 void draft.add(e.dataTransfer);
@@ -1152,6 +1225,11 @@ export function ChatView({
               {window.agentvanDesktop?.pathForFile ? 'Drop files to attach or folders to insert their paths' : 'Drop files to attach'}
             </div>}
             <DraftFiles draft={draft} disabled={locked} />
+            {isGemini && draft.files.length > 0 && (
+              <p role="alert" className="mb-2 text-xs text-attention">
+                Attachments are not supported in Gemini Chat yet. Remove attached files or switch agents to send them.
+              </p>
+            )}
             {shortcuts.menu}
             <textarea ref={input} {...shortcuts.slashProps} rows={3} maxLength={64000} aria-label={'Message ' + (agent === 'claude-code' ? 'Claude' : label)} placeholder={running ? 'Queue a follow-up with Enter…' : 'Ask ' + label + ' anything or type / for commands…'}
               title="/ for slash commands · @ to reference a project file · ↑ in an empty draft to recall previous prompts"
@@ -1159,6 +1237,10 @@ export function ChatView({
               onPaste={e => {
                 if (!e.clipboardData.files.length) return;
                 e.preventDefault();
+                if (isGemini) {
+                  setError('Attachments are not supported in Gemini Chat yet.');
+                  return;
+                }
                 if (!locked) {
                   shortcuts.reset();
                   void draft.add(e.clipboardData);
@@ -1174,7 +1256,7 @@ export function ChatView({
                 }
               }} />
             <div className="flex items-center gap-1.5">
-              <AttachButton draft={draft} disabled={locked} />
+              {!isGemini && <AttachButton draft={draft} disabled={locked} />}
               {!id ? <ModelPicker triggerRef={modelTrigger} agent={agent} models={models} value={activeChoice} change={setChoice} disabled={modelDisabled}
                 available={available} missing={kind => kind !== 'claude-code' && !installed ? '(restart required)' : '(not installed)'}
                 selectAgent={kind => {
@@ -1234,18 +1316,20 @@ export function ChatView({
           <div className="mt-1.5 flex flex-wrap items-center justify-between gap-1">
             <CheckoutPicker cwd={chat?.cwd ?? cwd.trim()} change={id || origin ? undefined : setCwd} browse={() => void pick()} disabled={locked} />
             <div className="ml-auto flex shrink-0 items-center">
-              <ChatTools ref={toolsSelect} agent={agent} value={toolProfile} readOnly={permission === 'deny-edits'}
+              {!isGemini && <ChatTools ref={toolsSelect} agent={agent} value={toolProfile} readOnly={permission === 'deny-edits'}
                 change={value => setTools({ turnId: chat?.turnId, key: project.key, value })}
+                disabled={locked || !!waiting} />}
+              <PermissionPicker ref={permissionSelect} supervisedCapable={supervisedCapable} planCapable={agent === 'claude-code'} readOnlyOnly={isGemini} value={permission} change={value => setMode({ turnId: chat?.turnId, value, key: project.key })}
                 disabled={locked || !!waiting} />
-              <PermissionPicker ref={permissionSelect} supervisedCapable={supervisedCapable} planCapable={agent === 'claude-code'} value={permission} change={value => setMode({ turnId: chat?.turnId, value, key: project.key })}
-                disabled={locked || !!waiting} />
-              <ProjectPermissions key={project.key} project={project} disabled={locked || (!!id && !online)} />
+              {!isGemini && <ProjectPermissions key={project.key} project={project} disabled={locked || (!!id && !online)} />}
             </div>
           </div>
           <p className="mt-1 px-2 text-[11px] text-muted">
-            {restriction ? 'Phone · With Allow Continue, use “Continue with safe permissions” after this turn to switch to ' +
-              (agent === 'codex' ? 'Local' : 'Files') + ' tools and Ask before edits.'
-              : 'Phone · Replies supported with folder sharing and Allow Continue.'}
+            {isGemini
+              ? 'Desktop and web · Read-only text chat. Mobile control and attachments are not enabled for Gemini yet.'
+              : restriction ? 'Phone · With Allow Continue, use “Continue with safe permissions” after this turn to switch to ' +
+                (agent === 'codex' ? 'Local' : 'Files') + ' tools and Ask before edits.'
+                : 'Phone · Replies supported with folder sharing and Allow Continue.'}
           </p>
           {!id && project.error && !override && <p role="alert" className="px-2 text-xs text-error">{project.error}
             <button className="ml-2 underline" onClick={() => void project.update()}>Retry</button></p>}

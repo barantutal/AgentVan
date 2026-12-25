@@ -355,7 +355,7 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
 
   app.get<{ Querystring: { agent?: string } }>('/api/chat-commands', async (req) => {
     const agent = req.query.agent;
-    if (!deps.chats || (agent !== 'claude-code' && agent !== 'codex' && agent !== 'antigravity')) return [];
+    if (!deps.chats || (agent !== 'claude-code' && agent !== 'codex' && agent !== 'antigravity' && agent !== 'gemini')) return [];
     return deps.chats.commandsFor(undefined, agent);
   });
 
@@ -504,6 +504,7 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
   app.post<{ Body: HandoffGit & { cwd: string; agent: ChatAgent; projectId: string } }>(
     '/api/handoff-git', async (req, reply) => {
       const { cwd, agent, projectId } = req.body ?? {};
+      if (agent === 'gemini') return reply.code(409).send({ error: 'Handoff into Gemini Chat is not supported yet.' });
       const authorized = () => !!projectId && !reply.raw.destroyed &&
         deps.chats?.preferences({ action: 'read', cwd, agent }).projectId === projectId;
       try {

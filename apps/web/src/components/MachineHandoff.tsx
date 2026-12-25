@@ -59,7 +59,7 @@ export function MachineHandoff({ source, machines, states, cancel, opened }: Pro
   const [target, choose] = useState('');
   const [options, setOptions] = useState<PhoneChatOptions>();
   const [project, setProject] = useState('');
-  const [agent, select] = useState<ChatAgent>(source.chat.agent);
+  const [agent, select] = useState<ChatAgent>(source.chat.agent === 'gemini' ? 'claude-code' : source.chat.agent);
   const [model, setModel] = useState('');
   const [localProject, pin] = useState<{ path: string; id: string }>();
   const [busy, setBusy] = useState(false);
@@ -71,7 +71,7 @@ export function MachineHandoff({ source, machines, states, cancel, opened }: Pro
   const [error, setError] = useState('');
   const [attempt, retry] = useState(0);
   const [turnId] = useState(() => crypto.randomUUID());
-  const localAgents = useStore(s => s.chatAgents);
+  const localAgents: ChatAgent[] | undefined = useStore(s => s.chatAgents)?.filter((a): a is ChatAgent => a !== 'gemini');
   const connected = useStore(s => s.connected);
   const localChat = useStore(s => s.chats[source.chat.id]);
   const local = target === 'local';
@@ -173,7 +173,9 @@ export function MachineHandoff({ source, machines, states, cancel, opened }: Pro
     clearDiff();
     setProject('');
     pin(undefined);
-    select(localAgents?.includes(source.chat.agent) ? source.chat.agent : localAgents?.[0] ?? source.chat.agent);
+    select(source.chat.agent !== 'gemini' && localAgents?.includes(source.chat.agent)
+      ? source.chat.agent
+      : localAgents?.[0] ?? 'claude-code');
     setModel('');
     choose(id);
   }
@@ -230,7 +232,7 @@ export function MachineHandoff({ source, machines, states, cancel, opened }: Pro
     } finally { setBusy(false); }
   }
 
-  const choices = local ? localAgents ?? [] : options?.agents.map(a => a.agent) ?? [];
+  const choices = local ? localAgents ?? [] : (options?.agents.map(a => a.agent) ?? []).filter(a => a !== 'gemini');
   const modelChoices = local ? models : options?.agents.find(a => a.agent === agent)?.models ?? [];
   const localSplit = local ? splitModelChoices(models) : undefined;
   const localDefault = local ? defaultModelChoice(models) : undefined;

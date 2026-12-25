@@ -129,6 +129,36 @@ test('alternativeAgents excludes the source agent and respects surface capabilit
     { agent: 'claude-code', label: 'Claude Code', surface: 'terminal' },
     { agent: 'gemini', label: 'Google Gemini', surface: 'terminal' },
   ]);
+
+  // Even when Gemini Chat is enabled, handoff into Gemini remains terminal-only for v1
+  const withGeminiChat = alternativeAgents('claude-code', 'chat', {
+    chatAgents: ['claude-code', 'codex', 'antigravity', 'gemini'],
+    agentStatuses: [
+      { kind: 'claude-code', installed: true },
+      { kind: 'codex', installed: true },
+      { kind: 'antigravity', installed: true },
+      { kind: 'gemini', installed: true },
+    ],
+  });
+  assert.deepEqual(withGeminiChat.find(o => o.agent === 'gemini'), {
+    agent: 'gemini',
+    label: 'Google Gemini (terminal)',
+    surface: 'terminal',
+  });
+
+  // Handoff out of Gemini Chat offers installed Chat providers
+  const fromGemini = alternativeAgents('gemini', 'chat', {
+    chatAgents: ['claude-code', 'codex', 'gemini'],
+    agentStatuses: [
+      { kind: 'claude-code', installed: true },
+      { kind: 'codex', installed: true },
+      { kind: 'gemini', installed: true },
+    ],
+  });
+  assert.deepEqual(fromGemini, [
+    { agent: 'claude-code', label: 'Claude Code', surface: 'chat' },
+    { agent: 'codex', label: 'OpenAI Codex', surface: 'chat' },
+  ]);
 });
 
 test('handoffChecklist, provenance and coverage handle truthful local, stale and legacy packages', () => {

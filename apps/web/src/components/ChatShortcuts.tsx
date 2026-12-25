@@ -62,7 +62,7 @@ export function useChatShortcuts(cwd: string, turns: ChatTurn[] | undefined, inp
       if (!cmd.unavailable) run(cmd.name, rest);
       return;
     }
-    if (agent !== 'antigravity' && cmd.name === 'usage-limits') return limits(rest);
+    if (agent !== 'antigravity' && agent !== 'gemini' && cmd.name === 'usage-limits') return limits(rest);
     const prefix = '/' + cmd.name + ' ';
     const next = prefix + rest;
     if (next.length > 64000) return;

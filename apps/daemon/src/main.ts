@@ -2,6 +2,7 @@ import { antigravityChat } from './adapters/antigravity/chat.ts';
 import { ActivityService } from './activity.ts';
 import { codexChat } from './adapters/codex/chat.ts';
 import { claudeChat } from './adapters/claude-code/chat.ts';
+import { geminiChat } from './adapters/gemini/chat.ts';
 import { sessionSource } from './chat/source.ts';
 import { ChatService } from './chat/service.ts';
 import { ChatUploads } from './chat/uploads.ts';
@@ -201,6 +202,13 @@ async function main() {
     'claude-code': detected.bin ? claudeChat(detected.bin) : undefined,
     codex: detectedCodex.bin ? codexChat(detectedCodex.bin) : undefined,
     antigravity: detectedAntigravity.bin ? antigravityChat(detectedAntigravity.bin) : undefined,
+    gemini: config.geminiChatEnabled && detectedGemini.bin
+      ? geminiChat({
+          bin: detectedGemini.bin,
+          settingsDir: config.home,
+          getApiKey: (cwd) => settings.resolveGeminiApiKey(cwd).key,
+        })
+      : undefined,
   }, (chat, request) => {
     store.emit('change', { type: 'chat', chat });
     if (request) notifier.chatRequest(chat, request);

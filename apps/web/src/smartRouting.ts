@@ -20,6 +20,7 @@ const SUPPORTED_PERMISSIONS: Readonly<Record<ChatAgent, ReadonlySet<ChatPermissi
   'claude-code': new Set<ChatPermission>(['deny-edits', 'plan', 'ask', 'accept-edits', 'auto']),
   codex: new Set<ChatPermission>(['deny-edits', 'ask', 'supervised', 'accept-edits', 'auto', 'full']),
   antigravity: new Set<ChatPermission>(['deny-edits', 'ask', 'supervised', 'accept-edits', 'auto', 'full']),
+  gemini: new Set<ChatPermission>(['deny-edits']),
 };
 
 export type ChatTaskClass = 'investigation' | 'implementation' | 'small-edit' | 'unclear';

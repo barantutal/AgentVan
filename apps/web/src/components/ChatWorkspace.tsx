@@ -184,7 +184,8 @@ function Handoff({
   preferredTarget?: ChatAgent;
 }) {
   const installed = useStore(s => s.chatAgents);
-  const targets = installed?.filter(a => a !== chat.agent) ?? [];
+  // Handoff into Gemini Chat is deferred for v1.
+  const targets = installed?.filter(a => a !== chat.agent && a !== 'gemini') ?? [];
   const [selected, select] = useState<ChatAgent | undefined>(preferredTarget);
   const [tools, setTools] = useState<ChatToolProfile>();
   const settings = antigravityHandoff(chat.permission, tools);

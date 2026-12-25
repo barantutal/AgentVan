@@ -34,9 +34,11 @@ export function ProjectPermissions({ project, disabled }: {
 }) {
   const { data, error, cwd, agent, busy, update } = project;
   const dialog = useRef<HTMLDialogElement>(null);
-  const label = agent === 'codex' ? 'Codex' : agent === 'antigravity' ? 'Antigravity' : 'Claude Code';
-  const options: ProjectMode[] = agent === 'codex' || agent === 'antigravity'
-    ? ['supervised', 'ask', 'deny-edits', 'accept-edits', 'auto'] : ['ask', 'plan', 'deny-edits', 'accept-edits', 'auto'];
+  const label = agent === 'codex' ? 'Codex' : agent === 'antigravity' ? 'Antigravity' : agent === 'gemini' ? 'Gemini' : 'Claude Code';
+  const options: ProjectMode[] = agent === 'gemini'
+    ? ['deny-edits']
+    : agent === 'codex' || agent === 'antigravity'
+      ? ['supervised', 'ask', 'deny-edits', 'accept-edits', 'auto'] : ['ask', 'plan', 'deny-edits', 'accept-edits', 'auto'];
   const [choice, setChoice] = useState<ProjectMode | ''>('');
   useEffect(() => { setChoice(data?.mode ?? ''); }, [data]);
   const btn = 'rounded-lg border border-border px-3 py-2 text-xs font-medium hover:bg-raised disabled:opacity-50';

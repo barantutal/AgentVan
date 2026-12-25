@@ -124,7 +124,7 @@ export function ChatTools({ ref, value, change, disabled, readOnly, agent }: {
   value: ChatToolProfile; change: (profile: ChatToolProfile) => void; disabled: boolean; readOnly: boolean;
 }) {
   const codex = agent === 'codex';
-  const label = codex ? 'Codex' : agent === 'antigravity' ? 'Antigravity' : 'Claude';
+  const label = codex ? 'Codex' : agent === 'antigravity' ? 'Antigravity' : agent === 'gemini' ? 'Gemini' : 'Claude';
   return <div className={control + ' shrink-0'} title={readOnly ? 'Read only limits tools to local inspection' : label + ' tools for this chat'}>
     <Icon name="terminal" size={14} />
     <span className="capitalize">{codex && value === 'files' ? 'Local' : value}</span>
@@ -149,26 +149,29 @@ export const modes: Record<ChatPermission, string> = {
   full: 'Full access',
 };
 
-export function PermissionPicker({ ref, value, change, disabled, supervisedCapable, planCapable }: {
+export function PermissionPicker({ ref, value, change, disabled, supervisedCapable, planCapable, readOnlyOnly }: {
   ref?: Ref<HTMLSelectElement>;
-  value: ChatPermission; change: (mode: ChatPermission) => void; disabled: boolean; supervisedCapable: boolean; planCapable?: boolean;
+  value: ChatPermission; change: (mode: ChatPermission) => void; disabled: boolean; supervisedCapable: boolean; planCapable?: boolean; readOnlyOnly?: boolean;
 }) {
 
-  const hint = supervisedCapable && value === 'ask' ? 'Only edits can be approved. Choose Supervised to review commands and extra access.'
+  const hint = readOnlyOnly ? 'Gemini Chat currently runs in Read only mode.'
+    : supervisedCapable && value === 'ask' ? 'Only edits can be approved. Choose Supervised to review commands and extra access.'
     : 'Permissions for the next message and follow-ups';
   return <div className={control + ' shrink-0'} title={hint}>
     <Icon name="shield" size={14} className="shrink-0" />
     <span>{modes[value]}</span>
-    <Icon name="chevron" size={11} className="rotate-90" />
-    <select ref={ref} aria-label="Permissions" className={select} disabled={disabled} value={value}
-      onChange={e => change(e.target.value as ChatPermission)}>
-      {supervisedCapable && <option value="supervised">{modes.supervised}</option>}
-      <option value="ask">{modes.ask}</option>
-      {planCapable && <option value="plan">{modes.plan}</option>}
-      <option value="deny-edits">{modes['deny-edits']}</option>
-      <option value="accept-edits">{modes['accept-edits']}</option>
-      <option value="auto">{modes.auto}</option>
-      {supervisedCapable && <option value="full">{modes.full} · one turn</option>}
-    </select>
+    {!readOnlyOnly && <>
+      <Icon name="chevron" size={11} className="rotate-90" />
+      <select ref={ref} aria-label="Permissions" className={select} disabled={disabled} value={value}
+        onChange={e => change(e.target.value as ChatPermission)}>
+        {supervisedCapable && <option value="supervised">{modes.supervised}</option>}
+        <option value="ask">{modes.ask}</option>
+        {planCapable && <option value="plan">{modes.plan}</option>}
+        <option value="deny-edits">{modes['deny-edits']}</option>
+        <option value="accept-edits">{modes['accept-edits']}</option>
+        <option value="auto">{modes.auto}</option>
+        {supervisedCapable && <option value="full">{modes.full} · one turn</option>}
+      </select>
+    </>}
   </div>;
 }

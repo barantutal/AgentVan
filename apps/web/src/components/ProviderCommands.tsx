@@ -8,7 +8,7 @@ export function useProviderCommands(agent: ChatAgent, cwd: string, profile: Chat
   existing: boolean, live?: ChatSlashCommand[]) {
   const key = JSON.stringify([agent, cwd, profile]);
   const [catalog, setCatalog] = useState<{ key: string; commands: ChatSlashCommand[]; failed?: boolean }>();
-  const lookup = open && !live?.length && (!!cwd || agent === 'antigravity');
+  const lookup = open && !live?.length && agent !== 'gemini' && (!!cwd || agent === 'antigravity');
   useEffect(() => {
     if (!lookup) return;
     let active = true;
@@ -27,6 +27,7 @@ export function useProviderCommands(agent: ChatAgent, cwd: string, profile: Chat
   const hint = lookup && !current ? 'Loading provider commands…' :
     lookup && current?.failed ? 'Provider commands unavailable' : undefined;
   const list = live?.length ? live : current?.commands;
+  if (agent === 'gemini') return { commands: [], hint: undefined };
   if (agent === 'antigravity') return { commands: list ?? [], hint };
   const native: ChatSlashCommand[] = [
     { name: 'goal', description: agent === 'codex' ? 'Set a goal, check it, pause, resume or clear it' : 'Set or check a goal',

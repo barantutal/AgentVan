@@ -1,6 +1,6 @@
 import type { HandoffTriggerKind, PhoneMessage, PhoneQuestion, TranscriptItem } from './index.ts';
 
-export type ChatAgent = 'claude-code' | 'codex' | 'antigravity';
+export type ChatAgent = 'claude-code' | 'codex' | 'antigravity' | 'gemini';
 export type ChatToolProfile = 'files' | 'core' | 'lean' | 'full';
 export type CodexChatProfile = Exclude<ChatToolProfile, 'files'>;
 export function codexAgentsEnabled(profile?: CodexChatProfile) {
@@ -206,7 +206,7 @@ export type NativeChatCommand =
 
 /** Only explicit leading tokens have command semantics. ACP owns its own syntax. */
 export function nativeChatCommand(agent: ChatAgent, text: string): NativeChatCommand | undefined {
-  if (agent === 'antigravity') return;
+  if (agent === 'antigravity' || agent === 'gemini') return;
   const token = /^\/(\S+)/.exec(text)?.[1];
   if (!token) return;
   const args = text.slice(token.length + 1).trim();

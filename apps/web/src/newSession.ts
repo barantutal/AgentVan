@@ -8,6 +8,7 @@ export function projectPermissionKey(cwd: string, agent: ChatAgent): string {
 
 export function switchedPermission(cwd: string, agent: ChatAgent, override?: ChatPermission) {
   if (!override) return;
+  if (agent === 'gemini') return override === 'deny-edits' ? { key: projectPermissionKey(cwd, agent), value: override } : undefined;
   if (agent === 'claude-code' && (override === 'supervised' || override === 'full')) return;
   if (agent !== 'claude-code' && override === 'plan') return;
   return { key: projectPermissionKey(cwd, agent), value: override };
@@ -21,13 +22,13 @@ export function needsNewChat(chat?: Pick<ChatSummary, 'status' | 'sessionId'> | 
 export function newChatAgent(settings?: Defaults | null, available?: readonly ChatAgent[]): ChatAgent | undefined {
   if (settings?.launchSurface !== 'chat') return;
   const agent = settings.launchAgent;
-  if (agent !== 'gemini' && available?.includes(agent)) return agent;
+  if (available?.includes(agent)) return agent;
 }
 
 /** The explicit Chat action remains available with a terminal default. */
 export function chatDefaults(settings?: Defaults | null, available?: readonly ChatAgent[]) {
   const preferred = settings?.launchAgent;
-  const agent = preferred && preferred !== 'gemini' && available?.includes(preferred)
+  const agent = preferred && available?.includes(preferred)
     ? preferred : available?.[0] ?? 'claude-code';
   return { agent, model: agent === 'claude-code' ? settings?.launchModel ?? '' : '' };
 }

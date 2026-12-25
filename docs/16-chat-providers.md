@@ -122,6 +122,10 @@ Each request has a ten-minute deadline. Blocking requests appear before asynchro
 
 Questions and approvals appear at the top of **Chats**. Attention notifications follow the existing settings. Clicking a panel notification opens the local chat. Native fallback delivery depends on the desktop environment. A timeout, stop or daemon restart invalidates the outstanding decision. Check the working tree before resuming with a new prompt. If the provider never created a thread or cannot restore it, start a new chat. An interrupted turn may lose partial text since its last checkpoint.
 
+## Gemini Chat (opt-in preview)
+
+Native Gemini Chat (`gemini --acp`) is implemented behind the opt-in `AGENTVAN_GEMINI_CHAT=1` daemon switch and remains off by default until live login, continuity and tool-boundary checks pass with a working Gemini CLI OAuth login or Gemini Developer API key. When enabled, desktop and web chats run in **Read only** (`deny-edits`) mode with an AgentVan-managed policy TOML (`--policy` / `--admin-policy`), `--extensions none`, and `--allowed-mcp-server-names __agentvan_none__` so file writes, shell commands, web requests, MCP servers and external tools are blocked before execution. Requested models are verified against the live ACP session before sending; attachments, reasoning effort, tool profiles, native commands, steering, subagents, handoff into Gemini and mobile/remote controls remain disabled. Disabling the switch leaves existing Gemini chats readable while blocking new turns. See [23 — Gemini Native Chat](23-gemini-native-chat.md) for the full rollout plan.
+
 ## Verification
 
 Run `npm run check` for the [protocol](../apps/daemon/src/adapters/codex/chat.test.ts), [controller](../apps/daemon/src/chat/service.test.ts) and [notification](../apps/daemon/src/notifier.test.ts) tests alongside the existing suite. Run the [live preview checks](15-chat-preview.md#verification) on disposable projects with both providers. Live checks consume quota.
