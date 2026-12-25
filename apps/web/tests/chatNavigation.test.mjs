@@ -44,6 +44,14 @@ test('Chats remembers the last selection across views and explicit New chat open
   assert.equal(active().id, '');
 });
 
+test('returning from Memory restores the exact unsent pane', () => {
+  const draft = newChatPane('/project', 'seed');
+  activate(draft);
+  showSidebar('memory');
+  showSidebar('chat');
+  assert.equal(active(), draft);
+});
+
 test('archived and missing chats open a fresh composer on return and reload', () => {
   for (const chats of [[{ ...first, archived: true }, second], [second]]) {
     snapshot([first, second]);

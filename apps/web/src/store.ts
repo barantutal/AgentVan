@@ -21,6 +21,7 @@ import {
   type TerminalDTO,
 } from '@agentvan/shared';
 import { create } from 'zustand';
+import { pruneQuestions } from './desktopDrafts.ts';
 import { ApiError, api, wsUrl } from './api.ts';
 import { activeAgentTabs } from './sessionSwitching.ts';
 import { newChatAgent } from './newSession.ts';
@@ -573,6 +574,9 @@ export const useStore = create<State>((set, get) => ({
   },
   activate(active) {
     const state = get();
+    if (active?.kind === 'chat' && !active.id && !active.sourceId && !active.draftKey) {
+      active = newChatPane(active.cwd, active.initialPrompt);
+    }
     if (state.active?.kind === 'chat' && (active?.kind === 'memory' || active?.kind === 'session' || active?.kind === 'code' || active?.kind === 'routes')) {
       set({ active, stash: state.active });
       return;
@@ -677,7 +681,8 @@ export const useStore = create<State>((set, get) => ({
     }
     if (view === 'chat') {
       setSidebarOpen(true);
-      set({ active: reopenChat(state.chats, state.lastChatId), stash: active?.kind === 'terminal' ? active : null });
+      const draft = stash?.kind === 'chat' && !stash.id && (!stash.sourceId || state.sessions[stash.sourceId]) ? stash : null;
+      set({ active: draft ?? reopenChat(state.chats, state.lastChatId), stash: active?.kind === 'terminal' ? active : null });
       return;
     }
     if (view === 'terminals') {
@@ -1004,7 +1009,7 @@ function applySnapshot(snapshot: StateSnapshot) {
     if (active?.kind === 'chat' && active.id && !chats[active.id]) active = newChatPane();
     const sourceId = active?.kind === 'chat' && active.sourceId;
     if (sourceId && (removedHistory.has(sourceId) || !snapshot.sessions.some(s => s.id === sourceId))) {
-      active = { kind: 'chat', id: '' };
+      active = newChatPane();
     }
     if (active?.kind === 'terminal' && !terminals[active.id]) active = null;
     if (!active) {
@@ -1056,6 +1061,7 @@ function applySnapshot(snapshot: StateSnapshot) {
 function applyMessage(message: ServerMessage) {
   switch (message.type) {
     case 'chat':
+      pruneQuestions(message.chat.id, message.chat.turnId, message.chat.status === 'approval');
       useStore.setState(state => ({ chats: { ...state.chats, [message.chat.id]: message.chat } }));
       return;
     case 'snapshot':

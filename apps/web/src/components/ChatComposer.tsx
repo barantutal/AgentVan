@@ -3,7 +3,7 @@ import {
   CHAT_FILE_LIMIT, type ChatAgent, type ChatCheckout, type ChatPermission, type ChatToolProfile,
 } from '@agentvan/shared';
 import { payload, type DraftFile } from './AnswerFiles.tsx';
-import { useChatDraft } from '../chatDrafts.ts';
+import type { ChatDraft } from '../chatDrafts.ts';
 import {
   formatAttachmentSize,
   isPathMismatch,
@@ -24,9 +24,11 @@ export interface PendingNameMismatch {
   prepared: { inline: DraftFile[]; uploads: StagedDraftUpload[] };
 }
 
-export function useAttachments(setError: (message: string) => void, id: string, allowLargeText: boolean) {
-  const draft = useChatDraft(id);
-  const { files, uploads, setFiles, setUploads } = draft;
+export function useAttachments(setError: (message: string) => void, content: ChatDraft, setDraft: (next: ChatDraft) => void, allowLargeText: boolean) {
+  const draft = { ...content, setDraft, setText: (text: string) => setDraft({ ...content, text }) };
+  const { files, uploads = [] } = draft;
+  const setFiles = (files: DraftFile[]) => setDraft({ ...content, files });
+  const setUploads = (uploads: StagedDraftUpload[]) => setDraft({ ...content, uploads });
   const [reading, setReading] = useState(false);
   const picker = useRef<HTMLInputElement>(null);
   const hintPicker = useRef<HTMLInputElement>(null);
