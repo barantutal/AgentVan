@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { EventEmitter } from 'node:events';
 import {
-  canArchiveChat, CHAT_FILE_LIMIT, codexAgentsEnabled, HANDOFF_BUDGETS, nativeChatCommand, phoneChatRestriction, phoneChatText, type ChatArchiveRequest,
+  canArchiveChat, CHAT_FILE_LIMIT, codexAgentsEnabled, defaultChatPermission, HANDOFF_BUDGETS, nativeChatCommand, phoneChatRestriction, phoneChatText, type ChatArchiveRequest,
   EFFORT_CHOICES, MODEL_CHOICES, type ChatAgent, type ChatChanges, type ChatFileInfo, type ChatPreferenceRequest, type ChatCommand, type ChatFrame, type ChatRequest,
   type ChatSlashCommand, type ChatStatus, type ChatSubagent, type ChatSubagentStatus, type ChatSubagentTranscript, type ChatSummary, type ChatTurn, type ChatUploadResponse, type EpisodeDTO, type HandoffDestination, type HandoffMode, type HandoffTriggerKind, type TranscriptItem,
 } from '@agentvan/shared';
@@ -18,6 +18,7 @@ import type { DB } from '../db.ts';
 import { addUsage } from '../daily-usage.ts';
 import { filesInProject } from './paths.ts';
 import { defaultMode, preferences, projectIdentity, projectRule, remember, remembered } from './preferences.ts';
+import { readChatGlobalDefaults } from '../settings.ts';
 import { AnswerFiles, resolveAnswers } from './questions.ts';
 import { checkout, fileDiff } from './changes.ts';
 import { exportGit } from './handoffGit.ts';
@@ -1438,7 +1439,11 @@ export class ChatService {
       let from: ChatSummary['from'];
       const project = projectIdentity(cwd, agent);
       if (cmd.projectId !== undefined && cmd.projectId !== project) throw new ChatError('The project folder changed. Select it again.');
-      let permission = cmd.permission ?? defaultMode(this.db, project, agent) ?? (agent === 'gemini' ? 'deny-edits' : agent === 'claude-code' ? 'ask' : 'supervised');
+      let permission = cmd.permission ?? (
+        phoneGrant || portable
+          ? 'ask'
+          : defaultMode(this.db, project, agent) ?? defaultChatPermission(agent, readChatGlobalDefaults(this.db))
+      );
       if (cmd.from !== undefined) {
         if (typeof cmd.from?.id !== 'string') throw new ChatError(stale);
         const source = this.get(cmd.from.id);

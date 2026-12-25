@@ -118,23 +118,39 @@ export function CheckoutPicker({ cwd, change, browse, disabled }: {
   </div>;
 }
 
+export function toolProfileShortLabel(agent: ChatAgent, profile: ChatToolProfile): string {
+  if (agent === 'codex' && profile === 'files') return 'Local';
+  return profile[0]!.toUpperCase() + profile.slice(1);
+}
+
+export function toolProfileOptions(agent: ChatAgent): ReadonlyArray<{ value: ChatToolProfile; label: string }> {
+  const codex = agent === 'codex';
+  return [
+    { value: 'files', label: codex ? 'Local · Files and shell' : 'Files · Files and questions' },
+    { value: 'core', label: 'Core · Files, shell and web search' },
+    { value: 'lean', label: `Lean · Core plus subagents${agent === 'claude-code' ? ' and Chrome' : ''}` },
+    {
+      value: 'full',
+      label: `Full · Lean plus ${codex ? 'browser, apps, plugins and MCP' : agent === 'antigravity' ? 'skills, rules and configured MCP servers' : 'configured MCP servers'}`,
+    },
+  ];
+}
+
 export function ChatTools({ ref, value, change, disabled, readOnly, agent }: {
   ref?: Ref<HTMLSelectElement>;
   agent: ChatAgent;
   value: ChatToolProfile; change: (profile: ChatToolProfile) => void; disabled: boolean; readOnly: boolean;
 }) {
-  const codex = agent === 'codex';
-  const label = codex ? 'Codex' : agent === 'antigravity' ? 'Antigravity' : agent === 'gemini' ? 'Gemini' : 'Claude';
+  const label = agent === 'codex' ? 'Codex' : agent === 'antigravity' ? 'Antigravity' : agent === 'gemini' ? 'Gemini' : 'Claude';
   return <div className={control + ' shrink-0'} title={readOnly ? 'Read only limits tools to local inspection' : label + ' tools for this chat'}>
     <Icon name="terminal" size={14} />
-    <span className="capitalize">{codex && value === 'files' ? 'Local' : value}</span>
+    <span>{toolProfileShortLabel(agent, value)}</span>
     <Icon name="chevron" size={11} className="rotate-90" />
     <select ref={ref} aria-label={label + ' tool profile'} className={select} disabled={disabled || readOnly} value={value}
       onChange={e => change(e.target.value as ChatToolProfile)}>
-      <option value="files">{codex ? 'Local · Files and shell' : 'Files · Files and questions'}</option>
-      <option value="core">Core · Files, shell and web search</option>
-      <option value="lean">Lean · Core plus subagents{agent === 'claude-code' && ' and Chrome'}</option>
-      <option value="full">Full · Lean plus {codex ? 'browser, apps, plugins and MCP' : agent === 'antigravity' ? 'skills, rules and configured MCP servers' : 'configured MCP servers'}</option>
+      {toolProfileOptions(agent).map(option => (
+        <option key={option.value} value={option.value}>{option.label}</option>
+      ))}
     </select>
   </div>;
 }

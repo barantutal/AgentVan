@@ -280,6 +280,15 @@ const MIGRATIONS: string[] = [
   BEGIN
     INSERT OR IGNORE INTO chat_previous_sessions VALUES (json_extract(OLD.summary, '$.sessionId'), NEW.id);
   END;`,
+  `CREATE TABLE chat_defaults_v2 (
+    project TEXT PRIMARY KEY,
+    mode TEXT,
+    tool_profile TEXT
+  );
+  INSERT INTO chat_defaults_v2 (project, mode)
+    SELECT project, mode FROM chat_defaults;
+  DROP TABLE chat_defaults;
+  ALTER TABLE chat_defaults_v2 RENAME TO chat_defaults;`,
 ];
 
 // Only index fields visible on the summary card. A damaged cache entry must not prevent startup.

@@ -160,7 +160,7 @@ export * from './handoffPolicy.ts';
 export * from './markdown.ts';
 export * from './search.ts';
 export * from './textSelect.ts';
-import type { ChatAgent, ChatFileInfo, PhoneChatRequest, ChatSummary } from './chat.ts';
+import type { ChatAgent, ChatFileInfo, ChatGlobalDefaults, ChatGlobalDefaultsPatch, PhoneChatRequest, ChatSummary } from './chat.ts';
 
 export interface StateSnapshot {
   settings?: SettingsDTO;
@@ -315,6 +315,8 @@ export interface SettingsDTO {
   launchProfile: Exclude<LaunchProfile, 'custom'>;
   /** Codex display mode preselected in the launcher */
   launchCodexDisplayMode: CodexDisplayMode;
+  /** Global default permission mode and tool profile for new desktop/web chats, per agent */
+  chatDefaults: ChatGlobalDefaults;
   /** Masked preview of the active Gemini API key (e.g. "AIza…9aBc"), or null */
   geminiApiKeyMasked: string | null;
   /** Where the active Gemini API key comes from */
@@ -322,9 +324,11 @@ export interface SettingsDTO {
 }
 
 export interface SettingsUpdateRequest
-  extends Partial<Omit<SettingsDTO, 'geminiApiKeyMasked' | 'geminiApiKeySource'>> {
+  extends Partial<Omit<SettingsDTO, 'geminiApiKeyMasked' | 'geminiApiKeySource' | 'chatDefaults'>> {
   /** Non-empty string saves a key in AgentVan settings; empty string clears the saved key */
   geminiApiKey?: string;
+  /** Partial per-agent updates to global chat permission and tool defaults */
+  chatDefaults?: ChatGlobalDefaultsPatch;
 }
 
 // --- external session monitoring ---
