@@ -10,6 +10,34 @@ function guarded() {
   return blocked;
 }
 
+test('upload locks edits and late success cannot clear a newer draft', () => {
+  const composer = desktopComposer({ kind: 'chat', id: 'lock-test' }, 'claude-code', '');
+  const sent = { text: 'original', files: [] };
+  const next = { text: 'updated', files: [] };
+  composer.state.setState({ content: sent, uploading: true });
+  composer.edit(sent, next);
+  assert.equal(composer.state.getState().content, sent);
+  composer.state.setState({ uploading: false });
+  composer.edit(sent, next);
+  assert.equal(composer.finishSend(sent), false);
+  assert.equal(composer.state.getState().content, next);
+  assert.equal(composer.finishSend(next), true);
+  assert.equal(guarded(), false);
+});
+
+test('an upload-only draft survives navigation and guards closing until cleared', () => {
+  const pane = { draftKey: 'upload-only' };
+  const state = open(pane);
+  const upload = { name: 'report.csv', bytes: 200000, mime: 'text/csv', file: new File(['data'], 'report.csv') };
+  state.setState({ content: { text: '', files: [], uploads: [upload] }, uploading: true });
+  assert.equal(open(pane).getState().uploading, true);
+  state.setState({ uploading: false });
+  assert.equal(open(pane).getState().content.uploads[0], upload);
+  assert.equal(guarded(), true);
+  state.setState({ content: { text: '', files: [] } });
+  assert.equal(guarded(), false);
+});
+
 test('independent new chats and session drafts restore edits, attachments and routing', () => {
   const first = { draftKey: 'one', initialPrompt: 'seed' };
   const source = { sourceId: 'one' };

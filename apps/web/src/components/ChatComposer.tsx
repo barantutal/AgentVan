@@ -2,17 +2,38 @@ import { type Ref, useEffect, useRef, useState } from 'react';
 import {
   CHAT_FILE_LIMIT, type ChatAgent, type ChatCheckout, type ChatPermission, type ChatToolProfile,
 } from '@agentvan/shared';
-import { payload, readFiles } from './AnswerFiles.tsx';
+import { payload, type DraftFile } from './AnswerFiles.tsx';
 import type { ChatDraft } from '../chatDrafts.ts';
+import {
+  formatAttachmentSize,
+  isPathMismatch,
+  replacePathWithAttachmentLabel,
+  validateAndPartitionChatFiles,
+  type ExternalPathHint,
+  type StagedDraftUpload,
+  type UploadProgress,
+} from '../chatExternalFiles.ts';
 import { chatDrop } from '../chatTools.ts';
 import { api } from '../api.ts';
 import { Icon } from './Icon.tsx';
 
-export function useAttachments(setError: (message: string) => void, content: ChatDraft, setDraft: (next: ChatDraft) => void) {
+export interface PendingNameMismatch {
+  hint: ExternalPathHint;
+  selectedName: string;
+  bytes: number;
+  prepared: { inline: DraftFile[]; uploads: StagedDraftUpload[] };
+}
+
+export function useAttachments(setError: (message: string) => void, content: ChatDraft, setDraft: (next: ChatDraft) => void, allowLargeText: boolean) {
   const draft = { ...content, setDraft, setText: (text: string) => setDraft({ ...content, text }) };
-  const { files } = draft;
+  const { files, uploads = [] } = draft;
+  const setFiles = (files: DraftFile[]) => setDraft({ ...content, files });
+  const setUploads = (uploads: StagedDraftUpload[]) => setDraft({ ...content, uploads });
   const [reading, setReading] = useState(false);
   const picker = useRef<HTMLInputElement>(null);
+  const hintPicker = useRef<HTMLInputElement>(null);
+  const totalCount = files.length + uploads.length;
+
   async function add(source: FileList | DataTransfer) {
     if (reading) return;
     setReading(true);
@@ -20,51 +41,236 @@ export function useAttachments(setError: (message: string) => void, content: Cha
     try {
       const incoming = 'items' in source
         ? chatDrop(source, draft.text, window.agentvanDesktop?.pathForFile)
-        : { text: draft.text, files: source };
+        : { text: draft.text, files: Array.from(source) };
       if (incoming.files.length) {
-        const added = await readFiles(files, incoming.files);
-        draft.setDraft({ text: incoming.text, files: [...files, ...added] });
+        const added = await validateAndPartitionChatFiles(files, uploads, incoming.files, { allowLargeText });
+        draft.setDraft({
+          text: incoming.text,
+          files: [...files, ...added.inline],
+          uploads: [...uploads, ...added.uploads],
+        });
       } else if (incoming.text !== draft.text) draft.setText(incoming.text);
     } catch (e) { setError(e instanceof Error ? e.message : 'Could not read the selected file.'); }
     finally { setReading(false); }
   }
-  return { ...draft, reading, picker, add,
-    remove: (index: number) => { setDraft({ ...content, files: files.filter((_, i) => i !== index) }); setError(''); },
-    payload: payload(files) };
+
+  async function pickForHint(file: File, hint: ExternalPathHint): Promise<{ mismatch?: PendingNameMismatch; attached?: boolean }> {
+    if (reading) return {};
+    setReading(true);
+    setError('');
+    try {
+      const prepared = await validateAndPartitionChatFiles(files, uploads, [file], { allowLargeText });
+      if (isPathMismatch(hint.expectedName, file.name)) {
+        return {
+          mismatch: {
+            hint,
+            selectedName: file.name,
+            bytes: file.size,
+            prepared,
+          },
+        };
+      }
+      draft.setDraft({
+        text: replacePathWithAttachmentLabel(draft.text, hint, file.name),
+        files: [...files, ...prepared.inline],
+        uploads: [...uploads, ...prepared.uploads],
+      });
+      return { attached: true };
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Could not read the selected file.');
+      return {};
+    } finally {
+      setReading(false);
+    }
+  }
+
+  function confirmMismatch(pending: PendingNameMismatch) {
+    draft.setDraft({
+      text: replacePathWithAttachmentLabel(draft.text, pending.hint, pending.selectedName),
+      files: [...files, ...pending.prepared.inline],
+      uploads: [...uploads, ...pending.prepared.uploads],
+    });
+    setError('');
+  }
+
+  return {
+    ...draft,
+    uploads,
+    totalCount,
+    hasFiles: totalCount > 0,
+    hasUploads: uploads.length > 0,
+    reading,
+    picker,
+    hintPicker,
+    add,
+    pickForHint,
+    confirmMismatch,
+    remove: (index: number) => { setFiles(files.filter((_, i) => i !== index)); setError(''); },
+    removeUpload: (index: number) => { setUploads(uploads.filter((_, i) => i !== index)); setError(''); },
+    clearUploads: () => { setUploads([]); setError(''); },
+    payload: payload(files),
+  };
 }
 
-type Files = { draft: ReturnType<typeof useAttachments>; disabled: boolean };
+type Files = { draft: ReturnType<typeof useAttachments>; disabled: boolean; allowLargeText?: boolean };
 
-export function AttachButton({ draft, disabled }: Files) {
+export function AttachButton({ draft, disabled, allowLargeText }: Files) {
+  const title = allowLargeText
+    ? 'Attach images (up to 4 MiB) or UTF-8 text files (up to 20 MiB) · Up to 4 files'
+    : 'Attach images or text files · Up to 4 files, 4 MiB total';
   return <>
     <input hidden ref={draft.picker} multiple type="file" disabled={disabled || draft.reading}
       onChange={e => {
         if (e.currentTarget.files) void draft.add(e.currentTarget.files);
         e.currentTarget.value = '';
       }} />
-    <button type="button" aria-label="Attach files" title="Attach images or text files · Up to 4 files, 4 MiB total"
+    <button type="button" aria-label="Attach files" title={title}
       className="flex size-8 shrink-0 items-center justify-center rounded-lg text-muted hover:bg-raised hover:text-text disabled:opacity-40"
-      disabled={disabled || draft.reading || draft.files.length >= CHAT_FILE_LIMIT} onClick={() => draft.picker.current?.click()}>
+      disabled={disabled || draft.reading || draft.totalCount >= CHAT_FILE_LIMIT} onClick={() => draft.picker.current?.click()}>
       <Icon name="paperclip" size={18} />
     </button>
   </>;
 }
 
 export function DraftFiles({ draft, disabled }: Files) {
-  if (!draft.files.length && !draft.reading) return null;
+  if (!draft.hasFiles && !draft.reading) return null;
   return <div className="mb-3 flex flex-wrap items-center gap-2 text-xs text-muted">
     {draft.files.map((f, i) => (
-      <div key={i} className="flex min-w-0 max-w-full items-center gap-2 rounded-lg border border-border bg-panel p-1 pr-2">
+      <div key={'inline-' + i} className="flex min-w-0 max-w-full items-center gap-2 rounded-lg border border-border bg-panel p-1 pr-2">
         {f.image ? <img src={'data:' + f.image + ';base64,' + f.data} alt="" className="size-9 rounded object-cover" />
           : <Icon name="paperclip" size={15} className="ml-1 shrink-0" />}
-        <span className="max-w-36 truncate text-text" title={f.name}>{f.name}</span>
-        <span className="shrink-0 text-[11px]">{Math.ceil(f.bytes / 1024)} KiB</span>
+        <span className="max-w-44 truncate text-text" title={f.name}>{f.name}</span>
+        <span className="shrink-0 text-[11px]">{formatAttachmentSize(f.bytes)}</span>
         <button type="button" disabled={disabled || draft.reading} aria-label={'Remove ' + f.name} onClick={() => draft.remove(i)}
+          className="rounded p-1 hover:bg-raised hover:text-text"><Icon name="close" size={13} /></button>
+      </div>
+    ))}
+    {draft.uploads.map((f, i) => (
+      <div key={'upload-' + i} className="flex min-w-0 max-w-full items-center gap-2 rounded-lg border border-accent/40 bg-panel p-1 pr-2">
+        <Icon name="paperclip" size={15} className="ml-1 shrink-0 text-accent" />
+        <span className="max-w-44 truncate text-text" title={f.name}>{f.name}</span>
+        <span className="shrink-0 text-[11px]">{formatAttachmentSize(f.bytes)}</span>
+        <span className="shrink-0 rounded bg-raised px-1.5 py-0.5 text-[10px] text-accent">Private copy</span>
+        <button type="button" disabled={disabled || draft.reading} aria-label={'Remove ' + f.name} onClick={() => draft.removeUpload(i)}
           className="rounded p-1 hover:bg-raised hover:text-text"><Icon name="close" size={13} /></button>
       </div>
     ))}
     {draft.reading && <span>Reading files…</span>}
   </div>;
+}
+
+export function ExternalPathHintBanner({
+  hint,
+  onSendPrompt,
+  disabled,
+  onAttach,
+  onSendAsText,
+  onCancel,
+}: {
+  hint: ExternalPathHint;
+  onSendPrompt?: boolean;
+  disabled: boolean;
+  onAttach: () => void;
+  onSendAsText: () => void;
+  onCancel: () => void;
+}) {
+  return (
+    <div role="region" aria-label="External file path detected" className="mb-3 rounded-xl border border-accent/40 bg-panel px-3 py-2.5 text-xs">
+      <div className="flex flex-wrap items-start justify-between gap-2">
+        <div className="min-w-0 flex-1 space-y-1">
+          <p className="font-medium text-text">
+            Attach external file <span className="font-mono text-accent">{hint.expectedName}</span>?
+          </p>
+          <p className="text-muted">
+            {onSendPrompt
+              ? 'Claude Chat runs in restricted mode and cannot read files outside this project directly. Choose the file to share a temporary private copy for this turn, or send the path as plain text.'
+              : 'Claude runs in restricted mode. Select this file to attach a temporary private copy for this turn — pasting a path never reads disk.'}
+          </p>
+        </div>
+      </div>
+      <div className="mt-2 flex flex-wrap items-center gap-2">
+        <button type="button" disabled={disabled} onClick={onAttach}
+          className="rounded-lg bg-accent px-2.5 py-1.5 text-xs font-semibold text-accent-text hover:opacity-90 disabled:opacity-50">
+          Attach file
+        </button>
+        <button type="button" disabled={disabled} onClick={onSendAsText}
+          className="rounded-lg border border-border bg-bg px-2.5 py-1.5 text-xs font-medium text-text hover:bg-raised disabled:opacity-50">
+          Send as text
+        </button>
+        <button type="button" disabled={disabled} onClick={onCancel}
+          className="rounded-lg px-2 py-1.5 text-xs text-muted hover:bg-raised hover:text-text disabled:opacity-50">
+          Cancel
+        </button>
+      </div>
+    </div>
+  );
+}
+
+export function FileNameMismatchBanner({
+  mismatch,
+  disabled,
+  onConfirm,
+  onRepick,
+  onCancel,
+}: {
+  mismatch: PendingNameMismatch;
+  disabled: boolean;
+  onConfirm: () => void;
+  onRepick: () => void;
+  onCancel: () => void;
+}) {
+  return (
+    <div role="alertdialog" aria-label="Different file selected" className="mb-3 rounded-xl border border-attention/50 bg-panel px-3 py-2.5 text-xs">
+      <p className="font-medium text-text">
+        Selected <span className="font-mono">{mismatch.selectedName}</span> ({formatAttachmentSize(mismatch.bytes)}), which differs from <span className="font-mono">{mismatch.hint.expectedName}</span> in your message.
+      </p>
+      <p className="mt-1 text-muted">
+        Confirming replaces the pasted path with an attachment label for <span className="font-mono">{mismatch.selectedName}</span>.
+      </p>
+      <div className="mt-2 flex flex-wrap items-center gap-2">
+        <button type="button" disabled={disabled} onClick={onConfirm}
+          className="rounded-lg bg-accent px-2.5 py-1.5 text-xs font-semibold text-accent-text hover:opacity-90 disabled:opacity-50">
+          Use {mismatch.selectedName}
+        </button>
+        <button type="button" disabled={disabled} onClick={onRepick}
+          className="rounded-lg border border-border bg-bg px-2.5 py-1.5 text-xs font-medium text-text hover:bg-raised disabled:opacity-50">
+          Choose another file
+        </button>
+        <button type="button" disabled={disabled} onClick={onCancel}
+          className="rounded-lg px-2 py-1.5 text-xs text-muted hover:bg-raised hover:text-text disabled:opacity-50">
+          Cancel
+        </button>
+      </div>
+    </div>
+  );
+}
+
+export function UploadProgressBanner({
+  progress,
+  onCancel,
+}: {
+  progress: UploadProgress;
+  onCancel: () => void;
+}) {
+  return (
+    <div role="status" className="mb-3 flex items-center gap-3 rounded-xl border border-border bg-panel px-3 py-2 text-xs">
+      <div className="min-w-0 flex-1 space-y-1">
+        <div className="flex items-center justify-between gap-2 text-muted">
+          <span className="truncate text-text">
+            Uploading {progress.name}{progress.count > 1 ? ` (${progress.index}/${progress.count})` : ''}…
+          </span>
+          <span className="shrink-0 tabular-nums">{progress.percent}%</span>
+        </div>
+        <div className="h-1.5 w-full overflow-hidden rounded-full bg-raised">
+          <div className="h-full bg-accent transition-[width] duration-150" style={{ width: `${progress.percent}%` }} />
+        </div>
+      </div>
+      <button type="button" onClick={onCancel}
+        className="shrink-0 rounded-lg border border-border bg-bg px-2.5 py-1 text-xs font-medium text-text hover:bg-raised">
+        Cancel
+      </button>
+    </div>
+  );
 }
 
 const control = 'relative flex min-w-0 items-center gap-1.5 rounded-md px-2 py-1.5 text-xs text-muted hover:bg-hover hover:text-text focus-within:ring-1 focus-within:ring-accent';

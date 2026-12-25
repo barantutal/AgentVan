@@ -24,7 +24,7 @@ function DraftList() {
       return <div key={key} className="flex items-center">
         <button aria-current={current} onClick={() => useStore.getState().activate(pane)}
           className="min-w-0 flex-1 truncate rounded-lg px-2 py-1 text-left text-xs hover:bg-raised aria-[current=true]:bg-hover">
-          {retry && 'Retry · '}{content.text.trim() || summary?.trim() || content.files[0]?.name || cwd || 'New chat'}
+          {retry && 'Retry · '}{content.text.trim() || summary?.trim() || content.files[0]?.name || content.uploads?.[0]?.name || cwd || 'New chat'}
         </button>
         <button className={action} aria-label="Discard draft" disabled={busy} onClick={() => {
           if (!window.confirm(retry ? 'Delivery is uncertain. Discard draft and retry information?' : 'Discard this draft?')) return;

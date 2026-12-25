@@ -17,6 +17,7 @@ interface Composer {
   mode?: Override<ChatPermission>;
   tools?: Override<ChatToolProfile>;
   busy: boolean;
+  uploading?: boolean;
   retry?: ChatCommand;
 }
 
@@ -34,12 +35,23 @@ function createComposer(pane: ChatPane, agent: ChatAgent, model: string) {
     content: { text: pane.initialPrompt ?? '', files: [] }, cwd: pane.cwd ?? '',
     selected: agent, choice: { model, effort: '', fast: false }, busy: false,
   }));
-  const entry = { pane, state, key, sync };
+  function edit(expected: ChatDraft, next: ChatDraft) {
+    const current = state.getState();
+    if (!current.uploading && current.content === expected) state.setState({ content: next });
+  }
+  function finishSend(sent: ChatDraft) {
+    const unchanged = state.getState().content === sent;
+    state.setState(unchanged
+      ? { content: { text: '', files: [] }, retry: undefined, summary: undefined }
+      : { retry: undefined });
+    return unchanged;
+  }
+  const entry = { pane, state, key, sync, edit, finishSend };
   function sync() {
     const { content, summary, retry, busy } = state.getState();
     const entries = new Map(retained.getState());
     if (entries.has(key) && entries.get(key) !== entry) return;
-    if (content.text || content.files.length || summary !== undefined || retry || busy) entries.set(key, entry);
+    if (content.text || content.files.length || content.uploads?.length || summary !== undefined || retry || busy) entries.set(key, entry);
     else if (!entries.delete(key)) return;
     retained.setState(entries, true);
   }
