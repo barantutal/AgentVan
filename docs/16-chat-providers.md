@@ -56,6 +56,8 @@ New desktop and web Antigravity chats preselect **Full** tools with **Supervised
 | Lean | Core plus subagents and swarm tools |
 | Full | Lean plus skills, global rules and configured MCP servers |
 
+Native Antigravity Auto requires Full tools. With Files, Core or Lean, AgentVan uses the reviewed ACP mode so it can enforce the selected profile on permission requests. If the CLI cannot confirm a compatible mode, the turn stops before the prompt is sent.
+
 Antigravity Chat also supports `/` slash-command autocomplete (`available_commands_update`, plus defaults like `/plan`, `/goal`, `/boost`, `/compact`), read-only inline subagent/swarm work inspection (strictly scoped to child session IDs launched in that chat), post-settle continuation for background commands and scheduled wakes, and temporary answer-image reads scoped to images uploaded in the current turn. Model lists are pre-warmed at daemon startup and cached on disk with stale-while-revalidate refresh so New Chat and New Session open immediately.
 
 ## Claude tool profiles

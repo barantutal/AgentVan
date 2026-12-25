@@ -236,7 +236,13 @@ export function antigravityProtocol(
   let canSteer = false;
   let configOptions: unknown[] = [];
   let availableModels: string[] = [];
-  let availableModes: string[] = [];
+  let legacyMode: string | undefined;
+  let advertisedMode: Record<string, unknown> | undefined;
+  let legacyModes: string[] = [];
+  let requestedMode: string | undefined;
+  const modeOption = (options: unknown) =>
+    findConfigOption(options, o => o.category === 'mode' && o.type === 'select');
+  const modeError = 'Antigravity could not confirm the requested permission mode. Check your CLI settings.';
   let effortEncodedInModel = false;
   let promptCounter = 0;
   let activePromptId: string | undefined;
@@ -284,7 +290,10 @@ export function antigravityProtocol(
   }
 
   function updateConfigCache(raw: unknown) {
-    if (Array.isArray(raw)) configOptions = raw;
+    if (Array.isArray(raw)) {
+      configOptions = raw;
+      advertisedMode = modeOption(raw) ?? advertisedMode;
+    }
   }
 
   function startPrompt() {
@@ -297,17 +306,20 @@ export function antigravityProtocol(
   }
 
   function applyModeOrPrompt() {
-    if (chat.permission === 'auto' && availableModes.includes('auto')) {
-      const modeOpt = findConfigOption(configOptions, o => o.category === 'mode' && o.type === 'select');
-      stage = 'mode';
-      if (modeOpt && typeof modeOpt.id === 'string') {
-        call('mode', 'session/set_config_option', { sessionId, configId: modeOpt.id, value: 'auto' });
-      } else {
-        call('mode', 'session/set_mode', { sessionId, modeId: 'auto' });
-      }
-      return;
+    // Native Auto can execute tools without consulting our profile filter.
+    const option = advertisedMode;
+    const available = option ? flattenSelectOptions(option.options).map(o => o.value) : legacyModes;
+    const current = option ? option.currentValue : legacyMode;
+    requestedMode = chat.permission === 'auto' && profile === 'full' && available.includes('auto')
+      ? 'auto' : ['default', 'manual'].find(value => available.includes(value) || current === value);
+    if (!requestedMode) return finish(modeError);
+    if (current === requestedMode) return startPrompt();
+    stage = 'mode';
+    if (option && typeof option.id === 'string') {
+      call('mode', 'session/set_config_option', { sessionId, configId: option.id, value: requestedMode });
+    } else {
+      call('mode', 'session/set_mode', { sessionId, modeId: requestedMode });
     }
-    startPrompt();
   }
 
   function applyEffortOrMode() {
@@ -421,7 +433,7 @@ export function antigravityProtocol(
     }
 
     // 2. One-turn Full access: auto-approve verified requests on the client without switching to unsupported `yolo` mode.
-    if (fullAccess) {
+    if (fullAccess && profile === 'full') {
       const allowOnce = permissionOptionId(params?.options, 'allow_once');
       if (allowOnce) {
         const built = buildPermissionRequest(chat.cwd, params, tracked, 'full');
@@ -450,6 +462,11 @@ export function antigravityProtocol(
       return;
     }
 
+    if (fullAccess) {
+      if (toolCallId && built.paths.length) acceptedEdits.set(toolCallId, built.paths);
+      write({ id, result: { outcome: { outcome: 'selected', optionId: built.allowOnce } } });
+      return;
+    }
     const entry: PendingDecision = { id: built.request.id, rpc: id, toolCallId, kind: 'permission' };
     pending.set(entry.id, entry);
     emit({
@@ -501,6 +518,14 @@ export function antigravityProtocol(
 
     if (u.sessionUpdate === 'config_option_update' && Array.isArray(u.configOptions)) {
       updateConfigCache(u.configOptions);
+      const mode = modeOption(configOptions);
+      if (stage === 'prompt' && mode && mode.currentValue !== requestedMode) return finish(modeError);
+      return;
+    }
+    if (u.sessionUpdate === 'current_mode_update') {
+      if (stage === 'prompt' && u.currentModeId !== requestedMode) return finish(modeError);
+      legacyMode = u.currentModeId;
+      if (advertisedMode) advertisedMode = { ...advertisedMode, currentValue: legacyMode };
       return;
     }
 
@@ -767,11 +792,9 @@ export function antigravityProtocol(
           .map((m: any) => m?.modelId)
           .filter((v: unknown): v is string => typeof v === 'string' && v.length > 0);
       }
-      const modeOpt = findConfigOption(configOptions, o => o.category === 'mode' && o.type === 'select');
-      if (modeOpt) {
-        availableModes = flattenSelectOptions(modeOpt.options).map(o => o.value);
-      } else if (Array.isArray(result?.modes?.availableModes)) {
-        availableModes = result.modes.availableModes
+      legacyMode = result?.modes?.currentModeId;
+      if (Array.isArray(result?.modes?.availableModes)) {
+        legacyModes = result.modes.availableModes
           .map((m: any) => m?.id)
           .filter((v: unknown): v is string => typeof v === 'string' && v.length > 0);
       }
@@ -794,6 +817,10 @@ export function antigravityProtocol(
 
     if (stage === 'mode') {
       updateConfigCache(result?.configOptions);
+      const mode = modeOption(result?.configOptions);
+      const actual = mode ? mode.currentValue : result?.modes?.currentModeId ?? result?.currentModeId;
+      // Legacy set_mode acknowledges success with an empty object.
+      if (!result || ((advertisedMode || actual !== undefined) && actual !== requestedMode)) return finish(modeError);
       startPrompt();
       return;
     }

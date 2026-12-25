@@ -9,6 +9,8 @@ export function filesInProject(cwd: string, request: Exclude<PhoneChatRequest, {
     if (file.split(path.sep).includes('..')) return false;
     const absolute = path.resolve(cwd, file);
     if (!absolute.startsWith(cwd + path.sep)) return false;
+    // Includes nested repositories and the .git file in a linked worktree.
+    if (absolute.split(path.sep).some(part => /^\.git$/i.test(part))) return false;
     try {
       if (fs.realpathSync(path.dirname(absolute)) !== path.dirname(absolute)) return false;
       const info = fs.lstatSync(absolute, { throwIfNoEntry: false });

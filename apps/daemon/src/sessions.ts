@@ -70,6 +70,21 @@ export class SessionService {
 
   private readonly turnStarts = new Map<string, { key: string; startedAtMs: number }>();
 
+  // A tool completion identifies neither the HTTP hook nor the user's decision.
+  // Keep attention while another hook is live, but never across a turn boundary.
+  private readonly reviews = new Map<string, Set<NonNullable<SessionRow['attention']>>>();
+
+  holdReview(session: string, attention: NonNullable<SessionRow['attention']>) {
+    const active = this.reviews.get(session) ?? new Set<typeof attention>();
+    this.reviews.set(session, active);
+    active.add(attention);
+    return () => {
+      active.delete(attention);
+      if (!active.size) this.reviews.delete(session);
+      return [...active].at(-1);
+    };
+  }
+
   private sessionProjectCwd(row: SessionRow): string | null {
     const terminalCwd = row.terminalId ? this.store.getTerminal(row.terminalId)?.cwd : null;
     return terminalCwd || row.projectCwd || row.summary?.cwd || row.cwd || null;
@@ -276,7 +291,8 @@ export class SessionService {
       }
     }
 
-    const next = reduceStatus(statusOf(row), env.event, env.at);
+    const next = env.event.kind === 'tool.finished' && row.status === 'needs_permission' && this.reviews.has(id)
+      ? statusOf(row) : reduceStatus(statusOf(row), env.event, env.at);
     if (env.event.kind === 'turn.started' || (next.status !== 'working' && next.status !== 'needs_permission')) {
       this.delegated.delete(id);
     } else if (env.event.kind === 'turn.delegated' && row.origin === 'panel') {

@@ -256,6 +256,46 @@ test('Claude usage hook accepts desktop traffic only and never triggers session 
   assert.equal(changes, 0);
 });
 
+test('a finished tool leaves a parallel mobile approval live until its own decision', async t => {
+  const { approvals, sessions, store, env, input, response } = fixture(t, 'claude-code');
+  t.after(() => approvals.release());
+  const first = approvals.wait(env, input, response);
+  const edit: EventEnvelope = { ...env, event: { kind: 'attention.needed', reason: 'permission', tool: 'Edit' } };
+  sessions.handleEvent(edit);
+  const second = approvals.wait(edit, { tool_input: { file_path: 'a' } }, new EventEmitter() as ServerResponse);
+  const [a, b] = approvals.list();
+  assert.ok(a && b);
+  assert.ok(approvals.decide(a.id, 'allow'));
+  assert.equal(await first, 'allow');
+  sessions.handleEvent({ ...env, event: { kind: 'tool.finished', tool: 'Bash', ok: true } });
+  assert.deepEqual(approvals.list(), [b]);
+  assert.equal(store.getSession(id)?.status, 'needs_permission');
+  assert.ok(approvals.decide(b.id, 'deny'));
+  assert.equal(await second, 'deny');
+  assert.equal(store.getSession(id)?.status, 'working');
+});
+
+test('a parallel question can finish first without losing the permission hook', async t => {
+  const { sessions, store, env, input, response } = fixture(t, 'claude-code');
+  const approvals = new Approvals(store, sessions, () => {}, () => true);
+  t.after(() => approvals.release());
+  const first = approvals.wait(env, input, response);
+  const question: EventEnvelope = { ...env, event: { kind: 'attention.needed', reason: 'question', tool: 'AskUserQuestion' } };
+  sessions.handleEvent(question);
+  const second = approvals.wait(question, { tool_input: { questions: [
+    { question: 'Which?', options: [{ label: 'A' }, { label: 'B' }] },
+  ] } }, new EventEmitter() as ServerResponse);
+  const [a, b] = approvals.list();
+  assert.ok(a && b);
+  assert.ok(approvals.answer(b.id, [[0]]));
+  assert.ok(await second);
+  assert.equal(store.getSession(id)?.attention?.reason, 'permission');
+  assert.deepEqual(approvals.list(), [a]);
+  sessions.handleEvent({ ...env, event: { kind: 'turn.ended' } });
+  assert.equal(await first, undefined);
+  assert.equal(approvals.decide(a.id, 'allow'), false);
+});
+
 test('timeouts, disconnects, session changes and desktop release fall back without a decision', async (t) => {
   const { approvals, env, input, sessions, response } = fixture(t);
   t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: Date.now() });
@@ -579,7 +619,7 @@ for (const agent of ['gemini', 'antigravity']) {
   }
 
   test(`${agent} reviews are opt-in, bound to each live hook, and preserve CLI policy`, async (t) => {
-    const { wait, store, devices, state, post, pushed, config } = await setup(t);
+    const { wait, store, devices, state, post, pushed, config, sessions, env } = await setup(t);
     assert.deepEqual(await wait(command('npm test')), {});
     devices.setGoogleReviews(true);
     assert.equal(new Devices(config.home).googleReviews, true);
@@ -603,10 +643,29 @@ for (const agent of ['gemini', 'antigravity']) {
     assert.equal(await post(url, { decision: 'always' }), 400);
     assert.equal(await post(url, { decision: 'allow' }), 200);
     assert.deepEqual(await first, { decision: agent === 'gemini' ? 'allow' : 'auto_approve' });
+    sessions.handleEvent({ ...env, event: { kind: 'tool.finished', tool: 'shell', ok: true } });
     assert.equal(await post(url, { decision: 'allow' }), 409);
     assert.equal(store.getSession(id)?.status, 'needs_permission');
     assert.equal(await post('approvals/' + pending[1]!.id, { decision: 'deny' }), 200);
     assert.deepEqual(await second, { decision: 'deny', reason: 'The user rejected this tool call on AgentVan mobile.' });
+    assert.equal(store.getSession(id)?.status, 'working');
+  });
+
+  test(`${agent} keeps a mixed question and tool batch bound to separate hooks`, async t => {
+    const { wait, store, devices, device, approvals, sessions, env } = await setup(t);
+    devices.setContinue(device, true);
+    devices.setGoogleReviews(true);
+    const first = wait(command('npm test'));
+    const second = wait(question);
+    const [a, b] = approvals.list();
+    assert.ok(a && b);
+    assert.ok(approvals.decide(a.id, 'allow'));
+    await first;
+    sessions.handleEvent({ ...env, event: { kind: 'tool.finished', tool: 'shell', ok: true } });
+    assert.equal(store.getSession(id)?.attention?.reason, 'question');
+    assert.deepEqual(approvals.list(), [b]);
+    assert.ok(approvals.answer(b.id, agent === 'gemini' ? [[0], [1], 'Yes'] : [[0]]));
+    await second;
     assert.equal(store.getSession(id)?.status, 'working');
   });
 
