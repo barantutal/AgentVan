@@ -4,6 +4,7 @@ import { codexChat } from './adapters/codex/chat.ts';
 import { claudeChat } from './adapters/claude-code/chat.ts';
 import { sessionSource } from './chat/source.ts';
 import { ChatService } from './chat/service.ts';
+import { ChatUploads } from './chat/uploads.ts';
 import { Devices } from './mobile/devices.ts';
 import { MemoryReviews } from './memory-review.ts';
 import { readUserTurns } from './review-evidence.ts';
@@ -203,7 +204,8 @@ async function main() {
   }, (chat, request) => {
     store.emit('change', { type: 'chat', chat });
     if (request) notifier.chatRequest(chat, request);
-  }, id => sessionSource(store, search, id), path.join(config.home, 'answer-images'), undefined, config.claudeProjectsDir);
+  }, id => sessionSource(store, search, id), path.join(config.home, 'answer-images'), undefined, config.claudeProjectsDir,
+    new ChatUploads(path.join(config.home, 'chat-uploads')));
   const offChatActivity = activity.bindChats(chats);
   const offChatSearch = chats.onSaved((chat, turn) => search.upsertChatTurn(chat.id, turn));
   store.on('change', message => {
@@ -289,6 +291,7 @@ async function main() {
   const sweepTimer = setInterval(() => {
     sessions.sweepExternal();
     activity.prune();
+    chats.sweepUploads();
   }, SWEEP_MS);
 
   const base = `http://${config.host}:${config.dev ? 5173 : config.port}`;

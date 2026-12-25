@@ -10,6 +10,8 @@ export type ChatSummaryAgent = ChatAgent;
 export const CHAT_FILE_LIMIT = 4;
 export const CHAT_BYTE_LIMIT = 4 * 1024 * 1024;
 export const CHAT_TEXT_LIMIT = 128 * 1024;
+export const CHAT_UPLOAD_FILE_LIMIT = 20 * 1024 * 1024;
+export const CHAT_UPLOAD_COMBINED_LIMIT = 20 * 1024 * 1024;
 export type ChatPermission = 'ask' | 'deny-edits' | 'plan' | 'supervised' | 'accept-edits' | 'auto' | 'full';
 export type ProjectMode = Exclude<ChatPermission, 'full'>;
 
@@ -54,6 +56,11 @@ export interface ChatFileInfo {
   mime: string;
   bytes: number;
   digest: string;
+}
+export interface ChatUploadResponse {
+  id: string;
+  file: ChatFileInfo;
+  expiresAt: string;
 }
 export interface ChatCheckout {
   path: string;
@@ -243,6 +250,7 @@ interface ChatPrompt {
   antigravityProfile?: ChatToolProfile;
   turnId: string;
   attachments?: ChatAttachment[];
+  uploads?: string[];
   permission?: ChatPermission;
   confirmFull?: boolean;
 }

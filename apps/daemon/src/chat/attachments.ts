@@ -16,6 +16,28 @@ function imageType(bytes: Buffer): ChatImage['mime'] | undefined {
 
 export class AttachmentError extends Error {}
 
+const utf8Decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
+
+export function isValidAttachmentName(name: unknown): name is string {
+  if (typeof name !== 'string') return false;
+  const trimmed = name.trim();
+  return !!trimmed && name.length <= 255 && trimmed !== '.' && trimmed !== '..' && !/[\x00-\x1f/\\\x7f]/.test(name);
+}
+
+export function validateUtf8TextBytes(bytes: Buffer, message = 'Upload a UTF-8 text file (such as TXT, CSV or log).'): void {
+  for (let i = 0; i < bytes.length; i++) {
+    const b = bytes[i]!;
+    if (b <= 0x08 || b === 0x0b || (b >= 0x0e && b <= 0x1f)) {
+      throw new AttachmentError(message);
+    }
+  }
+  try {
+    utf8Decoder.decode(bytes);
+  } catch {
+    throw new AttachmentError(message);
+  }
+}
+
 /** Keep raw bytes off the chat event stream, database, and handoff summary. */
 export function prepareAttachments(files: ChatAttachment[] = []) {
   if (!Array.isArray(files) || files.length > CHAT_FILE_LIMIT) throw new AttachmentError('Attach up to four files.');
@@ -25,8 +47,7 @@ export function prepareAttachments(files: ChatAttachment[] = []) {
   let total = 0;
   let textBytes = 0;
   for (const file of files) {
-    if (!file || typeof file.name !== 'string' || !file.name.trim() || file.name.length > 255 ||
-        /[\x00-\x1f/\\\x7f]/.test(file.name) || typeof file.data !== 'string' || !file.data) {
+    if (!file || !isValidAttachmentName(file.name) || typeof file.data !== 'string' || !file.data) {
       throw new AttachmentError('Invalid or empty attachment.');
     }
     const bytes = Buffer.from(file.data, 'base64');
