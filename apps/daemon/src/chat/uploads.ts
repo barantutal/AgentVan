@@ -371,10 +371,11 @@ export class ChatUploads {
     // Atomically consume all references before touching the filesystem.
     for (const entry of entries) this.pending.delete(entry.id);
 
-    this.ensureRoot();
-    const canonicalRoot = fs.realpathSync(this.root);
-    const turnDir = fs.mkdtempSync(path.join(canonicalRoot, 'turn-'));
+    let createdDir: string | undefined;
     try {
+      this.ensureRoot();
+      const turnDir = fs.mkdtempSync(path.join(fs.realpathSync(this.root), 'turn-'));
+      createdDir = turnDir;
       fs.chmodSync(turnDir, 0o700);
       const files: StagedUploadFile[] = [];
       for (const entry of entries) {
@@ -426,7 +427,10 @@ export class ChatUploads {
         },
       };
     } catch (err) {
-      safeRemoveOwnedDir(this.root, turnDir);
+      if (createdDir) {
+        this.activeTurns.delete(createdDir);
+        safeRemoveOwnedDir(this.root, createdDir);
+      }
       for (const entry of entries) safeRemoveOwnedDir(this.root, entry.dir);
       if (err instanceof UploadError) throw err;
       throw new UploadError('Could not prepare uploaded files. Try again.', 500);
