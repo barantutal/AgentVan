@@ -122,10 +122,11 @@
 
 /* The rail is one shade darker than the sidebar */
 .rail {
-  background: #232624;
+  --rail-bg: #232624;
+  background: var(--rail-bg);
 }
 :root[data-theme='dark'] .rail {
-  background: #0a0b0d;
+  --rail-bg: #0a0b0d;
 }
 
 @font-face {

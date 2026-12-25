@@ -334,7 +334,7 @@ export function Machines() {
   }, []);
   const drafts = useRef(new Map<string, string>());
   return <>
-    <button aria-label="Machines" title="Machines" onClick={() => setOpen(true)}
+    <button aria-label="Machines" data-tip="Machines" onClick={() => setOpen(true)}
       className="flex size-10 items-center justify-center rounded-xl text-muted hover:bg-raised hover:text-text">
       <Icon name="machines" size={19} />
     </button>

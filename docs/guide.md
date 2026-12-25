@@ -96,7 +96,7 @@ npm run desktop:dist:linux  # Package Linux x64 (.deb and .tar.gz in apps/deskto
 
 ### Provider limits ring
 
-In the desktop and web left rail, the circular three-part indicator directly above **Keyboard shortcuts** (`?`) shows the lowest remaining quota reported by your local CLIs on this computer:
+In the desktop and web left rail, the circular three-part indicator directly above **Settings & more** (the gear at the bottom) shows the lowest remaining quota reported by your local CLIs on this computer:
 
 - **Top:** Codex
 - **Lower right:** Antigravity
@@ -322,7 +322,7 @@ The selected provider can receive short excerpts from user messages, related mem
 
 ### Memory Store & MCP
 
-1. Open the **Memory** tab in the sidebar (the badge shows pending proposals).
+1. Open the **Memory** tab in the left rail (a dot marks pending proposals; hover it for the count).
 2. Inspect each proposal's rationale, verified user quote, and source session, then **Approve**, **Edit**, or **Reject** (rejected proposal names are not re-proposed).
 3. Use **New record** to add durable preferences or project rules directly, or toggle approval requirements in **Settings** if you prefer immediate agent writes/archival.
 4. Panel-launched sessions can search and read approved records in their project and global scopes—and propose additions, updates, or archives—via MCP tools. Every change in `~/.agentvan/memory` is recorded as a local Git commit and remains editable in any text editor. Details: [docs/02-memory-format.md](02-memory-format.md), [docs/05-memory-store.md](05-memory-store.md).

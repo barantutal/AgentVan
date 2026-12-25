@@ -151,7 +151,7 @@ export function ProviderQuotaButton() {
         aria-controls={popoverId}
         aria-haspopup="dialog"
         aria-label={snapshot.ariaLabel}
-        title={snapshot.summaryText}
+        data-tip={snapshot.summaryText}
         onKeyDown={onTriggerKeyDown}
         onClick={(e) => {
           openedByKeyboard.current = e.detail === 0;
