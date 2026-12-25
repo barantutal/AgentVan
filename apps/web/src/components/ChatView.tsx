@@ -440,6 +440,12 @@ export function ChatView({
   const [dismissedLimitKey, setDismissedLimitKey] = useState<string>('');
   const [shell, setShell] = useState(false);
   const [activeSubagentId, setActiveSubagentId] = useState<string | null>(null);
+  const [contextScrollSeq, setContextScrollSeq] = useState(0);
+  const selectSubagent = useCallback((nextId: string | null) => {
+    pinned.current = true;
+    setActiveSubagentId(nextId);
+    setContextScrollSeq(seq => seq + 1);
+  }, []);
   useEffect(() => { setActiveSubagentId(null); setHandoffTarget(undefined); }, [id]);
   const chat = data?.chat;
   const limitTrigger = chatLimitTrigger(chat, data?.turns);
@@ -488,16 +494,16 @@ export function ChatView({
       if (e.key !== 'Escape' || chatFind.open) return;
       const target = e.target as HTMLElement | null;
       if (target && (target.tagName === 'TEXTAREA' || target.tagName === 'INPUT' || target.isContentEditable)) return;
-      setActiveSubagentId(null);
+      selectSubagent(null);
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [activeSubagent, chatFind.open]);
+  }, [activeSubagent, chatFind.open, selectSubagent]);
   const subagentsRef = useRef(subagents);
   subagentsRef.current = subagents;
   const openSubagent = useRef((subId: string) => {
     const match = subagentsRef.current.find(s => s.id === subId || s.childId === subId);
-    if (match) setActiveSubagentId(match.id);
+    if (match) selectSubagent(match.id);
   }).current;
   const pending = data?.pending;
   const questionDrafts = useRef(new Map<string, QuestionDraft>());
@@ -718,7 +724,7 @@ export function ChatView({
       }
     }
     if (pinned.current) el.scrollTop = el.scrollHeight;
-  }, [data, shell, tab, activeFind, id]);
+  }, [data, shell, tab, activeFind, id, activeSubagent?.id, contextScrollSeq]);
 
   async function pick() {
     setPicking(true);
@@ -746,8 +752,7 @@ export function ChatView({
         setText('');
         input.current?.focus();
       } else if (cmd.action === 'create' || cmd.action === 'send') {
-        pinned.current = true;
-        setActiveSubagentId(null);
+        selectSubagent(null);
         draft.clear();
         setMode(undefined);
         setTools(undefined);
@@ -944,9 +949,10 @@ export function ChatView({
               chatId={chat.id}
               subagent={activeSubagent}
               columnClass={column}
-              onBack={() => setActiveSubagentId(null)}
+              onBack={() => selectSubagent(null)}
               terms={highlightTerms}
               onContentChange={onSubagentContentChange}
+              scrollSeq={contextScrollSeq}
             />
           ) : (
           <div ref={scroller} onScroll={e => {
@@ -1051,7 +1057,7 @@ export function ChatView({
             <ChatSubagentBar
               subagents={subagents}
               selectedId={activeSubagent?.id ?? null}
-              onSelect={setActiveSubagentId}
+              onSelect={selectSubagent}
             />
           )}
           {pending && chat && <>
