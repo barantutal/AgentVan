@@ -1943,3 +1943,35 @@ test('phone launches skip desktop project rules and defaults', async t => {
   assert.equal(chats.pending(created.id)?.projectRule, undefined);
   send({ type: 'end' });
 });
+
+test('mobile chat options, list, creation, continuation, and approvals explicitly exclude Gemini Chat', async t => {
+  const { devices, device, cwd, send, grant, list, get, post, app, auth, chats, chat } = await chatFixture(t, 'gemini');
+  assert.deepEqual(chats.available(), ['gemini']);
+  devices.allowProject(device, cwd, 'chatProjects');
+  devices.setContinue(device, true);
+  devices.setChatCreation(device, grant()!, true);
+
+  // Gemini is excluded from phone options and chat list
+  const opts = (await get('/api/chats/options')).json();
+  assert.deepEqual(opts.agents, []);
+  assert.deepEqual(await list(), []);
+
+  // Direct read, handoff, continuation, stop, and approval requests for a Gemini chat are rejected
+  assert.equal((await get()).statusCode, 404);
+  assert.equal((await get('/api/chat/' + chat.id + '/handoff')).statusCode, 403);
+  assert.equal((await get('/api/chat/' + chat.id + '/machine-patch')).statusCode, 403);
+  assert.equal((await post({ action: 'stop' })).statusCode, 403);
+  assert.equal((await post({ action: 'send', text: 'follow up' })).statusCode, 403);
+  assert.equal((await post({ action: 'decide', requestId: 'req-1', allow: true })).statusCode, 403);
+
+  // Direct creation with agent=gemini is rejected even with a valid form ticket from another agent
+  const created = await app.inject({
+    method: 'POST',
+    url: '/api/chats',
+    headers: auth,
+    payload: { ticket: opts.ticket, project: grant(), agent: 'gemini', model: '', prompt: 'Hello' },
+  });
+  assert.ok(created.statusCode === 400 || created.statusCode === 409);
+
+  send({ type: 'end' });
+});

@@ -7,6 +7,7 @@ export function projectPermissionKey(cwd: string, agent: ChatAgent): string {
 }
 
 export function isPermissionCompatible(agent: ChatAgent, permission: ChatPermission): boolean {
+  if (agent === 'gemini') return permission === 'deny-edits';
   if (agent === 'claude-code' && (permission === 'supervised' || permission === 'full')) return false;
   if (agent !== 'claude-code' && permission === 'plan') return false;
   return true;
@@ -25,13 +26,13 @@ export function needsNewChat(chat?: Pick<ChatSummary, 'status' | 'sessionId'> | 
 export function newChatAgent(settings?: Defaults | null, available?: readonly ChatAgent[]): ChatAgent | undefined {
   if (settings?.launchSurface !== 'chat') return;
   const agent = settings.launchAgent;
-  if (agent !== 'gemini' && available?.includes(agent)) return agent;
+  if (available?.includes(agent)) return agent;
 }
 
 /** The explicit Chat action remains available with a terminal default. */
 export function chatDefaults(settings?: Defaults | null, available?: readonly ChatAgent[]) {
   const preferred = settings?.launchAgent;
-  const agent = preferred && preferred !== 'gemini' && available?.includes(preferred)
+  const agent = preferred && available?.includes(preferred)
     ? preferred : available?.[0] ?? 'claude-code';
   return { agent, model: agent === 'claude-code' ? settings?.launchModel ?? '' : '' };
 }
@@ -48,6 +49,7 @@ export function handoffPermission(
   selected?: ChatPermission,
   antigravityTools?: ChatToolProfile,
 ): ChatPermission {
+  if (agent === 'gemini') return 'deny-edits';
   if (selected && isPermissionCompatible(agent, selected)) return selected;
   if (source === 'deny-edits') return 'deny-edits';
   if (agent === 'claude-code') return 'ask';

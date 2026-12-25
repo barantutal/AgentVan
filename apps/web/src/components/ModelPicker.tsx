@@ -59,14 +59,17 @@ export function ModelPicker({
   const canSwitchAgent = Boolean(selectAgent && available && missing);
   const current = findModelChoice(models, model);
   const defaultChoice = defaultModelChoice(models);
+  const isGemini = agent === 'gemini';
   const efforts = effortChoices(agent, models, model);
-  const canFast = !!current?.fast;
+  const canFast = !isGemini && !!current?.fast;
   const words = query.trim().toLowerCase();
   const { primary, legacy } = splitModelChoices(models);
   const shown = words ? models.filter(m => modelMatchesQuery(m, words)) : primary;
   const modelLabel = model
     ? (current?.label ?? model)
-    : (defaultChoice ? `Default (${defaultChoice.label})` : 'Default model');
+    : isGemini
+      ? 'CLI default'
+      : (defaultChoice ? `Default (${defaultChoice.label})` : 'Default model');
   const mod = /Mac|iPhone|iPad/.test(navigator.platform) ? '⌘' : 'Ctrl ';
 
   function pick(next: string, close: () => void) {
@@ -128,7 +131,7 @@ export function ModelPicker({
       triggerRef={triggerRef}
       label={canSwitchAgent ? 'Agent and model' : 'Model and reasoning'}
       triggerClassName="flex min-w-0 items-center gap-1.5 rounded-lg border border-border bg-panel px-2 py-1.5 text-xs hover:bg-raised aria-expanded:border-accent/70 aria-expanded:bg-raised"
-      menuClassName={(canSwitchAgent ? 'w-[560px]' : 'w-[512px]') + ' max-w-[calc(100vw-16px)] overflow-hidden! p-0!'}
+      menuClassName={(isGemini ? (canSwitchAgent ? 'w-[380px]' : 'w-[332px]') : (canSwitchAgent ? 'w-[560px]' : 'w-[512px]')) + ' max-w-[calc(100vw-16px)] overflow-hidden! p-0!'}
       onOpenChange={opened => {
         setQuery('');
         setShowOlder(opened && Boolean(current?.legacy));
@@ -146,22 +149,26 @@ export function ModelPicker({
           <div className="flex h-[288px]">
             {canSwitchAgent && (
               <div data-column role="group" aria-label="Agent" className="flex w-12 shrink-0 flex-col items-center gap-1 border-r border-border py-2">
-                {(Object.keys(agents) as ChatAgent[]).map(kind => (
-                  <button key={kind} type="button" role="menuitemradio" data-menu-item aria-checked={kind === agent}
-                    aria-label={agents[kind]} title={available!(kind) ? agents[kind] : `${agents[kind]} ${missing!(kind)}`}
-                    disabled={!available!(kind)} onClick={() => { if (kind !== agent) selectAgent!(kind); setQuery(''); setShowOlder(false); search.current?.focus(); }}
-                    className="group relative flex size-9 items-center justify-center rounded-lg hover:bg-hover focus-visible:bg-hover focus-visible:outline-none disabled:opacity-35">
-                    <AgentLogo agent={kind} size={24} />
-                    <span className="absolute -right-1.5 h-5 w-0.5 rounded-full bg-accent opacity-0 group-aria-checked:opacity-100" />
-                  </button>
-                ))}
-                {openGemini !== undefined && (
-                  <button type="button" role="menuitem" data-menu-item aria-label="Gemini, opens a terminal" title="Gemini · Open terminal…"
-                    disabled={!openGemini} onClick={() => { close(); if (openGemini) openGemini(); }}
-                    className="mt-auto flex size-9 items-center justify-center rounded-lg hover:bg-hover focus-visible:bg-hover focus-visible:outline-none disabled:opacity-35">
-                    <AgentLogo agent="gemini" size={24} />
-                  </button>
-                )}
+                {(Object.keys(agents) as ChatAgent[]).map(kind => {
+                  if (kind === 'gemini' && !available!('gemini') && openGemini !== undefined) {
+                    return (
+                      <button key={kind} type="button" role="menuitem" data-menu-item aria-label="Gemini, opens a terminal" title="Gemini · Open terminal…"
+                        disabled={!openGemini} onClick={() => { close(); if (openGemini) openGemini(); }}
+                        className="mt-auto flex size-9 items-center justify-center rounded-lg hover:bg-hover focus-visible:bg-hover focus-visible:outline-none disabled:opacity-35">
+                        <AgentLogo agent="gemini" size={24} />
+                      </button>
+                    );
+                  }
+                  return (
+                    <button key={kind} type="button" role="menuitemradio" data-menu-item aria-checked={kind === agent}
+                      aria-label={agents[kind]} title={available!(kind) ? agents[kind] : `${agents[kind]} ${missing!(kind)}`}
+                      disabled={!available!(kind)} onClick={() => { if (kind !== agent) selectAgent!(kind); setQuery(''); setShowOlder(false); search.current?.focus(); }}
+                      className="group relative flex size-9 items-center justify-center rounded-lg hover:bg-hover focus-visible:bg-hover focus-visible:outline-none disabled:opacity-35">
+                      <AgentLogo agent={kind} size={24} />
+                      <span className="absolute -right-1.5 h-5 w-0.5 rounded-full bg-accent opacity-0 group-aria-checked:opacity-100" />
+                    </button>
+                  );
+                })}
               </div>
             )}
             <div data-column className="flex min-w-0 flex-1 flex-col">
@@ -174,9 +181,9 @@ export function ModelPicker({
               <div role="group" aria-label="Model" className="min-h-0 flex-1 overflow-y-auto p-1.5">
                 {!words && allowDefaultModel && (
                   <button type="button" role="menuitemradio" data-menu-item aria-checked={!model} className={row} onClick={() => pick('', close)}>
-                    <span className="min-w-0 flex-1 truncate">Default model
+                    <span className="min-w-0 flex-1 truncate">{isGemini ? 'CLI default' : 'Default model'}
                       <span className="ml-2 text-[11.5px] text-faint">
-                        {defaultChoice ? `${defaultChoice.label} · CLI default` : 'set in the CLI'}
+                        {isGemini ? 'recommended' : defaultChoice ? `${defaultChoice.label} · CLI default` : 'set in the CLI'}
                       </span></span>
                     {!model && <Icon name="check" size={14} className="text-accent" />}
                   </button>
@@ -225,7 +232,7 @@ export function ModelPicker({
                 </p>}
               </div>
             </div>
-            <div data-column role="group" aria-label="Reasoning effort" className="flex w-40 shrink-0 flex-col border-l border-border">
+            {!isGemini && <div data-column role="group" aria-label="Reasoning effort" className="flex w-40 shrink-0 flex-col border-l border-border">
               <div className="flex items-baseline justify-between gap-2 px-3 pb-1 pt-3 text-xs">
                 <span className="text-muted">Reasoning</span>
                 <span className="truncate text-faint" title={modelLabel}>{current?.label ?? defaultChoice?.label ?? 'Default'}</span>
@@ -249,18 +256,18 @@ export function ModelPicker({
                   {model ? 'This model has a fixed reasoning level.' : 'Choose a model to set its reasoning level.'}
                 </p>}
               </div>
-            </div>
+            </div>}
           </div>
           <div className="flex items-center gap-3 border-t border-border px-2 py-1.5">
-            <div role="radiogroup" aria-label="Speed" className="flex gap-0.5 rounded-lg border border-border p-0.5"
+            {!isGemini && <div role="radiogroup" aria-label="Speed" className="flex gap-0.5 rounded-lg border border-border p-0.5"
               title={canFast ? 'Fast runs on the priority tier and uses more of your plan' : 'A faster tier is not available for this choice'}>
               <button type="button" role="radio" aria-checked={!fast || !canFast} className={segment}
                 onClick={() => change({ ...value, fast: false })}>Standard</button>
               <button type="button" role="radio" aria-checked={fast && canFast} disabled={!canFast} className={segment}
                 onClick={() => change({ ...value, fast: true })}><Icon name="bolt" size={12} /> Fast</button>
-            </div>
+            </div>}
             <span className="ml-auto truncate px-1 text-[11.5px] text-faint">
-              {footerNote ?? (canSwitchAgent ? 'Can be changed between messages' : 'Applies from the next message')}
+              {footerNote ?? (isGemini ? 'Verified against the live Gemini session before sending' : canSwitchAgent ? 'Can be changed between messages' : 'Applies from the next message')}
             </span>
           </div>
         </div>

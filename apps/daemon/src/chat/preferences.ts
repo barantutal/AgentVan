@@ -13,6 +13,7 @@ export function projectIdentity(cwd: string, agent: string) {
 }
 
 function validMode(agent: ChatAgent, value: unknown): value is ProjectMode {
+  if (agent === 'gemini') return value === 'deny-edits';
   return value === 'ask' || value === 'deny-edits' || value === 'accept-edits' || value === 'auto' ||
     (agent === 'claude-code' && value === 'plan') ||
     ((agent === 'codex' || agent === 'antigravity') && value === 'supervised');

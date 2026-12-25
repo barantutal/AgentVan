@@ -359,7 +359,7 @@ export class ChatService {
   }
 
   preferences(cmd: ChatPreferenceRequest) {
-    if (!cmd || (cmd.agent !== 'codex' && cmd.agent !== 'claude-code' && cmd.agent !== 'antigravity')) throw new ChatError('Choose a chat agent.');
+    if (!cmd || (cmd.agent !== 'codex' && cmd.agent !== 'claude-code' && cmd.agent !== 'antigravity' && cmd.agent !== 'gemini')) throw new ChatError('Choose a chat agent.');
     const project = projectIdentity(projectDirectory(cmd.cwd), cmd.agent);
     const result = preferences(this.db, project, cmd);
     if (!result) throw new ChatError('Check the project folder and permission mode.');
@@ -392,7 +392,7 @@ export class ChatService {
   }
 
   available(): ChatAgent[] {
-    return (['claude-code', 'codex', 'antigravity'] as const).filter(agent => this.providers[agent]);
+    return (['claude-code', 'codex', 'antigravity', 'gemini'] as const).filter(agent => this.providers[agent]);
   }
 
   activeChats() {
@@ -516,6 +516,9 @@ export class ChatService {
   }
 
   phoneControls(chat: ChatSummary) {
+    if (chat.agent === 'gemini') {
+      return { restriction: undefined, canQueue: false, canSteer: false, queuedCount: undefined };
+    }
     const live = this.live.get(chat.id);
     const profile = live?.turn.antigravityProfile ?? chat.antigravityProfile ??
       live?.turn.codexProfile ?? chat.codexProfile ?? chat.claudeProfile;
@@ -1325,7 +1328,7 @@ export class ChatService {
     }
     const previous = cmd.action === 'send' ? this.get(cmd.id) : undefined;
     const agent = cmd.action === 'create' ? cmd.agent ?? 'claude-code' : previous!.agent;
-    if (agent !== 'claude-code' && agent !== 'codex' && agent !== 'antigravity') throw new ChatError('Unsupported chat agent.');
+    if (agent !== 'claude-code' && agent !== 'codex' && agent !== 'antigravity' && agent !== 'gemini') throw new ChatError('Unsupported chat agent.');
     if (hasUploads) {
       if (phoneGrant || (cmd.action === 'create' && cmd.portable === true)) throw new ChatError(stale);
       if (agent !== 'claude-code') throw new ChatError('External file uploads are supported only in local Claude Chat.');
@@ -1351,6 +1354,19 @@ export class ChatService {
     if (portable && (cmd.source || cmd.from || cmd.attachments || !phoneChatText(cmd.text) ||
         !['ask', 'deny-edits'].includes(cmd.permission ?? '')))
       throw new ChatError('Invalid machine handoff.');
+    if (agent === 'gemini') {
+      if (phoneGrant || portable) throw new ChatError('Gemini Chat is only available on desktop and web.');
+      // ACP dispatches these before tool policy checks, including /init and $restore.
+      if (/^\s*[/$]/.test(cmd.text)) throw new ChatError('Gemini Chat cannot start a message with / or $. Add text before it or use the terminal.');
+      if (files.info.length > 0) throw new ChatError('Attachments are not supported in Gemini Chat yet.');
+      if (cmd.effort) throw new ChatError('Reasoning effort is not supported in Gemini Chat.');
+      if (cmd.permission !== undefined && cmd.permission !== 'deny-edits') {
+        throw new ChatError('Gemini Chat currently supports Read only mode.');
+      }
+      if (cmd.action === 'create' && (cmd.from !== undefined || cmd.source !== undefined)) {
+        throw new ChatError('Handoff into Gemini Chat is not supported yet.');
+      }
+    }
     if (phoneGrant || portable) {
       // Never inherit desktop tools, automatic approvals or a saved project rule.
       if (claudeProfile || codexProfile || antigravityProfile || (!portable && cmd.permission && cmd.permission !== 'ask')) throw new ChatError(stale);
@@ -1390,8 +1406,12 @@ export class ChatService {
       return existing;
     }
     const provider = this.providers[agent];
-    const label = agent === 'codex' ? 'Codex' : agent === 'antigravity' ? 'Antigravity' : 'Claude Code';
-    if (!provider) throw new ChatError('Install ' + label + ' and restart AgentVan to use this chat.');
+    const label = agent === 'codex' ? 'Codex' : agent === 'antigravity' ? 'Antigravity' : agent === 'gemini' ? 'Gemini' : 'Claude Code';
+    if (!provider) {
+      throw new ChatError(agent === 'gemini'
+        ? 'Gemini Chat is disabled. Enable AGENTVAN_GEMINI_CHAT=1 or use the terminal.'
+        : 'Install ' + label + ' and restart AgentVan to use this chat.');
+    }
     let chat: ChatSummary;
     let history: ChatTurn['history'];
     if (cmd.action === 'create') {
@@ -1418,7 +1438,7 @@ export class ChatService {
       let from: ChatSummary['from'];
       const project = projectIdentity(cwd, agent);
       if (cmd.projectId !== undefined && cmd.projectId !== project) throw new ChatError('The project folder changed. Select it again.');
-      let permission = cmd.permission ?? defaultMode(this.db, project, agent) ?? (agent === 'claude-code' ? 'ask' : 'supervised');
+      let permission = cmd.permission ?? defaultMode(this.db, project, agent) ?? (agent === 'gemini' ? 'deny-edits' : agent === 'claude-code' ? 'ask' : 'supervised');
       if (cmd.from !== undefined) {
         if (typeof cmd.from?.id !== 'string') throw new ChatError(stale);
         const source = this.get(cmd.from.id);
@@ -1445,7 +1465,7 @@ export class ChatService {
       if (cmd.model !== undefined) chat.model = cmd.model;
       if (cmd.effort !== undefined) chat.effort = cmd.effort || undefined;
       if (cmd.fast !== undefined) chat.fast = cmd.fast || undefined;
-      chat.permission = cmd.permission ?? (chat.permission === 'full' ? 'supervised' : chat.permission ?? 'ask');
+      chat.permission = cmd.permission ?? (agent === 'gemini' ? 'deny-edits' : chat.permission === 'full' ? 'supervised' : chat.permission ?? 'ask');
       delete chat.archived;
       chat.turnId = cmd.turnId;
     }

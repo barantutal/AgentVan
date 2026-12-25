@@ -58,6 +58,21 @@ test('new sessions use the selected chat agent and only Claude inherits the save
   }
 });
 
+test('Gemini chat defaults are honored only when Gemini Chat is available, and permissions stay read-only', () => {
+  const withGemini = [...installed, 'gemini'];
+  assert.equal(newChatAgent({ ...settings, launchAgent: 'gemini' }, installed), undefined);
+  assert.equal(newChatAgent({ ...settings, launchAgent: 'gemini' }, withGemini), 'gemini');
+  assert.deepEqual(chatDefaults({ ...settings, launchAgent: 'gemini' }, withGemini), { agent: 'gemini', model: '' });
+  assert.deepEqual(chatDefaults({ ...settings, launchAgent: 'gemini' }, installed), { agent: 'claude-code', model: 'sonnet' });
+  assert.deepEqual(switchedPermission(' /project ', 'gemini', 'deny-edits'), {
+    key: JSON.stringify(['/project', 'gemini']),
+    value: 'deny-edits',
+  });
+  for (const mode of ['ask', 'supervised', 'plan', 'accept-edits', 'auto', 'full']) {
+    assert.equal(switchedPermission(' /project ', 'gemini', mode), undefined);
+  }
+});
+
 test('Gemini, absent providers and old daemon snapshots keep the terminal launcher', () => {
   assert.equal(newChatAgent({ ...settings, launchAgent: 'gemini' }, installed), undefined);
   assert.equal(newChatAgent({ ...settings, launchAgent: 'antigravity' }, ['claude-code', 'codex']), undefined);

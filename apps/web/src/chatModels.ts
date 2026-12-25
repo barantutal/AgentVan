@@ -2,7 +2,7 @@ import { EFFORT_CHOICES, MODEL_CHOICES, type AgentModelChoice, type ChatAgent, t
 import { useEffect, useState } from 'react';
 import { api } from './api.ts';
 
-export const agents: Record<ChatAgent, string> = { 'claude-code': 'Claude Code', codex: 'Codex', antigravity: 'Antigravity' };
+export const agents: Record<ChatAgent, string> = { 'claude-code': 'Claude Code', codex: 'Codex', antigravity: 'Antigravity', gemini: 'Gemini' };
 export const chatAgentLabel = (agent: ChatSummaryAgent) => agents[agent];
 
 export const CLAUDE_FALLBACK_MODELS: AgentModelChoice[] = MODEL_CHOICES.map(m => ({
@@ -38,12 +38,13 @@ export function useAgentModels(agent: ChatAgent, enabled: boolean): AgentModelCh
     'claude-code': modelCache.get('claude-code'),
     codex: modelCache.get('codex'),
     antigravity: modelCache.get('antigravity'),
+    gemini: modelCache.get('gemini'),
   }));
   useEffect(() => {
     if (!enabled) return;
     let live = true;
     // Prefetch dynamic agent models once the picker is active so switching providers is instant.
-    const targets: ChatAgent[] = agent === 'claude-code' ? ['claude-code', 'codex', 'antigravity'] : [agent];
+    const targets: ChatAgent[] = agent === 'claude-code' ? ['claude-code', 'codex', 'antigravity', 'gemini'] : [agent];
     for (const target of targets) {
       void fetchAgentModels(target).then(list => {
         if (live && list.length) setChoices(current => ({ ...current, [target]: list }));
@@ -99,6 +100,7 @@ export const effortLabel = (value: string) =>
 
 /** Effort levels offered for a model. The default model of another CLI is unknown, so it offers none. */
 export function effortChoices(agent: ChatAgent, models: readonly AgentModelChoice[], model: string): string[] {
+  if (agent === 'gemini') return [];
   if (!model) {
     const def = defaultModelChoice(models);
     if (def) return def.efforts;
