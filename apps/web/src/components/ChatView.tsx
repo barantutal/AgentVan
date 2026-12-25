@@ -3,7 +3,7 @@ import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useStat
 import { api, ApiError, wsUrl } from '../api.ts';
 import { activityLabel, chatStatusLabel, groupActivity, toolTitle } from '../chatActivity.ts';
 import { collectChatSubagents } from '../chatSubagents.ts';
-import { chatDefaults, chatToolProfile } from '../newSession.ts';
+import { chatDefaults, chatToolProfile, needsNewChat, switchedPermission } from '../newSession.ts';
 import { agents, chatAgentLabel, chatEffort, effortChoices, effortLabel, useAgentModels } from '../chatModels.ts';
 import { EarlierMessages, OriginalSession, SourceEditor, type SessionDraft } from './SessionChat.tsx';
 import { chatCostUsd, formatContext, formatCost, IS_MAC, sessionTitle } from '../format.ts';
@@ -565,7 +565,7 @@ export function ChatView({
     activeChoice.effort !== (chat.effort ?? '') ||
     activeChoice.fast !== !!chat.fast
   );
-  const missingSession = chat?.status === 'error' && !chat.sessionId;
+  const missingSession = needsNewChat(chat);
   const running = chat && ['working', 'approval', 'stopping'].includes(chat.status);
   const disabled = busy || (id ? !online : !connected);
   const canDirect = !!running && chat.status !== 'stopping' && !disabled && !locked && !!text.trim() && !draft.files.length;
@@ -1166,10 +1166,7 @@ export function ChatView({
                   setLimits(undefined);
                   setSelected(kind);
                   setTools(undefined);
-                  if (mode && (
-                    (['supervised', 'full'].includes(mode.value) && kind === 'claude-code') ||
-                    (mode.value === 'plan' && kind !== 'claude-code')
-                  )) setMode(undefined);
+                  setMode(switchedPermission(cwd, kind, override));
                   setChoice({ model: '', effort: '', fast: false });
                   setError('');
                 }}
