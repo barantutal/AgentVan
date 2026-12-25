@@ -1335,6 +1335,10 @@ export class ChatService {
           : 'Previous Claude session unavailable · Started a fresh Claude session',
       });
     }
+    if (agent === 'antigravity' && chat.permission === 'auto' && antigravityProfile !== 'full') {
+      initialItems.push({ kind: 'marker', id: randomUUID(), at: now(),
+        label: 'Auto requires Full tools. AgentVan will review requests under the selected tool profile.' });
+    }
     const prompt = (cmd.text.trim() ? cmd.text : 'Review the attached files.') + files.context;
     const live: Live = { chat, startedAt: Date.now(), restartingCodex,
       ...(cmd.action === 'send' && agent === 'claude-code' && !recoveringClaude && native?.kind !== 'compact'

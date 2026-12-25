@@ -177,6 +177,7 @@ test('prefers session/resume when advertised and falls back to legacy effort-enc
     id: 'session',
     result: {
       sessionId,
+      modes: { currentModeId: 'default' },
       models: { availableModels: [{ modelId: 'gemini-4-neon-high', name: 'Gemini 4 Neon (High)' }] },
     },
   });
@@ -200,6 +201,7 @@ test('switches model and thought_level mid-chat on resumed ACP v2 sessions and h
     id: 'session',
     result: {
       sessionId,
+      modes: { currentModeId: 'default' },
       configOptions: [
         { id: 'model', category: 'model', type: 'select', currentValue: 'gemini-4-neon', options: [{ value: 'gemini-4-neon' }, { value: 'claude-opus-5-5' }] },
         { id: 'thought_level', category: 'thought_level', type: 'select', currentValue: 'medium', options: [{ value: 'medium' }, { value: 'high' }, { value: 'xhigh' }] },
@@ -222,6 +224,7 @@ test('switches model and thought_level mid-chat on resumed ACP v2 sessions and h
     id: 'session',
     result: {
       sessionId,
+      modes: { currentModeId: 'default' },
       configOptions: [
         { id: 'model', category: 'model', type: 'select', currentValue: 'gemini-4-neon', options: [{ value: 'gemini-4-neon' }, { value: 'claude-opus-5-5' }] },
         { id: 'thought_level', category: 'thought_level', type: 'select', currentValue: 'xhigh', options: [{ value: 'low' }, { value: 'high' }, { value: 'xhigh' }] },
@@ -253,6 +256,7 @@ test('switches model and thought_level mid-chat on resumed ACP v2 sessions and h
     id: 'session',
     result: {
       sessionId,
+      modes: { currentModeId: 'default' },
       models: { availableModels: [{ modelId: 'gemini-4-neon-low' }, { modelId: 'gemini-4-neon-high' }] },
     },
   });
@@ -272,7 +276,7 @@ test('handles Edit, Write, Patch (replace_file_content), Command with security w
 
   rpc.start();
   rpc.receive({ id: 'init', result: { protocolVersion: 2, agentInfo: { version: '1.6.3' }, agentCapabilities: { loadSession: true } } });
-  rpc.receive({ id: 'session', result: { sessionId } });
+  rpc.receive({ id: 'session', result: { sessionId, modes: { currentModeId: 'default' } } });
   const promptId = sent.at(-1).id;
 
   const opts = (warning?: string) => [
@@ -456,7 +460,7 @@ test('routes both elicitation ask_question forms and interaction_* permission qu
   const { sent, events, rpc } = harness(chat);
   rpc.start();
   rpc.receive({ id: 'init', result: { protocolVersion: 2, agentInfo: { version: '1.6.3' }, agentCapabilities: { loadSession: true } } });
-  rpc.receive({ id: 'session', result: { sessionId } });
+  rpc.receive({ id: 'session', result: { sessionId, modes: { currentModeId: 'default' } } });
 
   rpc.receive({
     id: 'elicit-1',
@@ -507,7 +511,7 @@ test('supports mid-turn steering (agy >= 1.5), filters forwarded child tool call
     id: 'init',
     result: { protocolVersion: 2, agentInfo: { version: '1.6.3' }, agentCapabilities: { loadSession: true } },
   });
-  rpc.receive({ id: 'session', result: { sessionId } });
+  rpc.receive({ id: 'session', result: { sessionId, modes: { currentModeId: 'default' } } });
   const firstPromptId = sent.at(-1).id;
 
   // Forwarded child tool call is ignored on the root stream
@@ -568,6 +572,59 @@ test('supports mid-turn steering (agy >= 1.5), filters forwarded child tool call
   assert.deepEqual(events.at(-1), { type: 'end', error: undefined });
 });
 
+test('restricted Auto and reviewed turns reset inherited ACP Auto before prompting', () => {
+  for (const permission of ['deny-edits', 'auto', 'ask', 'accept-edits', 'supervised', 'full'] as const) {
+    for (const antigravityProfile of ['files', 'core', 'lean'] as const) {
+      const sessionId = randomUUID();
+      const { rpc, sent, events } = harness(baseChat({ model: '', effort: undefined, permission, antigravityProfile, sessionId }));
+      const mode = { id: 'mode', category: 'mode', type: 'select', currentValue: 'auto',
+        options: [{ value: 'default' }, { value: 'auto' }] };
+      rpc.start();
+      rpc.receive({ id: 'init', result: { protocolVersion: 2, agentCapabilities: { loadSession: true } } });
+      rpc.receive({ id: 'session', result: { sessionId, configOptions: [mode] } });
+      assert.equal(sent.at(-1).method, 'session/set_config_option');
+      assert.equal(sent.at(-1).params.value, 'default');
+      rpc.receive({ id: 'mode', result: { configOptions: [mode] } });
+      assert.equal(events.at(-1)?.type, 'end');
+      assert.ok(!sent.some(f => f.method === 'session/prompt'));
+    }
+  }
+});
+
+test('reviewed ACP turns require a known mode and stop on unexpected mode changes', () => {
+  for (const missing of [true, false]) {
+    const sessionId = randomUUID();
+    const { rpc, sent, events } = harness(baseChat({ model: '', effort: undefined, permission: 'deny-edits' }));
+    const mode = { id: 'mode', category: 'mode', type: 'select', currentValue: 'auto',
+      options: [{ value: 'default' }, { value: 'auto' }] };
+    rpc.start();
+    rpc.receive({ id: 'init', result: { protocolVersion: 2, agentCapabilities: { loadSession: true } } });
+    rpc.receive({ id: 'session', result: { sessionId, configOptions: missing ? [] : [mode] } });
+    if (!missing) {
+      rpc.receive({ id: 'mode', result: { configOptions: [{ ...mode, currentValue: 'default' }] } });
+      assert.equal(sent.at(-1).method, 'session/prompt');
+      rpc.receive({ method: 'session/update', params: { sessionId,
+        update: { sessionUpdate: 'config_option_update', configOptions: [mode] } } });
+    } else assert.ok(!sent.some(f => f.method === 'session/prompt'));
+    assert.equal(events.at(-1)?.type, 'end');
+  }
+});
+
+test('Files Auto resets legacy mode and denies shell requests', () => {
+  const sessionId = randomUUID();
+  const { rpc, sent } = harness(baseChat({ model: '', effort: undefined, permission: 'auto', antigravityProfile: 'files' }));
+  rpc.start();
+  rpc.receive({ id: 'init', result: { protocolVersion: 2, agentCapabilities: { loadSession: true } } });
+  rpc.receive({ id: 'session', result: { sessionId, modes: { currentModeId: 'auto', availableModes: [{ id: 'auto' }, { id: 'default' }] } } });
+  assert.equal(sent.at(-1).params.modeId, 'default');
+  rpc.receive({ id: 'mode', result: {} });
+  assert.equal(sent.at(-1).method, 'session/prompt');
+  rpc.receive({ id: 'shell', method: 'session/request_permission', params: { sessionId,
+    options: [{ optionId: 'y', kind: 'allow_once' }, { optionId: 'n', kind: 'reject_once' }],
+    toolCall: { toolCallId: 'shell', kind: 'execute', rawInput: { CommandLine: 'echo test' } } } });
+  assert.equal(sent.at(-1).result.outcome.optionId, 'n');
+});
+
 test('aborts if a pending approval payload changes during review and blocks restricted tools in files profile', () => {
   const sessionId = randomUUID();
   const chat = baseChat({ model: '', effort: undefined, permission: 'ask', antigravityProfile: 'files' });
@@ -575,7 +632,7 @@ test('aborts if a pending approval payload changes during review and blocks rest
 
   rpc.start();
   rpc.receive({ id: 'init', result: { protocolVersion: 2, agentInfo: { version: '1.6.3' }, agentCapabilities: { loadSession: true } } });
-  rpc.receive({ id: 'session', result: { sessionId } });
+  rpc.receive({ id: 'session', result: { sessionId, modes: { currentModeId: 'default' } } });
 
   // Shell command in `files` profile is automatically rejected
   rpc.receive({
@@ -628,7 +685,7 @@ test('emits available slash commands, formats swarm/subagent calls and links chi
 
   rpc.start();
   rpc.receive({ id: 'init', result: { protocolVersion: 2, agentInfo: { version: '1.6.3' }, agentCapabilities: { loadSession: true } } });
-  rpc.receive({ id: 'session', result: { sessionId } });
+  rpc.receive({ id: 'session', result: { sessionId, modes: { currentModeId: 'default' } } });
   const promptId = sent.at(-1).id;
 
   rpc.receive({
@@ -709,7 +766,7 @@ test('holds turn open for post-settle background commands until wake reply finis
 
   rpc.start();
   rpc.receive({ id: 'init', result: { protocolVersion: 2, agentInfo: { version: '1.6.3' }, agentCapabilities: { loadSession: true } } });
-  rpc.receive({ id: 'session', result: { sessionId } });
+  rpc.receive({ id: 'session', result: { sessionId, modes: { currentModeId: 'default' } } });
   const promptId = sent.at(-1).id;
 
   // Start non-daemon command
@@ -750,7 +807,7 @@ test('auto-approves read_file strictly for owned answer images and reads child s
 
   rpc.start();
   rpc.receive({ id: 'init', result: { protocolVersion: 2, agentInfo: { version: '1.6.3' }, agentCapabilities: { loadSession: true } } });
-  rpc.receive({ id: 'session', result: { sessionId } });
+  rpc.receive({ id: 'session', result: { sessionId, modes: { currentModeId: 'default' } } });
 
   rpc.receive({
     id: 'elicit-img',
@@ -824,7 +881,7 @@ test('routes forwarded child subagent tool calls into live subagent activity eve
 
   rpc.start();
   rpc.receive({ id: 'init', result: { protocolVersion: 2, agentInfo: { version: '1.6.3' }, agentCapabilities: { loadSession: true } } });
-  rpc.receive({ id: 'session', result: { sessionId } });
+  rpc.receive({ id: 'session', result: { sessionId, modes: { currentModeId: 'default' } } });
   const promptId = sent.at(-1).id;
 
   // Root launches a subagent

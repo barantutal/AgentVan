@@ -78,7 +78,7 @@ export class Approvals {
     });
   }
 
-  private current(terminal: string, session: string, question: boolean, since?: string) {
+  private current(terminal: string, session: string, question: boolean, since?: string, queued = false) {
     const t = this.store.getTerminal(terminal);
     const row = this.store.getSession(session);
     return (
@@ -89,7 +89,9 @@ export class Approvals {
       t.agentKind === row.agentKind &&
       row.status === 'needs_permission' &&
       (!since || row.attention?.since === since) &&
-      row.attention?.reason === (question ? 'question' : 'permission')
+      (queued
+        ? row.attention?.reason === 'question' || row.attention?.reason === 'permission'
+        : row.attention?.reason === (question ? 'question' : 'permission'))
     );
   }
 
@@ -98,7 +100,7 @@ export class Approvals {
       if (
         response.destroyed ||
         request.expires <= Date.now() ||
-        !this.current(terminal, request.sessionId, !!request.questions, googleSince) ||
+        !this.current(terminal, request.sessionId, !!request.questions, googleSince, true) ||
         (googleSince && !request.questions && !this.googleEnabled()) ||
         (request.questions && !this.questionsEnabled())
       )
@@ -182,7 +184,7 @@ export class Approvals {
     // A parallel batch of calls shares one attention state, but each has its own
     // short-lived request and a separate HTTP response.
     const batch = [...this.pending.values()].find(
-      (p) => p.googleSince && p.terminal === t.id && p.request.sessionId === session && !!p.request.questions === question,
+      (p) => p.googleSince && p.terminal === t.id && p.request.sessionId === session,
     );
     if (row.status !== 'working' && !batch) return {};
     const result = await this.enqueue(env, input, response, tool, question, batch?.googleSince ?? env.at);
@@ -203,9 +205,14 @@ export class Approvals {
     const questions = question ? parseQuestions(input, env.session.agentKind) : undefined;
     if (question && !questions) return;
     if (googleSince) {
-      if (this.store.getSession(sessionId)?.status === 'working') this.sessions.handleEvent(env);
-      if (!this.current(terminalId, sessionId, question, googleSince)) return;
+      const starting = this.store.getSession(sessionId)?.status === 'working';
+      if (starting) this.sessions.handleEvent(env);
+      if (!this.current(terminalId, sessionId, question, googleSince, !starting)) return;
     }
+    const attention = this.store.getSession(sessionId)?.attention;
+    if (!attention) return;
+    const releaseReview = this.sessions.holdReview(sessionId, googleSince
+      ? { ...attention, reason: question ? 'question' : 'permission', tool } : attention);
     const id = randomUUID();
     const request: PhoneApproval = {
       id,
@@ -223,35 +230,39 @@ export class Approvals {
       const finish = (decision?: Result) => {
         clearTimeout(timer);
         response.off('close', cancel);
-        const existed = this.pending.delete(id);
-        if (existed) {
-          const at = new Date().toISOString();
-          if (decision === 'allow' || decision === 'deny') {
-            this.onActivity?.({
-              type: decision === 'allow' ? 'approval_approved' : 'approval_denied',
-              request,
-              terminalId,
-              agent: env.session.agentKind,
-              at,
-            });
-          } else if (decision && typeof decision === 'object') {
-            this.onActivity?.({
-              type: 'question_answered',
-              request,
-              terminalId,
-              agent: env.session.agentKind,
-              at,
-            });
-          } else {
-            this.onActivity?.({ type: 'released', request, at });
-          }
+        if (!this.pending.delete(id)) return;
+        const remaining = releaseReview();
+        const at = new Date().toISOString();
+        if (decision === 'allow' || decision === 'deny') {
+          this.onActivity?.({
+            type: decision === 'allow' ? 'approval_approved' : 'approval_denied',
+            request,
+            terminalId,
+            agent: env.session.agentKind,
+            at,
+          });
+        } else if (decision && typeof decision === 'object') {
+          this.onActivity?.({
+            type: 'question_answered',
+            request,
+            terminalId,
+            agent: env.session.agentKind,
+            at,
+          });
+        } else {
+          this.onActivity?.({ type: 'released', request, at });
         }
         // A released pre-tool hook continues to the CLI's normal checks. Do not
         // clear a newer turn, a real permission prompt, or a parallel review.
-        if (
+        if ((decision || googleSince) && remaining && this.current(terminalId, sessionId, question, googleSince)) {
+          const row = this.store.getSession(sessionId)!;
+          if (row.attention?.since === attention.since && row.attention.tool === attention.tool) {
+            this.store.saveSession({ ...row, attention: remaining });
+          }
+        } else if (
           (decision || googleSince) &&
           ![...this.pending.values()].some((p) => p.terminal === terminalId) &&
-          this.current(terminalId, sessionId, question, googleSince)
+          this.current(terminalId, sessionId, question, googleSince, !!googleSince)
         ) {
           this.sessions.userAnswered(terminalId);
         }
