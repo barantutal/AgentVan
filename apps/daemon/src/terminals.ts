@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import {
   EFFORT_CHOICES,
+  HANDOFF_BUDGETS,
   isShellTerminal,
   LAUNCH_PROFILES,
   type LaunchRequest,
@@ -101,7 +102,12 @@ export class TerminalManager {
     if (req.resumeSessionId !== undefined && !SESSION_ID.test(req.resumeSessionId)) {
       throw new LaunchError('Invalid session id.');
     }
-    if (req.prompt !== undefined && req.prompt.length > 20_000) throw new LaunchError('Initial prompt is too long.');
+    if (req.prompt !== undefined && req.prompt.includes('\0')) {
+      throw new LaunchError('Initial prompt contains unsupported control characters.');
+    }
+    if (req.prompt !== undefined && req.prompt.length > HANDOFF_BUDGETS.terminal.detailed.hardMaxChars) {
+      throw new LaunchError('Initial prompt is too long.');
+    }
     if (req.profile !== undefined && !LAUNCH_PROFILES.includes(req.profile)) throw new LaunchError('Invalid profile.');
     const profile = req.profile ?? 'full';
     const load = profile === 'custom' ? validLoad(req.load) : null;
@@ -214,6 +220,10 @@ export class TerminalManager {
         `${agent}; code=$?; if [ "$code" -ne 0 ]; then echo; ` +
         `${shellQuote(this.tmux.bin || 'tmux')} set-option -t ${shellQuote(terminalId)} @agentvan_exit "$code" 2>/dev/null; ` +
         `echo "[agentvan] Agent exited with code $code. Press Enter to close the window."; read _; fi`;
+
+      if (Buffer.byteLength(shellCommand) > HANDOFF_BUDGETS.terminal.maxCommandBytes) {
+        throw new LaunchError('Initial prompt exceeds safe shell command size after quoting.');
+      }
 
       if (sessionId) this.sessions.registerLaunch({
         sessionId, terminalId, agentKind: terminal.agentKind, cwd, resumed: Boolean(o.resume),

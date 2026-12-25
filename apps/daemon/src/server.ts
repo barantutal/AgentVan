@@ -27,12 +27,17 @@ import { ConfigError } from './adapters/claude-code/project-config.ts';
 import {
   ALL_SEARCH_DOMAINS,
   CHAT_UPLOAD_FILE_LIMIT,
+  HANDOFF_BUDGETS,
+  isHandoffDestination,
+  isHandoffMode,
   LAUNCH_AGENTS,
   MEMORY_TYPES,
   type CodeFilePreviewResponse,
   type CodeSearchResponse,
   type ExternalHookActionRequest,
   type ExternalMonitoringStatusDTO,
+  type HandoffDestination,
+  type HandoffMode,
   type MemoryImportRequest,
   type AgentStatusDTO,
   type AgentVanMemoryResponse,
@@ -81,7 +86,7 @@ import type { Notifier } from './notifier.ts';
 import { isEffort, isModel, isSummaryModel, SettingsError, type Settings } from './settings.ts';
 import { SleepController, SleepError } from './sleep.ts';
 import { type Store, toSessionDTO } from './store.ts';
-import { type LlmRunner, summarizeItems, SummarizerError } from './summarizer.ts';
+import { type LlmRunner, summarizeForHandoff, SummarizerError } from './summarizer.ts';
 import { LaunchError, type TerminalManager } from './terminals.ts';
 import { saveTerminalFile, TERMINAL_FILE_LIMIT } from './terminal-files.ts';
 import { UnifiedSearchService } from './unified-search.ts';
@@ -378,7 +383,29 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
   const validTargetAgent = (raw: unknown): LaunchAgent | undefined =>
     typeof raw === 'string' && (LAUNCH_AGENTS as readonly string[]).includes(raw) ? (raw as LaunchAgent) : undefined;
 
-  app.get<{ Params: { id: string; view: string }; Querystring: { file?: string } }>(
+  const parseHandoffOptions = (
+    rawDestination: unknown,
+    rawMode: unknown,
+    defaultDestination: HandoffDestination,
+  ): { ok: true; destination: HandoffDestination; mode: HandoffMode } | { ok: false; error: string } => {
+    let destination = defaultDestination;
+    if (rawDestination !== undefined && rawDestination !== '') {
+      if (!isHandoffDestination(rawDestination)) {
+        return { ok: false, error: 'Invalid handoff destination. Expected chat, terminal, or machine.' };
+      }
+      destination = rawDestination;
+    }
+    let mode: HandoffMode = 'smart';
+    if (rawMode !== undefined && rawMode !== '') {
+      if (!isHandoffMode(rawMode)) {
+        return { ok: false, error: 'Invalid handoff mode. Expected smart or detailed.' };
+      }
+      mode = rawMode;
+    }
+    return { ok: true, destination, mode };
+  };
+
+  app.get<{ Params: { id: string; view: string }; Querystring: { file?: string; destination?: string; mode?: string } }>(
     '/api/chats/:id/:view', async (req, reply) => {
       reply.header('cache-control', 'no-store');
       if (!deps.chats) return reply.code(503).send({ error: 'Chat is unavailable.' });
@@ -386,13 +413,22 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
       try {
         if (view === 'changes') return await deps.chats.changes(id, req.query.file);
         if (view === 'handoff') {
+          const parsed = parseHandoffOptions(req.query.destination, req.query.mode, 'chat');
+          if (!parsed.ok) return reply.code(400).send({ error: parsed.error });
           const chat = deps.chats.get(id);
           const episode = chat.sessionId ? episodes?.get(chat.sessionId)?.episode ?? null : null;
-          const result = await deps.chats.handoff(id, episode);
+          const result = await deps.chats.handoff(id, episode, {
+            destination: parsed.destination,
+            mode: parsed.mode,
+          });
           const excludeSource = Boolean(deps.chats.lastErrorKind(id));
           return { ...result, canSummarize: canSummarizeHandoff(chat.agent, excludeSource) };
         }
-        if (view === 'machine-handoff') return deps.chats.machineHandoff(id);
+        if (view === 'machine-handoff') {
+          const parsed = parseHandoffOptions('machine', req.query.mode, 'machine');
+          if (!parsed.ok) return reply.code(400).send({ error: parsed.error });
+          return deps.chats.machineHandoff(id, undefined, { mode: parsed.mode });
+        }
         if (view === 'machine-patch') return await deps.chats.machinePatch(id);
         return reply.code(404).send({ error: 'Unknown chat view.' });
       } catch (err) {
@@ -402,25 +438,40 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
       }
     });
 
-  app.post<{ Params: { id: string }; Body: { targetAgent?: unknown } | undefined }>(
+  app.post<{ Params: { id: string }; Body: { targetAgent?: unknown; destination?: unknown; mode?: unknown; turnId?: unknown } | undefined }>(
     '/api/chats/:id/handoff/summarize', async (req, reply) => {
       reply.header('cache-control', 'no-store');
       if (!deps.chats) return reply.code(503).send({ error: 'Chat is unavailable.' });
       if (!deps.summarizer || deps.summarizer.available === false) {
         return reply.code(400).send({ error: 'No supported coding agent CLI is available to summarize this handoff.' });
       }
+      const parsed = parseHandoffOptions(req.body?.destination, req.body?.mode, 'chat');
+      if (!parsed.ok) return reply.code(400).send({ error: parsed.error });
       const targetAgent = validTargetAgent(req.body?.targetAgent);
+      const requestedTurnId = typeof req.body?.turnId === 'string' && req.body.turnId.trim() ? req.body.turnId.trim() : undefined;
       try {
-        const { chat, items, errorKind } = deps.chats.handoffItems(req.params.id);
+        const { chat, turnId: initialTurnId, items, errorKind } = deps.chats.handoffItems(req.params.id);
+        if (requestedTurnId && requestedTurnId !== initialTurnId) {
+          return reply.code(409).send({ error: 'The conversation changed. Refresh the handoff draft and try again.' });
+        }
         const excludeSource = Boolean(errorKind);
-        const { content, model } = await summarizeItems(deps.summarizer, items, {
+        const { content, extras, model, partial, partialReason } = await summarizeForHandoff(deps.summarizer, items, {
           preferProvider: targetAgent,
           excludeProviders: excludeSource ? [chat.agent] : undefined,
         });
         const result = await deps.chats.handoff(
           req.params.id,
           { content, stale: false, model },
-          { aiSummarized: true, summaryProvider: model },
+          {
+            aiSummarized: true,
+            summaryProvider: model,
+            summaryExtras: extras,
+            summaryPartial: partial,
+            summaryPartialReason: partialReason,
+            expectedTurnId: initialTurnId,
+            destination: parsed.destination,
+            mode: parsed.mode,
+          },
         );
         return { ...result, canSummarize: canSummarizeHandoff(chat.agent, excludeSource) };
       } catch (err) {
@@ -605,51 +656,108 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
     return { ok: true };
   });
 
-  app.get<{ Params: { id: string } }>('/api/sessions/:id/chat', async (req, reply) => {
+  app.get<{ Params: { id: string }; Querystring: { mode?: string } }>('/api/sessions/:id/chat', async (req, reply) => {
     reply.header('cache-control', 'no-store');
+    const parsed = parseHandoffOptions('chat', req.query.mode, 'chat');
+    if (!parsed.ok) return reply.code(400).send({ error: parsed.error });
     const { id } = req.params;
     const source = sessionSource(store, search, id);
     if (!source) return reply.code(404).send({ error: 'Source session or project unavailable.' });
     const { cwd, messages, revision, canFork } = source;
+    const row = store.getSession(id);
     const episode = episodes.get(id).episode;
-    const prompt = handoffPrompt(search.handoffMessages(id), episode, await workspaceStatus(cwd));
+    const win = search.handoffWindow(id, {
+      limit: parsed.mode === 'detailed' ? 80 : 40,
+      expectedTotal: row?.summary?.messageCount ?? null,
+    });
+    const prompt = handoffPrompt(win.messages, episode, await workspaceStatus(cwd), {
+      destination: 'chat',
+      mode: parsed.mode,
+      maxCharsOverride: HANDOFF_BUDGETS.chat.sessionSummaryMaxChars,
+      sourceMeta: {
+        totalMessages: win.sourceCoverage === 'unknown' ? null : win.totalIndexed,
+        sourceCoverage: win.sourceCoverage,
+        ...(win.partialReason ? { partialReason: win.partialReason } : {}),
+      },
+    });
     return { cwd, messages, revision, canFork, prompt, hasSummary: !!episode?.content && !episode.stale } satisfies SessionChatPreview;
   });
 
-  app.get<{ Params: { id: string } }>('/api/sessions/:id/handoff', async (req, reply) => {
-    reply.header('cache-control', 'no-store');
-    const row = store.getSession(req.params.id);
-    if (!row || !adapters.has(row.agentKind)) return reply.code(404).send({ error: 'Session not found.' });
-    const { cwd } = toSessionDTO(row);
-    if (!cwd) return reply.code(400).send({ error: 'This session has no project directory.' });
-    const status = await workspaceStatus(cwd);
-    const sourceAgent = (LAUNCH_AGENTS as readonly string[]).includes(row.agentKind)
-      ? (row.agentKind as LaunchAgent)
-      : 'claude-code';
-    const episode = episodes.get(row.id).episode;
-    const pkg = buildHandoffPackage({
-      sourceKind: 'session',
-      sourceId: row.id,
-      sourceAgent,
-      cwd,
-      messages: search.handoffMessages(row.id),
-      episode,
-      gitStatus: status,
-    });
-    const excludeSource = row.lastError?.kind === 'usage_limit' || row.lastError?.kind === 'credits_depleted';
-    return { cwd, prompt: pkg.prompt, package: pkg, canSummarize: canSummarizeHandoff(sourceAgent, excludeSource) };
-  });
+  const sessionHandoffRevision = (row: NonNullable<ReturnType<Store['getSession']>>): string => {
+    const counts = search.counts(row.id);
+    return crypto
+      .createHash('sha256')
+      .update(JSON.stringify([
+        row.id,
+        row.cwd,
+        row.transcriptPath,
+        row.transcriptOffset,
+        row.status,
+        row.lastActivityAt,
+        row.summary?.messageCount ?? 0,
+        counts.conversational,
+      ]))
+      .digest('hex')
+      .slice(0, 16);
+  };
 
-  app.post<{ Params: { id: string }; Body: { targetAgent?: unknown } | undefined }>(
+  app.get<{ Params: { id: string }; Querystring: { destination?: string; mode?: string } }>(
+    '/api/sessions/:id/handoff', async (req, reply) => {
+      reply.header('cache-control', 'no-store');
+      const parsed = parseHandoffOptions(req.query.destination, req.query.mode, 'terminal');
+      if (!parsed.ok) return reply.code(400).send({ error: parsed.error });
+      const row = store.getSession(req.params.id);
+      if (!row || !adapters.has(row.agentKind)) return reply.code(404).send({ error: 'Session not found.' });
+      const { cwd } = toSessionDTO(row);
+      if (!cwd) return reply.code(400).send({ error: 'This session has no project directory.' });
+      const revision = sessionHandoffRevision(row);
+      const status = parsed.destination === 'machine' ? '' : await workspaceStatus(cwd);
+      const sourceAgent = (LAUNCH_AGENTS as readonly string[]).includes(row.agentKind)
+        ? (row.agentKind as LaunchAgent)
+        : 'claude-code';
+      const episode = parsed.destination === 'machine' ? null : episodes.get(row.id).episode;
+      const win = search.handoffWindow(row.id, {
+        limit: parsed.mode === 'detailed' ? 80 : 40,
+        expectedTotal: row.summary?.messageCount ?? null,
+      });
+      const pkg = buildHandoffPackage({
+        sourceKind: 'session',
+        sourceId: row.id,
+        sourceAgent,
+        cwd,
+        messages: win.messages,
+        episode,
+        gitStatus: status,
+        destination: parsed.destination,
+        mode: parsed.mode,
+        maxCharsOverride: parsed.destination === 'chat' ? HANDOFF_BUDGETS.chat.sessionSummaryMaxChars : undefined,
+        sourceMeta: {
+          totalMessages: win.sourceCoverage === 'unknown' ? null : win.totalIndexed,
+          sourceCoverage: win.sourceCoverage,
+          ...(win.partialReason ? { partialReason: win.partialReason } : {}),
+        },
+      });
+      const excludeSource = row.lastError?.kind === 'usage_limit' || row.lastError?.kind === 'credits_depleted';
+      return { cwd, revision, prompt: pkg.prompt, package: pkg, canSummarize: canSummarizeHandoff(sourceAgent, excludeSource) };
+    });
+
+  app.post<{ Params: { id: string }; Body: { targetAgent?: unknown; destination?: unknown; mode?: unknown; revision?: unknown } | undefined }>(
     '/api/sessions/:id/handoff/summarize', async (req, reply) => {
       reply.header('cache-control', 'no-store');
       if (!deps.summarizer || deps.summarizer.available === false) {
         return reply.code(400).send({ error: 'No supported coding agent CLI is available to summarize this handoff.' });
       }
+      const parsed = parseHandoffOptions(req.body?.destination, req.body?.mode, 'terminal');
+      if (!parsed.ok) return reply.code(400).send({ error: parsed.error });
       const row = store.getSession(req.params.id);
       if (!row || !adapters.has(row.agentKind)) return reply.code(404).send({ error: 'Session not found.' });
       const { cwd } = toSessionDTO(row);
       if (!cwd) return reply.code(400).send({ error: 'This session has no project directory.' });
+      const initialRevision = sessionHandoffRevision(row);
+      const requestedRevision = typeof req.body?.revision === 'string' && req.body.revision.trim() ? req.body.revision.trim() : undefined;
+      if (requestedRevision && requestedRevision !== initialRevision) {
+        return reply.code(409).send({ error: 'The session changed. Refresh the handoff draft and try again.' });
+      }
       const sourceAgent = (LAUNCH_AGENTS as readonly string[]).includes(row.agentKind)
         ? (row.agentKind as LaunchAgent)
         : 'claude-code';
@@ -657,31 +765,72 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
       const excludeSource = row.lastError?.kind === 'usage_limit' || row.lastError?.kind === 'credits_depleted';
       try {
         const adapter = adapters.get(row.agentKind);
-        const items = row.transcriptPath && adapter?.readItems
-          ? (await adapter.readItems(row.transcriptPath, { limit: 1_000_000 })).items
-          : search.handoffMessages(row.id).map((m, i) => ({
-              id: `msg-${i}`,
-              kind: m.kind,
-              text: m.text,
-              at: null,
-            }));
-        const { content, model } = await summarizeItems(deps.summarizer, items, {
+        const win = search.handoffWindow(row.id, {
+          limit: parsed.mode === 'detailed' ? 80 : 40,
+          expectedTotal: row.summary?.messageCount ?? null,
+        });
+        let items: import('@agentvan/shared').TranscriptItem[];
+        let sourcePartial = false;
+        let sourcePartialReason: string | undefined;
+        if (row.transcriptPath && adapter?.readItems) {
+          const read = await adapter.readItems(row.transcriptPath, { limit: 1_000_000 });
+          items = read.items;
+          if (read.hasBefore || read.hasAfter) {
+            sourcePartial = true;
+            sourcePartialReason = 'Transcript read returned a partial window; older or newer items may be omitted.';
+          }
+        } else {
+          items = win.messages.map((m, i) => ({
+            id: `msg-${i}`,
+            kind: m.kind,
+            text: m.text,
+            at: null,
+          }));
+          if (win.sourceCoverage !== 'complete' || row.transcriptPath) {
+            sourcePartial = true;
+            sourcePartialReason =
+              win.partialReason ?? 'Full transcript was unavailable; summary was generated from indexed excerpts.';
+          }
+        }
+        const { content, extras, model, partial, partialReason } = await summarizeForHandoff(deps.summarizer, items, {
           preferProvider: targetAgent,
           excludeProviders: excludeSource ? [sourceAgent] : undefined,
+          sourcePartial,
+          sourcePartialReason,
         });
-        const status = await workspaceStatus(cwd);
+        // Revalidate session revision after async model work to reject stale results.
+        const latestRow = store.getSession(req.params.id);
+        if (!latestRow || sessionHandoffRevision(latestRow) !== initialRevision) {
+          return reply.code(409).send({ error: 'The session changed while generating the summary. Refresh the handoff draft and try again.' });
+        }
+        const status = parsed.destination === 'machine' ? '' : await workspaceStatus(cwd);
+        const latestAfterStatus = store.getSession(req.params.id);
+        if (!latestAfterStatus || sessionHandoffRevision(latestAfterStatus) !== initialRevision) {
+          return reply.code(409).send({ error: 'The session changed while generating the summary. Refresh the handoff draft and try again.' });
+        }
+        const effectiveCoverage = partial ? 'partial' : win.sourceCoverage;
         const pkg = buildHandoffPackage({
           sourceKind: 'session',
           sourceId: row.id,
           sourceAgent,
           cwd,
-          messages: search.handoffMessages(row.id),
+          messages: win.messages,
           episode: { content, stale: false, model },
           gitStatus: status,
           aiSummarized: true,
           summaryProvider: model,
+          summaryExtras: extras,
+          summaryPartial: partial,
+          destination: parsed.destination,
+          mode: parsed.mode,
+          maxCharsOverride: parsed.destination === 'chat' ? HANDOFF_BUDGETS.chat.sessionSummaryMaxChars : undefined,
+          sourceMeta: {
+            totalMessages: win.sourceCoverage === 'unknown' ? null : win.totalIndexed,
+            sourceCoverage: effectiveCoverage,
+            ...(partialReason ?? win.partialReason ? { partialReason: partialReason ?? win.partialReason } : {}),
+          },
         });
-        return { cwd, prompt: pkg.prompt, package: pkg, canSummarize: canSummarizeHandoff(sourceAgent, excludeSource) };
+        return { cwd, revision: initialRevision, prompt: pkg.prompt, package: pkg, canSummarize: canSummarizeHandoff(sourceAgent, excludeSource) };
       } catch (err) {
         if (err instanceof SummarizerError) return reply.code(400).send({ error: err.message });
         throw err;

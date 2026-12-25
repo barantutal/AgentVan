@@ -5,6 +5,8 @@ import {
   alternativeAgents,
   chatLimitTrigger,
   handoffChecklist,
+  handoffCoverageSummary,
+  handoffProvenanceLabel,
   handoffTriggerHeading,
   sessionLimitTrigger,
 } from '../src/smartHandoff.ts';
@@ -127,4 +129,88 @@ test('alternativeAgents excludes the source agent and respects surface capabilit
     { agent: 'claude-code', label: 'Claude Code', surface: 'terminal' },
     { agent: 'gemini', label: 'Google Gemini', surface: 'terminal' },
   ]);
+});
+
+test('handoffChecklist, provenance and coverage handle truthful local, stale and legacy packages', () => {
+  // Local-only package with unattributed Git change (no invented completed/remaining/attributed files)
+  const localPkg = {
+    sourceKind: 'chat',
+    sourceId: 'c-local',
+    sourceAgent: 'claude-code',
+    cwd: '/repo',
+    aiSummarized: false,
+    summarySource: 'local',
+    coverage: {
+      includedMessages: 3,
+      shortenedMessages: 1,
+      omittedMessages: 2,
+      totalMessages: 5,
+      sourceCoverage: 'complete',
+    },
+    structured: {
+      title: 'Plan only',
+      goal: 'Produce a plan',
+      modifiedFiles: [],
+      completedSteps: [],
+      remainingWork: [],
+      decisions: [],
+      fileAttribution: {
+        agentEdited: [],
+        summaryReported: [],
+        workingTree: ['preexisting.ts'],
+      },
+    },
+    sections: {
+      summary: true,
+      files: false,
+      completed: false,
+      remaining: false,
+      decisions: false,
+      workingTree: true,
+    },
+    prompt: 'Handoff prompt',
+  };
+  assert.equal(handoffProvenanceLabel(localPkg), 'Local excerpts');
+  assert.equal(handoffCoverageSummary(localPkg), '3 messages included · 1 shortened · 2 omitted');
+  const rows = handoffChecklist(localPkg);
+  assert.equal(rows.find(r => r.key === 'files')?.ready, false);
+  assert.equal(rows.find(r => r.key === 'files')?.note, '1 unattributed in Git');
+  assert.equal(rows.find(r => r.key === 'completed')?.ready, false);
+  assert.equal(rows.find(r => r.key === 'completed')?.note, 'Not summarized');
+
+  // Stale cached summary
+  assert.equal(
+    handoffProvenanceLabel({ ...localPkg, summarySource: 'stale' }),
+    'Outdated cached summary',
+  );
+  const staleRows = handoffChecklist({ ...localPkg, summarySource: 'stale' });
+  assert.equal(staleRows.find(r => r.key === 'completed')?.note, 'Outdated summary');
+
+  // Partial AI summary & unknown source coverage
+  assert.equal(
+    handoffProvenanceLabel({ ...localPkg, aiSummarized: true, summarySource: 'ai', summaryPartial: true }),
+    'AI summary (partial history)',
+  );
+  assert.equal(
+    handoffCoverageSummary({
+      ...localPkg,
+      coverage: { includedMessages: 4, shortenedMessages: 0, omittedMessages: null, totalMessages: null, sourceCoverage: 'unknown' },
+    }),
+    '4 messages included · incomplete source history',
+  );
+
+  // Old-client compatibility: missing optional fields still produce valid checklist and provenance
+  const legacyPkg = {
+    sourceKind: 'session',
+    sourceId: 's1',
+    sourceAgent: 'codex',
+    cwd: '/repo',
+    aiSummarized: false,
+    structured: { title: 'Legacy', goal: 'Legacy goal', modifiedFiles: [], completedSteps: [], remainingWork: [], decisions: [] },
+    sections: { summary: true, files: false, completed: false, remaining: false, decisions: false },
+    prompt: 'Legacy prompt',
+  };
+  assert.equal(handoffProvenanceLabel(legacyPkg), 'Local excerpts');
+  assert.equal(handoffCoverageSummary(legacyPkg), null);
+  assert.equal(handoffChecklist(legacyPkg).length, 5);
 });

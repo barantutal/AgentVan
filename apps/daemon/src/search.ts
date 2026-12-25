@@ -217,18 +217,58 @@ export class SearchIndex {
   }
 
   /** Keep the opening request and latest user turn even outside the recent window. */
-  handoffMessages(sessionId: string): { kind: 'user' | 'assistant'; text: string }[] {
-    return this.db.prepare<[string], { kind: 'user' | 'assistant'; text: string }>(
+  handoffMessages(sessionId: string, limit = 40): { kind: 'user' | 'assistant'; text: string }[] {
+    return this.handoffWindow(sessionId, { limit }).messages;
+  }
+
+  /**
+   * Bounded retrieval for session handoff with stable chronological ordering,
+   * first/latest user anchors, and explicit source coverage metadata.
+   */
+  handoffWindow(
+    sessionId: string,
+    options: { limit?: number; expectedTotal?: number | null } = {},
+  ): {
+    messages: { kind: 'user' | 'assistant'; text: string }[];
+    totalIndexed: number;
+    omittedIndexed: number;
+    sourceCoverage: 'complete' | 'partial' | 'unknown';
+    partialReason?: string;
+  } {
+    const boundedLimit = Math.max(1, Math.min(200, Math.floor(options.limit ?? 40)));
+    const messages = this.db.prepare<[string, number], { kind: 'user' | 'assistant'; text: string }>(
       `WITH conversation AS (
          SELECT id, kind FROM messages
          WHERE session_id = ? AND kind IN ('user', 'assistant')
        )
        SELECT kind, text FROM messages
-       WHERE id IN (SELECT id FROM conversation ORDER BY id DESC LIMIT 10)
+       WHERE id IN (SELECT id FROM conversation ORDER BY id DESC LIMIT ?)
           OR id = (SELECT MIN(id) FROM conversation WHERE kind = 'user')
           OR id = (SELECT MAX(id) FROM conversation WHERE kind = 'user')
        ORDER BY id`,
-    ).all(sessionId);
+    ).all(sessionId, boundedLimit);
+    const totalIndexed = this.counts(sessionId).conversational;
+    const omittedIndexed = Math.max(0, totalIndexed - messages.length);
+    const expectedTotal = options.expectedTotal ?? null;
+    if (expectedTotal !== null && expectedTotal > totalIndexed) {
+      return {
+        messages,
+        totalIndexed,
+        omittedIndexed,
+        sourceCoverage: 'unknown',
+        partialReason: 'Session transcript is only partially indexed; older messages may be missing.',
+      };
+    }
+    if (omittedIndexed > 0) {
+      return {
+        messages,
+        totalIndexed,
+        omittedIndexed,
+        sourceCoverage: 'partial',
+        partialReason: `Loaded the opening request and ${messages.length} bounded messages from ${totalIndexed} indexed messages.`,
+      };
+    }
+    return { messages, totalIndexed, omittedIndexed: 0, sourceCoverage: 'complete' };
   }
 
   /** Indexed message counts of a session */
