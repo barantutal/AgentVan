@@ -1,4 +1,4 @@
-import type { SessionChatPreview, ChatPreferences, ChatPreferenceRequest, ChatCheckout, ChatChanges, ChatCommand, ChatSlashCommand, ChatSubagentTranscript, ChatSummary } from '@agentvan/shared';
+import type { SessionChatPreview, ChatPreferences, ChatPreferenceRequest, ChatCheckout, ChatChanges, ChatCommand, ChatReviewPreference, ChatReviewPreferenceMode, ChatReviewRecord, ChatReviewsResponse, ChatSlashCommand, ChatSubagentTranscript, ChatSummary } from '@agentvan/shared';
 import type { ReviewAction, MemoryReview, ReviewSummary, ReviewRequest } from '@agentvan/shared';
 import type {
   AntigravityUsageReport,
@@ -103,6 +103,14 @@ export const api = {
   chatSubagent: (id: string, childId: string) => request<ChatSubagentTranscript>(
     '/api/chats/' + encodeURIComponent(id) + '/subagent/' + encodeURIComponent(childId)),
   chat: (body: ChatCommand) => request<ChatSummary>('/api/chats', { method: 'POST', body }),
+  chatReviewConfig: () => request<{ reviewer: ChatAgent; available: boolean; unavailableReason?: string; defaultModel: string }>('/api/chat-review-config'),
+  chatReviews: (id: string) => request<ChatReviewsResponse>('/api/chats/' + encodeURIComponent(id) + '/reviews'),
+  setChatReviewPreference: (id: string, body: { mode: ChatReviewPreferenceMode; model?: string; reviewer?: ChatAgent }) =>
+    request<ChatReviewPreference>('/api/chats/' + encodeURIComponent(id) + '/review-preference', { method: 'POST', body }),
+  cancelChatReview: (id: string, reviewId: string, turnId: string) =>
+    request<ChatReviewRecord>('/api/chats/' + encodeURIComponent(id) + '/reviews/' + encodeURIComponent(reviewId) + '/cancel', { method: 'POST', body: { turnId } }),
+  dismissChatReviewFinding: (id: string, reviewId: string, turnId: string, findingId: string, dismissed = true) =>
+    request<ChatReviewRecord>('/api/chats/' + encodeURIComponent(id) + '/reviews/' + encodeURIComponent(reviewId) + '/dismiss', { method: 'POST', body: { turnId, findingId, dismissed } }),
   archiveChats: (body: ChatArchiveRequest) => request<{ ok: true }>('/api/chats/archive', { method: 'POST', body }),
   chatChanges: (id: string, file?: string) => request<ChatChanges>(
     '/api/chats/' + encodeURIComponent(id) + '/changes' + (file ? '?file=' + encodeURIComponent(file) : '')),

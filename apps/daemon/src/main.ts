@@ -5,6 +5,8 @@ import { claudeChat } from './adapters/claude-code/chat.ts';
 import { geminiChat } from './adapters/gemini/chat.ts';
 import { sessionSource } from './chat/source.ts';
 import { ChatService } from './chat/service.ts';
+import { ClaudeReviewRunner } from './chat/reviewRunner.ts';
+import { ChatReviewService } from './chat/reviewService.ts';
 import { ChatUploads } from './chat/uploads.ts';
 import { Devices } from './mobile/devices.ts';
 import { MemoryReviews } from './memory-review.ts';
@@ -198,6 +200,11 @@ async function main() {
   );
   const reviews = new MemoryReviews(path.join(config.home, 'memory-reviews'), memory,
     orchestration.providers, readUserTurns(store, adapters, memory, search), memoryChanged);
+  const chatReviewRunner = new ClaudeReviewRunner({
+    bin: detected.bin,
+    cwd: path.join(config.home, 'tmp', 'chat-review'),
+  });
+  const chatReviews = new ChatReviewService(db, chatReviewRunner);
   const chats = new ChatService(db, {
     'claude-code': detected.bin ? claudeChat(detected.bin) : undefined,
     codex: detectedCodex.bin ? codexChat(detectedCodex.bin) : undefined,
@@ -213,7 +220,7 @@ async function main() {
     store.emit('change', { type: 'chat', chat });
     if (request) notifier.chatRequest(chat, request);
   }, id => sessionSource(store, search, id), path.join(config.home, 'answer-images'), undefined, config.claudeProjectsDir,
-    new ChatUploads(path.join(config.home, 'chat-uploads')));
+    new ChatUploads(path.join(config.home, 'chat-uploads')), chatReviews);
   const offChatActivity = activity.bindChats(chats);
   const offChatSearch = chats.onSaved((chat, turn) => search.upsertChatTurn(chat.id, turn));
   store.on('change', message => {
@@ -225,6 +232,7 @@ async function main() {
     chatBins: { codex: detectedCodex.bin, 'claude-code': detected.bin, antigravity: detectedAntigravity.bin },
     activity,
     chats,
+    chatReviews,
     devices,
     reviews,
     accounts,
@@ -258,6 +266,7 @@ async function main() {
   }
 
   chats.recover();
+  chatReviews.recover();
   orchestration.recover();
   for (const i of indexers) void i.start();
 
@@ -327,6 +336,7 @@ async function main() {
     externalHooks.clearPortFile();
     for (const i of indexers) i.stop();
     chats.close();
+    chatReviews.close();
     offChatActivity();
     offChatSearch();
     episodes.stop();

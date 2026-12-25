@@ -99,6 +99,8 @@ export interface ChatReviewTurnLaunch {
 export interface ChatReviewHooks {
   /** Decide whether this turn should capture review evidence. Never throws into author flow. */
   prepareTurn(launch: ChatReviewTurnLaunch): { enabled: boolean } | null;
+  /** Called right after the turn row is first persisted (e.g., to save auto-review consent on new chats). */
+  onTurnStarted?(chat: ChatSummary, turnId: string): void;
   /** Reserve the review record before publishing the final turn. Returns a jobId when dispatch should follow. */
   beforePublishSuccess?(chat: ChatSummary, turnId: string, result: ReviewEvidenceResult): string | undefined;
   /** Dispatch an already-reserved review after the final turn is published (never awaited). */
@@ -1638,6 +1640,10 @@ export class ChatService {
       model: chat.model, effort: chat.effort, fast: chat.fast,
       attachments: files.info.length ? files.info : undefined } };
     this.publish(live, 'working');
+    if (reviewCollector && this.reviewHooks?.onTurnStarted) {
+      try { this.reviewHooks.onTurnStarted(live.chat, live.turn.id); }
+      catch { /* Review setup errors must never fail the author turn. */ }
+    }
     this.events.emit('activity', { type: 'task_started', chat: live.chat, turnId: live.turn.id } satisfies ChatActivityEvent);
     if (baseline) this.recordFiles(chat, baseline.files.map(f => path.join(baseline.root, f.path)), true);
     this.live.set(chat.id, live);
