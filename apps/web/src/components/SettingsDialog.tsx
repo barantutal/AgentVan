@@ -1,12 +1,16 @@
 import {
+  CONFIGURABLE_CHAT_AGENTS,
   EFFORT_CHOICES,
   MAX_ACTIVE_TAB_WINDOW_MINUTES,
   MIN_ACTIVE_TAB_WINDOW_MINUTES,
   MODEL_CHOICES,
+  projectModeOptions,
   type AgentStatusDTO,
+  type ChatToolProfile,
   type ExternalMonitoringStatusDTO,
   type LaunchAgent,
   type MemoryApprovalMode,
+  type ProjectMode,
   type SettingsDTO,
   type SettingsUpdateRequest,
   type SummaryProvider,
@@ -14,6 +18,7 @@ import {
 import { useEffect, useRef, useState } from 'react';
 import { api } from '../api.ts';
 import { type SettingsTab, useStore } from '../store.ts';
+import { modes, toolProfileOptions } from './ChatComposer.tsx';
 import { Icon } from './Icon.tsx';
 import { MobilePanel } from './MobilePanel.tsx';
 import { IntegrationAccounts } from './IntegrationAccounts.tsx';
@@ -135,8 +140,15 @@ export function SettingsDialog({ tab }: { tab: SettingsTab }) {
   const update = async (change: SettingsUpdateRequest) => {
     if (!settings) return;
     const previous = settings;
-    const { geminiApiKey: _key, ...visible } = change;
-    setSettings({ ...settings, ...visible });
+    const { geminiApiKey: _key, chatDefaults: chatDefaultsPatch, ...visible } = change;
+    const mergedChatDefaults = chatDefaultsPatch && settings.chatDefaults
+      ? {
+          'claude-code': { ...settings.chatDefaults['claude-code'], ...chatDefaultsPatch['claude-code'] },
+          codex: { ...settings.chatDefaults.codex, ...chatDefaultsPatch.codex },
+          antigravity: { ...settings.chatDefaults.antigravity, ...chatDefaultsPatch.antigravity },
+        }
+      : settings.chatDefaults;
+    setSettings({ ...settings, ...visible, chatDefaults: mergedChatDefaults });
     setSaving(true);
     setError(null);
     try {
@@ -437,6 +449,75 @@ export function SettingsDialog({ tab }: { tab: SettingsTab }) {
             <p className="mt-1.5 text-[11.5px] leading-snug text-faint">
               Chat uses the selected agent and Claude Code model when available; agents without Chat enabled open in Terminal.
               Permission mode, effort, load profile and Codex display apply to Terminal only.
+            </p>
+          </fieldset>
+
+          <fieldset className="min-w-0">
+            <legend className="mb-1.5 text-[13px] font-semibold">Default chat permissions</legend>
+            <p className="mb-3 text-[11.5px] leading-snug text-faint">
+              Default tool profile and permission mode for new desktop and web chats. Individual projects can override these in Project permissions.
+            </p>
+            <div className="space-y-2.5">
+              {CONFIGURABLE_CHAT_AGENTS.map((agent) => {
+                const agentLabel = AGENTS.find((a) => a.value === agent)?.label ?? agent;
+                const installed = agentStatuses?.find((a) => a.kind === agent)?.installed;
+                const current = settings?.chatDefaults?.[agent];
+                const isReadOnly = current?.mode === 'deny-edits';
+                const toolOptions = toolProfileOptions(agent);
+                const modeOptions = projectModeOptions(agent).map((m) => ({ value: m, label: modes[m] }));
+                return (
+                  <div key={agent} className="rounded-lg border border-border bg-bg/60 px-3 py-2.5">
+                    <div className="mb-2 flex items-center gap-2">
+                      <span className="text-[13px] font-medium text-text">{agentLabel}</span>
+                      {installed === false && (
+                        <span className="rounded bg-raised px-1.5 py-0.5 text-[10.5px] text-faint">Not detected</span>
+                      )}
+                    </div>
+                    <div className="grid gap-2.5 sm:grid-cols-2">
+                      <SettingSelect
+                        id={`settings-chat-tools-${agent}`}
+                        label="Tool profile"
+                        value={isReadOnly ? 'files' : current?.toolProfile}
+                        disabled={!settings || saving || isReadOnly}
+                        options={toolOptions}
+                        onChange={(value) =>
+                          void update({ chatDefaults: { [agent]: { toolProfile: value as ChatToolProfile } } })
+                        }
+                      />
+                      <SettingSelect
+                        id={`settings-chat-mode-${agent}`}
+                        label="Permission mode"
+                        value={current?.mode}
+                        disabled={!settings || saving}
+                        options={modeOptions}
+                        onChange={(value) =>
+                          void update({ chatDefaults: { [agent]: { mode: value as ProjectMode } } })
+                        }
+                      />
+                    </div>
+                    {isReadOnly && (
+                      <p className="mt-1.5 text-[11px] leading-snug text-faint">
+                        Read only limits tools to local inspection.
+                      </p>
+                    )}
+                    {!isReadOnly && (current?.mode === 'auto' || current?.mode === 'accept-edits') && (
+                      <p className="mt-1.5 text-[11px] leading-snug text-attention">
+                        {current.mode === 'auto'
+                          ? `${agentLabel} may approve commands and access without asking.`
+                          : 'Project edits will be approved automatically.'}
+                      </p>
+                    )}
+                    {agent === 'antigravity' && current?.mode === 'auto' && current.toolProfile !== 'full' && (
+                      <p className="mt-1 text-[11px] leading-snug text-attention">
+                        Auto requires Full tools in Antigravity; otherwise requests are reviewed under the selected tool profile.
+                      </p>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+            <p className="mt-2 text-[11.5px] leading-snug text-faint">
+              Existing chats keep their current mode and tools. Phone launches always use safe permissions, and Full access always requires confirmation.
             </p>
           </fieldset>
 

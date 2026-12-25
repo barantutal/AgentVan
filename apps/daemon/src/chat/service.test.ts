@@ -1607,3 +1607,54 @@ test('Gemini Chat enforces read-only text-only v1 rules, keeps sessions independ
     ChatError,
   );
 });
+
+test('global chatDefaults act as fallback under project overrides and project toolProfile persists independently', t => {
+  const { db, service, create } = fixture(t);
+  const cwd = projectFolder(t);
+  const settings = new Settings(db);
+
+  settings.update({
+    chatDefaults: {
+      'claude-code': { mode: 'auto', toolProfile: 'full' },
+      codex: { mode: 'accept-edits', toolProfile: 'lean' },
+    },
+  });
+
+  // New chat without explicit permission or project override inherits global default
+  const claudeFromGlobal = service.command({ ...create, cwd, agent: 'claude-code', turnId: randomUUID() });
+  assert.equal(claudeFromGlobal.permission, 'auto');
+  const codexFromGlobal = service.command({ ...create, cwd, agent: 'codex', turnId: randomUUID() });
+  assert.equal(codexFromGlobal.permission, 'accept-edits');
+
+  // Project-level toolProfile can be stored independently of mode, and mode updates preserve toolProfile
+  const read = { action: 'read', cwd, agent: 'claude-code' } as const;
+  const { projectId } = service.preferences(read);
+  const toolsOnly = service.preferences({ ...read, action: 'default', projectId, mode: null, toolProfile: 'lean' });
+  assert.equal(toolsOnly.mode, undefined);
+  assert.equal(toolsOnly.toolProfile, 'lean');
+  // Still falls back to global permission mode when project mode is unset
+  assert.equal(service.command({ ...create, cwd, agent: 'claude-code', turnId: randomUUID() }).permission, 'auto');
+
+  // Setting only mode preserves existing project toolProfile
+  const withMode = service.preferences({ ...read, action: 'default', projectId, mode: 'plan' });
+  assert.equal(withMode.mode, 'plan');
+  assert.equal(withMode.toolProfile, 'lean');
+  assert.equal(service.command({ ...create, cwd, agent: 'claude-code', turnId: randomUUID() }).permission, 'plan');
+
+  // Clearing both mode and toolProfile returns to global defaults
+  const cleared = service.preferences({ ...read, action: 'default', projectId, mode: null, toolProfile: null });
+  assert.equal(cleared.mode, undefined);
+  assert.equal(cleared.toolProfile, undefined);
+  assert.equal(service.command({ ...create, cwd, agent: 'claude-code', turnId: randomUUID() }).permission, 'auto');
+
+  // Invalid toolProfile is rejected, including non-null toolProfile for Gemini
+  assert.throws(
+    () => service.preferences({ ...read, action: 'default', projectId, mode: null, toolProfile: 'custom' as never }),
+    ChatError,
+  );
+  const geminiPrefs = service.preferences({ action: 'read', cwd, agent: 'gemini' });
+  assert.throws(
+    () => service.preferences({ action: 'default', cwd, agent: 'gemini', projectId: geminiPrefs.projectId, mode: 'deny-edits', toolProfile: 'full' }),
+    ChatError,
+  );
+});

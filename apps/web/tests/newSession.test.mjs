@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { antigravityHandoff, chatDefaults, chatToolProfile, handoffPermission, needsNewChat, newChatAgent, sessionChatPane, switchedPermission } from '../src/newSession.ts';
+import { antigravityHandoff, chatDefaults, chatToolProfile, handoffPermission, needsNewChat, newChatAgent, resolvedNewChatPermission, resolvedNewChatToolProfile, sessionChatPane, switchedPermission } from '../src/newSession.ts';
 
 test('manual agent changes retain only compatible explicit permissions', () => {
   for (const agent of installed) {
@@ -105,4 +105,48 @@ test('new Claude and Codex composers default to Full and respect explicit choice
     assert.equal(chatToolProfile(false, permission, 'lean'), 'lean');
   }
   assert.equal(chatToolProfile(true, 'deny-edits', 'full'), 'files');
+});
+
+test('new chat permissions and tools resolve from manual override -> project default -> global default -> built-in default', () => {
+  // Built-in fallbacks when settings and project preferences are absent
+  assert.equal(resolvedNewChatPermission('claude-code'), 'ask');
+  assert.equal(resolvedNewChatPermission('codex'), 'supervised');
+  assert.equal(resolvedNewChatPermission('antigravity'), 'supervised');
+  assert.equal(resolvedNewChatPermission('gemini'), 'deny-edits');
+  assert.equal(resolvedNewChatToolProfile('claude-code', 'ask'), 'full');
+  assert.equal(resolvedNewChatToolProfile('gemini', 'deny-edits'), 'files');
+
+  const globalSettings = {
+    chatDefaults: {
+      'claude-code': { mode: 'auto', toolProfile: 'full' },
+      codex: { mode: 'accept-edits', toolProfile: 'core' },
+      antigravity: { mode: 'deny-edits', toolProfile: 'lean' },
+    },
+  };
+
+  // Global defaults apply when no project or manual override is set
+  assert.equal(resolvedNewChatPermission('claude-code', globalSettings), 'auto');
+  assert.equal(resolvedNewChatToolProfile('claude-code', 'auto', globalSettings), 'full');
+  assert.equal(resolvedNewChatPermission('codex', globalSettings), 'accept-edits');
+  assert.equal(resolvedNewChatToolProfile('codex', 'accept-edits', globalSettings), 'core');
+  assert.equal(resolvedNewChatPermission('antigravity', globalSettings), 'deny-edits');
+  assert.equal(resolvedNewChatToolProfile('antigravity', 'deny-edits', globalSettings), 'files');
+  // Switching off a global read-only mode restores the configured global tool profile
+  assert.equal(resolvedNewChatToolProfile('antigravity', 'supervised', globalSettings), 'lean');
+
+  // Project overrides win over global defaults independently for mode and toolProfile
+  assert.equal(resolvedNewChatPermission('claude-code', globalSettings, { mode: 'plan' }), 'plan');
+  assert.equal(resolvedNewChatToolProfile('claude-code', 'plan', globalSettings, { mode: 'plan' }), 'full');
+  assert.equal(resolvedNewChatPermission('claude-code', globalSettings, { toolProfile: 'lean' }), 'auto');
+  assert.equal(resolvedNewChatToolProfile('claude-code', 'auto', globalSettings, { toolProfile: 'lean' }), 'lean');
+
+  // Manual overrides win over both project and global defaults
+  assert.equal(resolvedNewChatPermission('claude-code', globalSettings, { mode: 'plan' }, 'ask'), 'ask');
+  assert.equal(resolvedNewChatToolProfile('claude-code', 'ask', globalSettings, { toolProfile: 'lean' }, 'core'), 'core');
+
+  // Read-only always forces files tool profile regardless of global/project/manual tool profile
+  assert.equal(resolvedNewChatToolProfile('claude-code', 'deny-edits', globalSettings, { toolProfile: 'full' }, 'full'), 'files');
+  // Gemini always stays read-only + files
+  assert.equal(resolvedNewChatPermission('gemini', globalSettings, { mode: 'auto' }, 'auto'), 'deny-edits');
+  assert.equal(resolvedNewChatToolProfile('gemini', 'deny-edits', globalSettings, { toolProfile: 'full' }, 'full'), 'files');
 });
