@@ -52,7 +52,7 @@ function makeSecurityFixture(t: TestContext, uploadOpts?: ConstructorParameters<
     id => ({ id, agent: 'claude-code', cwd: projA, canFork: true, revision: 'rev-1', messages: [] }),
     path.join(home, 'answer-images'),
     undefined,
-    undefined,
+    path.join(home, 'projects'),
     uploads,
   );
   t.after(() => {
@@ -233,8 +233,8 @@ test('isolates simultaneous chats in same project, rejects cross-project/fork/ha
   restarted.close();
 });
 
-test('keeps raw bytes, upload refs, and private paths out of AgentVan records and events while preserving approval details and permission boundaries', t => {
-  const { projA, calls, service, db } = makeSecurityFixture(t);
+test('keeps raw bytes, upload refs, and private paths out of AgentVan records and events while preserving approval details and permission boundaries', async t => {
+  const { home, projA, calls, service, db } = makeSecurityFixture(t);
   const secretBody = 'SENSITIVE_REPORT_PAYLOAD_88421\n';
   const turnId = randomUUID();
   const staged = service.stageUpload({ name: 'finance.csv', bytes: Buffer.from(secretBody), turnId, action: 'create', cwd: projA });
@@ -275,6 +275,13 @@ test('keeps raw bytes, upload refs, and private paths out of AgentVan records an
     activity: `Reading ${roFile}`,
     item: { kind: 'tool', key: 'st-1', name: 'Read', detail: roFile, files: [roFile] },
   });
+  roCall.emit({ type: 'text', text: 'Report: ' });
+  for (const text of roFile) roCall.emit({ type: 'text', text });
+  roCall.emit({ type: 'text', text: ' /' });
+  roCall.emit({ type: 'subagent', id: 'sub-1', item: { kind: 'user', text: roFile } });
+  for (const text of [roDir, roFile.slice(roDir.length)]) {
+    roCall.emit({ type: 'subagent', id: 'sub-1', item: { kind: 'assistant', text } });
+  }
   roCall.emit({ type: 'edited', paths: [roFile] });
   roCall.emit({ type: 'end', error: `Failed reading ${roFile}` });
 
@@ -284,11 +291,23 @@ test('keeps raw bytes, upload refs, and private paths out of AgentVan records an
   const chatFilesRows = db.prepare<[string], string>('SELECT path FROM chat_files WHERE chat_id = ?').pluck().all(roChat.id);
   const serializedFrames = JSON.stringify(frames);
 
-  for (const blob of [turnJson, chatJson, serializedFrames]) {
+  const sub = await service.subagentTranscript(roChat.id, 'sub-1');
+  assert.match(turnJson, /Report: \[attached file: finance.csv\] \//);
+  assert.deepEqual(sub.items.filter(i => 'text' in i).map(i => i.text),
+    ['[attached file: finance.csv]', '[attached file: finance.csv]']);
+  for (const blob of [turnJson, chatJson, serializedFrames, JSON.stringify(sub)]) {
     assert.ok(!blob.includes(secretBody), 'raw file bytes must never appear in records or frames');
     assert.ok(!blob.includes(staged.id), 'upload reference ID must never appear in records or frames');
     assert.ok(!blob.includes(roDir), 'private turn directory path must never appear in records or frames');
   }
+  const folder = path.join(home, 'projects', 'fixture', roChat.sessionId!, 'subagents');
+  fs.mkdirSync(folder, { recursive: true });
+  fs.writeFileSync(path.join(folder, 'agent-sub-1.jsonl'), JSON.stringify({
+    type: 'assistant', uuid: 'a1', isSidechain: true,
+    message: { id: 'm1', content: [{ type: 'text', text: 'On disk: ' + roFile }] },
+  }) + '\n');
+  const fromDisk = await service.subagentTranscript(roChat.id, 'sub-1');
+  assert.match(JSON.stringify(fromDisk.items), /On disk: \[attached files\]"/);
   assert.equal(chatFilesRows.length, 0, 'staged upload paths must not be recorded in chat_files');
   assert.ok(turnJson.includes('[attached file: finance.csv]'));
 

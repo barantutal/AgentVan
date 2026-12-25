@@ -186,6 +186,15 @@ export class ChatUploads {
     try { fs.chmodSync(this.root, 0o700); } catch { /* ignore on restricted filesystems */ }
   }
 
+  // Native transcripts can outlive the turn and its in-memory filename map.
+  transcriptRedactor(): (text: string) => string {
+    const roots = new Set([path.resolve(this.root)]);
+    try { roots.add(fs.realpathSync(this.root)); } catch { /* storage may have been removed */ }
+    const prefixes = [...roots].map(root => path.join(root, 'turn-').replace(/[.*+?^$()|[\]{}\\]/g, '\\$&'));
+    const pattern = new RegExp('(?:' + prefixes.join('|') + ')[a-zA-Z0-9_-]{6}(?:[/\\\\][a-f0-9-]{36}\\.[a-z]+)?', 'g');
+    return text => text.replace(pattern, '[attached files]');
+  }
+
   get hasCopies(): boolean {
     return this.pending.size > 0 || this.activeTurns.size > 0;
   }
@@ -414,7 +423,7 @@ export class ChatUploads {
         display: (text: string) => {
           let result = text;
           for (const f of frozenFiles) {
-            result = result.replaceAll(f.path, `[attached file: ${f.name}]`);
+            result = result.replaceAll(f.path, () => `[attached file: ${f.name}]`);
           }
           return result.replaceAll(turnDir, '[attached files]');
         },
