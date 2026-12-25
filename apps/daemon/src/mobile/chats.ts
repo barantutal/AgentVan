@@ -162,7 +162,9 @@ export function chatRoutes(api: FastifyInstance, chats: ChatService | undefined,
       forms.delete(device.id);
       const chat = await chats.submit({ action: 'create', cwd: grant.path, turnId: randomUUID(),
         agent: choice.agent, model, text, attachments, permission: handoff ?? 'ask', portable: handoff ? true : undefined },
-        { grant: grant.id, authorized: () => !reply.raw.destroyed && creatable(identify(req)).some(p => p.id === grant.id) });
+        // A submitted handoff can outlive the connection. Its receipt answers an identical retry.
+        { grant: grant.id, authorized: () => (!!hash || !reply.raw.destroyed) &&
+          creatable(identify(req)).some(p => p.id === grant.id) });
       if (hash) receipts.set(device.id, { ticket, hash, id: chat.id, expires: form.expires });
       return { id: chat.id };
     } catch (err) {

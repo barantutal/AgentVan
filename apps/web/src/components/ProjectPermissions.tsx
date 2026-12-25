@@ -1,11 +1,12 @@
 import { useEffect, useRef, useState } from 'react';
 import type { ChatAgent, ChatPreferences, ChatPreferenceRequest, ProjectMode } from '@agentvan/shared';
 import { api } from '../api.ts';
+import { projectPermissionKey } from '../newSession.ts';
 import { modes } from './ChatComposer.tsx';
 import { Icon } from './Icon.tsx';
 
 export function useProjectPermissions(cwd: string, agent: ChatAgent) {
-  const key = JSON.stringify([cwd, agent]);
+  const key = projectPermissionKey(cwd, agent);
   const [result, setResult] = useState<{ key: string; data?: ChatPreferences; error?: string }>();
   const [busy, setBusy] = useState(false);
   const sequence = useRef(0);

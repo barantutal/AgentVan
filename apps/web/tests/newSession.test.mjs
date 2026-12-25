@@ -1,6 +1,27 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { antigravityHandoff, chatDefaults, chatToolProfile, newChatAgent, sessionChatPane } from '../src/newSession.ts';
+import { antigravityHandoff, chatDefaults, chatToolProfile, needsNewChat, newChatAgent, sessionChatPane, switchedPermission } from '../src/newSession.ts';
+
+test('manual agent changes retain only compatible explicit permissions', () => {
+  for (const agent of installed) {
+    const change = value => switchedPermission(' /project ', agent, value);
+    assert.equal(change(undefined), undefined);
+    for (const value of ['ask', 'deny-edits', 'auto', 'accept-edits'])
+      assert.deepEqual(change(value), { key: JSON.stringify(['/project', agent]), value });
+    assert.equal(change('plan')?.value, agent === 'claude-code' ? 'plan' : undefined);
+    for (const value of ['full', 'supervised'])
+      assert.equal(change(value)?.value, agent === 'claude-code' ? undefined : value);
+  }
+});
+
+test('stopping before session creation requires a new chat only after the turn ends', () => {
+  for (const status of ['stopped', 'error']) {
+    assert.equal(needsNewChat({ status }), true);
+    assert.equal(needsNewChat({ status, sessionId: 'existing' }), false);
+  }
+  for (const status of ['working', 'approval', 'stopping']) assert.equal(needsNewChat({ status }), false);
+  assert.equal(needsNewChat(), false);
+});
 
 test('Antigravity handoff uses new chat tools with review and respects read only', () => {
   assert.deepEqual(antigravityHandoff('auto'), { antigravityProfile: 'full', permission: 'supervised' });

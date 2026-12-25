@@ -1,9 +1,11 @@
 import { codexAgentsEnabled, continuationPrompt, nativeChatCommand, phoneChatRestriction, searchTerms, type AgentModelChoice, type ChatSlashCommand, type ChatSubagentTranscript, type ChatToolProfile, type SessionChatPreview, type ChatAgent, type ChatAnswer, type ChatCommand, type ChatPermission, type ChatFrame, type ChatRequest, type ChatSummary, type ChatTurn } from '@agentvan/shared';
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useStore as useComposer } from 'zustand';
+import { desktopComposer, questionDraftsFor, pruneQuestions } from '../desktopDrafts.ts';
 import { api, ApiError, wsUrl } from '../api.ts';
 import { activityLabel, chatStatusLabel, groupActivity, toolTitle } from '../chatActivity.ts';
 import { collectChatSubagents } from '../chatSubagents.ts';
-import { chatDefaults, chatToolProfile } from '../newSession.ts';
+import { chatDefaults, chatToolProfile, needsNewChat, switchedPermission } from '../newSession.ts';
 import { agents, chatAgentLabel, chatEffort, effortChoices, effortLabel, useAgentModels } from '../chatModels.ts';
 import { EarlierMessages, OriginalSession, SourceEditor, type SessionDraft } from './SessionChat.tsx';
 import { chatCostUsd, formatContext, formatCost, IS_MAC, sessionTitle } from '../format.ts';
@@ -399,12 +401,14 @@ export function SessionChat({ id, useSummary }: { id: string; useSummary?: boole
 
 export function ChatView({
   id,
+  draftKey,
   origin,
   initialCwd,
   initialPrompt,
   find,
 }: {
   id: string;
+  draftKey?: string;
   origin?: SessionDraft;
   initialCwd?: string;
   initialPrompt?: string;
@@ -412,7 +416,6 @@ export function ChatView({
 }) {
   const { data, online, missing } = useConversation(id);
   const connected = useStore(s => s.connected);
-  const [cwd, setCwd] = useState(origin?.preview.cwd ?? initialCwd ?? '');
   const [activeFind, setActiveFind] = useState<Find | undefined>(find);
   useEffect(() => { setActiveFind(find); }, [id, find?.query, find?.turnId, find?.itemId]);
   const scrolledFindKey = useRef<string>('');
@@ -420,8 +423,6 @@ export function ChatView({
   const [subagentRev, setSubagentRev] = useState(0);
   const onSubagentContentChange = useCallback(() => setSubagentRev(n => n + 1), []);
   const [summarizing, setSummarizing] = useState(false);
-  const [summary, setSummary] = useState(origin?.preview.prompt ?? '');
-  const [preferSummary, setPreferSummary] = useState(origin?.useSummary ?? false);
   // Snapshot once so changing preferences in another window cannot redirect a draft.
   const [initial] = useState(() => {
     const { settings, chatAgents } = useStore.getState();
@@ -429,14 +430,25 @@ export function ChatView({
     const source = chatAgents?.find(a => a === origin?.session.agentKind);
     return source ? { agent: source, model: source === 'claude-code' ? settings?.launchModel ?? '' : '' } : defaults;
   });
-  const [choice, setChoice] = useState<ModelChoice>({ model: initial.model, effort: '', fast: false });
+  const [composer] = useState(() => desktopComposer({
+    kind: 'chat', id, draftKey, cwd: origin?.preview.cwd ?? initialCwd,
+    sourceId: origin?.session.id, useSummary: origin?.useSummary, initialPrompt,
+  }, initial.agent, initial.model));
+  const { state } = composer;
+  const { content, busy: submitting, uploading, retry, cwd, choice, selected, mode, tools,
+    summary = origin?.preview.prompt ?? '', preferSummary = origin?.useSummary ?? false } = useComposer(state);
+  const busy = submitting || !!uploading;
+  const setCwd = (cwd: string) => state.setState({ cwd });
+  const setSelected = (selected: ChatAgent) => state.setState({ selected });
+  const setChoice = (choice: ModelChoice) => state.setState({ choice });
+  const setMode = (mode?: { turnId?: string; key: string; value: ChatPermission }) => state.setState({ mode });
+  const setTools = (tools?: { turnId?: string; key: string; value: ChatToolProfile }) => state.setState({ tools });
+  const setSummary = (summary: string) => state.setState({ summary });
+  const setPreferSummary = (preferSummary: boolean) => state.setState({ preferSummary });
   const [modelOverride, setModelOverride] = useState<{ chatId: string; turnId?: string; value: ModelChoice }>();
-  const [selected, setSelected] = useState<ChatAgent>(initial.agent);
   const installed = useStore(s => s.chatAgents);
   const [picking, setPicking] = useState(false);
   const [error, setError] = useState('');
-  const [busy, setBusy] = useState(false);
-  const [retry, setRetry] = useState<ChatCommand>();
   const [uploadProgress, setUploadProgress] = useState<UploadProgress>();
   const [dismissedPath, setDismissedPath] = useState<{ raw: string; mode: 'text' | 'cancel' }>();
   const [sendPromptHint, setSendPromptHint] = useState(false);
@@ -446,7 +458,9 @@ export function ChatView({
   const sendingRef = useRef(false);
   const chat = data?.chat;
   const agent: ChatAgent = chat?.agent ?? selected;
-  const draft = useAttachments(setError, id, agent === 'claude-code' && !origin);
+  const draft = useAttachments(setError, content, next => {
+    composer.edit(content, next);
+  }, agent === 'claude-code' && !origin);
   const { text, setText } = draft;
   useEffect(() => {
     setDismissedPath(undefined);
@@ -458,17 +472,13 @@ export function ChatView({
       uploadAbortRef.current = null;
     };
   }, [id]);
-  const seededPrompt = useRef(false);
-  useEffect(() => {
-    if (!id && initialPrompt && !seededPrompt.current) {
-      seededPrompt.current = true;
-      setText(initialPrompt);
+  useLayoutEffect(() => {
+    if (!id && initialPrompt) {
+      composer.sync();
       requestAnimationFrame(() => input.current?.focus());
     }
-  }, [id, initialPrompt, setText]);
+  }, [id, initialPrompt, composer]);
   const [dragging, setDragging] = useState(false);
-  const [mode, setMode] = useState<{ turnId?: string; key: string; value: ChatPermission }>();
-  const [tools, setTools] = useState<{ turnId?: string; key: string; value: ChatToolProfile }>();
   const scroller = useRef<HTMLDivElement>(null);
   const pinned = useRef(true);
   const input = useRef<HTMLTextAreaElement>(null);
@@ -542,8 +552,11 @@ export function ChatView({
     if (match) selectSubagent(match.id);
   }).current;
   const pending = data?.pending;
-  const questionDrafts = useRef(new Map<string, QuestionDraft>());
-  useEffect(() => { questionDrafts.current.clear(); }, [chat?.turnId]);
+  const questionDrafts = useMemo(() => chat?.turnId && pending
+    ? questionDraftsFor(id, chat.turnId) : new Map<string, QuestionDraft>(), [id, chat?.turnId, !!pending]);
+  useEffect(() => {
+    if (chat) pruneQuestions(id, chat.turnId, !!pending);
+  }, [id, chat, pending]);
   const queued = data?.turns.flatMap(turn => turn.queued?.map(m => ({ ...m, turnId: turn.id })) ?? []);
   const sidebarOpen = useStore(s => s.sidebarOpen);
   const closeSidebar = () => useStore.getState().setSidebarOpen(false);
@@ -600,7 +613,7 @@ export function ChatView({
     activeChoice.effort !== (chat.effort ?? '') ||
     activeChoice.fast !== !!chat.fast
   );
-  const missingSession = chat?.status === 'error' && !chat.sessionId;
+  const missingSession = needsNewChat(chat);
   const running = chat && ['working', 'approval', 'stopping'].includes(chat.status);
   const disabled = busy || (id ? !online : !connected);
   const largeUploadsSupported = supportsExternalUploads({ agent, isOrigin: Boolean(origin), text });
@@ -729,7 +742,8 @@ export function ChatView({
         !window.confirm('Discard this draft and start a new chat?')) return;
     shortcuts.reset();
     setError('');
-    setText(rest);
+    if (name === 'new' && !id) state.setState({ content: { text: '', files: [] }, summary: undefined });
+    else setText(rest);
     switch (name) {
       case 'model': return modelTrigger.current?.click();
       case 'permissions': return openSelect(permissionSelect.current);
@@ -792,21 +806,21 @@ export function ChatView({
 
   async function command(cmd: ChatCommand) {
     const pane = useStore.getState().active;
-    setBusy(true);
+    if (state.getState().busy || state.getState().uploading) return;
+    state.setState({ busy: true });
     setError('');
     try {
       const response = await api.chat(cmd);
       if (['send', 'create', 'queue', 'steer'].includes(cmd.action)) shortcuts.reset();
-      setRetry(undefined);
       if (cmd.action === 'decide') {
-        questionDrafts.current.delete(cmd.requestId);
+        questionDrafts.delete(cmd.requestId);
         if (cmd.grant === 'project') void project.update();
       } else if (cmd.action === 'queue' || cmd.action === 'steer') {
         setText('');
         input.current?.focus();
       } else if (cmd.action === 'create' || cmd.action === 'send') {
         selectSubagent(null);
-        draft.clear();
+        if (!composer.finishSend(content)) return;
         setDismissedPath(undefined);
         setSendPromptHint(false);
         setPendingMismatch(undefined);
@@ -819,16 +833,15 @@ export function ChatView({
       }
     } catch (e) {
       if (!(e instanceof ApiError) && (cmd.action === 'create' || cmd.action === 'send')) {
-        setRetry(cmd);
-        setError('Delivery is uncertain. Retry with the same message ID to avoid sending twice.');
+        state.setState({ retry: cmd });
       } else {
         if ((cmd.action === 'create' || cmd.action === 'send') && cmd.uploads?.length) {
           void Promise.allSettled(cmd.uploads.map(uploadId => api.cancelChatUpload(uploadId)));
         }
-        setRetry(undefined);
+        if (cmd === retry) state.setState({ retry: undefined });
         setError(e instanceof Error ? e.message : 'Request failed.');
       }
-    } finally { setBusy(false); }
+    } finally { state.setState({ busy: false }); }
   }
 
   function openHintPicker(hint: ExternalPathHint) {
@@ -850,7 +863,7 @@ export function ChatView({
     return true;
   }
   async function submit(template?: string, skipPathHint = false) {
-    if (sendingRef.current) return;
+    if (sendingRef.current || state.getState().uploading || state.getState().busy) return;
     if (canDirect) return direct('queue');
     if (runTypedCommand(template ?? text)) return;
     const content = template ?? message;
@@ -870,6 +883,7 @@ export function ChatView({
       if (draft.uploads.length) {
         const controller = new AbortController();
         uploadAbortRef.current = controller;
+        state.setState({ uploading: true });
         setError('');
         try {
           uploadedIds = await uploadDraftFilesForTurn({
@@ -888,6 +902,7 @@ export function ChatView({
           }
           return;
         } finally {
+          state.setState({ uploading: false });
           uploadAbortRef.current = null;
           setUploadProgress(undefined);
         }
@@ -1184,7 +1199,7 @@ export function ChatView({
               <button className={button} onClick={closeSidebar}>Close sidebar to review</button>
             </div>}
             <div className={sidebarOpen ? 'max-[700px]:hidden' : undefined}>
-              <Permission drafts={questionDrafts.current} label={label} key={pending.id} request={pending} disabled={disabled}
+              <Permission drafts={questionDrafts} label={label} key={pending.id} request={pending} disabled={disabled}
                 decide={(allow, answers, remember) => void command({ action: 'decide', id, turnId: chat.turnId, requestId: pending.id, allow, answers,
                   grant: !allow ? undefined : remember ? 'project' : pending.tool === 'Permissions' ? 'turn' :
                     pending.tool === 'Command' || pending.tool === 'ClaudeTool' || pending.tool === 'CodexTool' || pending.tool === 'AntigravityTool' ? 'once' : undefined })} />
@@ -1207,8 +1222,10 @@ export function ChatView({
                 onClick={() => void command({ action: active ? 'dequeue' : 'dismiss-unsent', id, turnId: m.turnId, messageId: m.id })}>Remove</button>
             </div>})}
           </section>}
-          {error && <div role="alert" className="mb-2 text-xs text-error">{error}
-            {retry && <button disabled={disabled} className={button} onClick={() => void command(retry)}>Retry</button>}
+          {error && <div role="alert" className="mb-2 text-xs text-error">{error}</div>}
+          {retry && <div role="alert" className="mb-2 text-xs text-error">
+            Delivery is uncertain. Retry with the same message ID to avoid sending twice.
+            <button disabled={disabled} className={button} onClick={() => void command(retry)}>Retry</button>
           </div>}
           {limits?.agent === agent && <UsageLimits key={limits.key} agent={agent} close={() => setLimits(undefined)} />}
           {canSuggest && (
@@ -1352,10 +1369,7 @@ export function ChatView({
                   setLimits(undefined);
                   setSelected(kind);
                   setTools(undefined);
-                  if (mode && (
-                    (['supervised', 'full'].includes(mode.value) && kind === 'claude-code') ||
-                    (mode.value === 'plan' && kind !== 'claude-code')
-                  )) setMode(undefined);
+                  setMode(switchedPermission(cwd, kind, override));
                   setChoice({ model: '', effort: '', fast: false });
                   setError('');
                 }}
