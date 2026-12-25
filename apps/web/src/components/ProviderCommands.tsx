@@ -57,12 +57,12 @@ export function UsageLimits({ agent, close }: { agent: ChatAgent; close: () => v
     </div>
     {failed ? 'Could not read limits. Check your CLI version and sign-in.' : !report ? 'Checking limits…' :
       !report.length ? 'The provider did not report current limits.' :
-      report.map(({ minutes, used, resetsAt }, index) => <div key={index} className="mt-2">
+      report.map(({ minutes, used, resetsAt, label }, index) => <div key={index} className="mt-2">
         <div className="flex flex-wrap justify-between gap-1">
-          <span>{minutes % 1440 === 0 ? minutes / 1440 + 'd' : minutes % 60 === 0 ? minutes / 60 + 'h' : minutes + 'm'} · {used}% used</span>
+          <span>{label ? label + ' · ' : ''}{minutes % 1440 === 0 ? minutes / 1440 + 'd' : minutes % 60 === 0 ? minutes / 60 + 'h' : minutes + 'm'} · {used}% used</span>
           <span className="text-muted">Resets {new Date(resetsAt).toLocaleString()}</span>
         </div>
-        <progress className="mt-1 h-1.5 w-full accent-accent" value={used} max={100} aria-label={minutes + ' minute usage'} />
+        <progress className="mt-1 h-1.5 w-full accent-accent" value={used} max={100} aria-label={(label ? label + ' ' : '') + minutes + ' minute usage'} />
       </div>)}
   </section>;
 }

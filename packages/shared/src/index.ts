@@ -1344,6 +1344,8 @@ export interface UsageWindow {
   minutes: number;
   used: number;
   resetsAt: number;
+  /** Set when the window covers one model only (e.g. Claude's weekly `Fable` limit). Absent for account-wide windows. */
+  label?: string;
 }
 
 export interface AntigravityUsageLimit {

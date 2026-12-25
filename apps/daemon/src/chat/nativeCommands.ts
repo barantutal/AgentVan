@@ -41,9 +41,15 @@ export function claudeCommands(raw: unknown, full: boolean): ChatSlashCommand[] 
 export function providerLimits(agent: 'codex' | 'claude-code', data: any): UsageWindow[] {
   if (agent === 'codex') return [data?.rateLimits?.primary, data?.rateLimits?.secondary]
     .flatMap(w => usageWindow(w?.windowDurationMins, w?.usedPercent, w?.resetsAt));
-  return (['five_hour', 'seven_day'] as const).flatMap(key => {
-    const w = data?.rate_limits?.[key];
-    const reset = typeof w?.resets_at === 'string' ? Math.floor(Date.parse(w.resets_at) / 1000) : w?.resets_at;
-    return usageWindow(key === 'five_hour' ? 300 : 10080, w?.utilization, reset);
+  const seconds = (raw: unknown) => typeof raw === 'string' ? Math.floor(Date.parse(raw) / 1000) : raw;
+  const limits = data?.rate_limits;
+  const account = (['five_hour', 'seven_day'] as const).flatMap(key =>
+    usageWindow(key === 'five_hour' ? 300 : 10080, limits?.[key]?.utilization, seconds(limits?.[key]?.resets_at)));
+  // Weekly limits scoped to one model (e.g. Fable) arrive in a separate list. Keep the model name only.
+  const scoped = (Array.isArray(limits?.limits) ? limits.limits.slice(0, 32) : []).flatMap((row: any) => {
+    const label = clip(row?.scope?.model?.display_name)?.slice(0, 40);
+    if (row?.kind !== 'weekly_scoped' || !label) return [];
+    return usageWindow(10080, row.percent, seconds(row.resets_at)).map(w => ({ ...w, label }));
   });
+  return [...account, ...scoped.slice(0, 8)];
 }

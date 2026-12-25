@@ -38,7 +38,7 @@ The same commands work in Claude Code, Codex and Antigravity. During a turn, onl
 | --- | --- |
 | `/goal <objective>` | Start work toward a completion condition. In an existing chat, send `/goal` to check it or `/goal clear` to remove it. Codex also accepts `/goal pause` and `/goal resume`. |
 | `/compact` | Summarize context in an existing native session. Claude also accepts instructions after the command. |
-| `/usage-limits` | Check the provider's usage windows and local reset times. This opens a panel without creating a turn or saving account information to chat history. Some accounts do not report limits. |
+| `/usage-limits` | Check the provider's usage windows and local reset times. Claude also lists weekly limits that apply to one model, such as Fable. This opens a panel without creating a turn or saving account information to chat history. Some accounts do not report limits. |
 | `/skill:<name> <request>` | Invoke a skill from the selected project's catalog. The daemon checks availability again on send. |
 
 Choose a folder to load skills. Reopen the menu to refresh them. Codex resolves enabled skills through `skills/list` and submits a structured skill input. Claude keeps restricted mode and the selected tool profile. It enables slash expansion only for supported command turns, checks the CLI's initialization response and exposes a subset of bundled skills. Full can also show custom skills when Claude reports them. Restricted mode can hide project customizations.
