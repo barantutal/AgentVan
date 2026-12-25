@@ -274,7 +274,11 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
   app.delete('/api/history', async (req: FastifyRequest<{ Querystring: { cwd?: string } }>, reply) => {
     const { cwd } = req.query;
     if (typeof cwd !== 'string') return reply.code(400).send({ error: 'Choose a project to remove from history.' });
-    return { sessionIds: store.removeProjectHistory(cwd) };
+    const sessionIds = store.removeProjectHistory(cwd);
+    if (deps.replyImages) {
+      for (const sid of sessionIds) deps.replyImages.deleteConversation('session', sid);
+    }
+    return { sessionIds };
   });
 
   app.post<{ Body: { cwd: string } }>('/api/chat-files', async (req, reply) => {

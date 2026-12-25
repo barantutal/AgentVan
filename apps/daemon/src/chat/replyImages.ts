@@ -60,6 +60,7 @@ export interface ReplyImageServiceDeps {
   catalog?: ProjectCatalog;
   store?: Store;
   chats?: ChatAccessor;
+  maxArtifactBytes?: number;
 }
 
 export interface ServedReplyImage {
@@ -196,7 +197,9 @@ export class ReplyImageService {
   private readonly db: DB;
   private readonly home: string;
   private readonly turnOutputsRoot: string;
+  private readonly artifactsRoot: string;
   private readonly blobsRoot: string;
+  private readonly maxArtifactBytes: number;
   private readonly catalog?: ProjectCatalog;
   private readonly store?: Store;
   private chats?: ChatAccessor;
@@ -206,7 +209,9 @@ export class ReplyImageService {
     this.db = deps.db;
     this.home = deps.home;
     this.turnOutputsRoot = path.join(deps.home, 'turn-outputs');
-    this.blobsRoot = path.join(deps.home, 'artifacts', 'blobs');
+    this.artifactsRoot = path.join(deps.home, 'artifacts');
+    this.blobsRoot = path.join(this.artifactsRoot, 'blobs');
+    this.maxArtifactBytes = deps.maxArtifactBytes ?? REPLY_IMAGE_LIMITS.artifactTotalBytes;
     this.catalog = deps.catalog;
     this.store = deps.store;
     this.chats = deps.chats;
@@ -267,7 +272,7 @@ export class ReplyImageService {
     }
   }
 
-  /** Removes abandoned per-turn output directories and stale staging files on startup. */
+  /** Removes abandoned per-turn output directories, stale staging files and orphan blobs on startup. */
   recover(): void {
     const root = safeRealDir(this.turnOutputsRoot);
     if (root) {
@@ -280,18 +285,87 @@ export class ReplyImageService {
         }
       }
     }
-    const blobs = safeRealDir(this.blobsRoot);
-    if (blobs) {
-      for (const entry of fs.readdirSync(blobs)) {
+    this.pruneOrphans();
+  }
+
+  /**
+   * Garbage-collects unreferenced managed blobs in SQLite and on disk, plus stale `.tmp` staging files.
+   * Never touches source files outside `<home>/artifacts/blobs`.
+   */
+  pruneOrphans(): { removedDbBlobs: number; removedFiles: number; removedTempFiles: number } {
+    const orphanRows = this.db
+      .prepare<[], { digest: string; ext: string }>(
+        `SELECT b.digest, b.ext FROM reply_image_blobs b
+         WHERE NOT EXISTS (SELECT 1 FROM reply_images r WHERE r.blob_digest = b.digest)`,
+      )
+      .all();
+
+    let removedDbBlobs = 0;
+    if (orphanRows.length) {
+      const del = this.db.prepare('DELETE FROM reply_image_blobs WHERE digest = ?');
+      this.db.transaction(() => {
+        for (const row of orphanRows) {
+          removedDbBlobs += del.run(row.digest).changes;
+        }
+      })();
+    }
+
+    let removedFiles = 0;
+    let removedTempFiles = 0;
+    const blobsDir = safeRealDir(this.blobsRoot);
+    if (blobsDir) {
+      const activeFiles = new Set(
+        this.db
+          .prepare<[], { digest: string; ext: string }>('SELECT digest, ext FROM reply_image_blobs')
+          .all()
+          .map((row) => `${row.digest}${row.ext}`),
+      );
+
+      for (const entry of fs.readdirSync(blobsDir)) {
+        const full = path.join(blobsDir, entry);
+        const stat = fs.lstatSync(full, { throwIfNoEntry: false });
+        if (!stat || stat.isSymbolicLink() || !stat.isFile()) continue;
         if (entry.endsWith('.tmp')) {
           try {
-            fs.unlinkSync(path.join(blobs, entry));
+            fs.unlinkSync(full);
+            removedTempFiles++;
+          } catch {
+            // ignore
+          }
+          continue;
+        }
+        if (!activeFiles.has(entry)) {
+          try {
+            fs.unlinkSync(full);
+            removedFiles++;
           } catch {
             // ignore
           }
         }
       }
     }
+
+    return { removedDbBlobs, removedFiles, removedTempFiles };
+  }
+
+  /**
+   * Permanently removes all image references owned by a conversation and cleans up
+   * any managed artifact blobs that are no longer referenced by any other conversation.
+   * Source files in project directories are never modified or deleted.
+   */
+  deleteConversation(scope: ReplyImageScope, conversationId: string): { removedRefs: number; removedBlobs: number } {
+    const res = this.db
+      .prepare('DELETE FROM reply_images WHERE scope = ? AND conversation_id = ?')
+      .run(scope, conversationId);
+    const gc = this.pruneOrphans();
+    return { removedRefs: res.changes, removedBlobs: gc.removedDbBlobs };
+  }
+
+  private managedArtifactBytes(): number {
+    const row = this.db
+      .prepare<[], { total: number }>('SELECT COALESCE(SUM(bytes), 0) AS total FROM reply_image_blobs')
+      .get();
+    return row?.total ?? 0;
   }
 
   private storeBlob(
@@ -300,14 +374,30 @@ export class ReplyImageService {
   ): string {
     const digest = createHash('sha256').update(bytes).digest('hex');
     const ext = extensionForMime(meta.mime);
+    this.ensurePrivateDir(this.artifactsRoot);
     const root = this.ensurePrivateDir(this.blobsRoot);
     const finalPath = path.join(root, `${digest}${ext}`);
 
+    const existingDb = this.db
+      .prepare<[string], { digest: string }>('SELECT digest FROM reply_image_blobs WHERE digest = ?')
+      .get(digest);
+
     if (!fs.existsSync(finalPath)) {
+      if (!existingDb && this.managedArtifactBytes() + meta.byteLength > this.maxArtifactBytes) {
+        this.pruneOrphans();
+        if (this.managedArtifactBytes() + meta.byteLength > this.maxArtifactBytes) {
+          throw new ReplyImageError(507, 'Managed image artifact storage limit reached.');
+        }
+      }
       const tmpPath = path.join(root, `.${digest}-${randomBytes(8).toString('hex')}.tmp`);
       try {
         fs.writeFileSync(tmpPath, bytes, { flag: 'wx', mode: 0o600 });
         fs.renameSync(tmpPath, finalPath);
+        try {
+          fs.chmodSync(finalPath, 0o600);
+        } catch {
+          // ignore
+        }
       } catch (err) {
         try {
           fs.unlinkSync(tmpPath);
@@ -543,7 +633,7 @@ export class ReplyImageService {
         sourceKind: 'project',
         sourcePath: lexicalTarget,
         status: 'missing',
-        reason: 'Image file not found in the project folder.',
+        reason: 'Image file is no longer available on disk and was not captured before removal. You can import a replacement file explicitly.',
         canImport: true,
       };
     }
@@ -579,10 +669,10 @@ export class ReplyImageService {
   }
 
   /**
-   * Captures authorized temporary screenshots and registers image references for a turn's
-   * assistant items. Invoked on turn completion/stop/error before per-turn output cleanup.
+   * Eagerly captures authorized screenshots during an active turn as soon as links appear,
+   * before temporary producer files can be deleted or overwritten.
    */
-  captureTurn(
+  captureTurnIncremental(
     chat: ChatSummary,
     turn: ChatTurn,
     turnOutputDir?: string,
@@ -601,8 +691,55 @@ export class ReplyImageService {
         roots,
         turnOutputDir,
         registeredPaths,
+        snapshotAuthorized: true,
       });
     }
+  }
+
+  /**
+   * Captures authorized temporary and project screenshots for a completed/stopped/errored turn,
+   * reconciles stale partial references from streaming, and prunes unreferenced blobs before
+   * per-turn output cleanup.
+   */
+  captureTurn(
+    chat: ChatSummary,
+    turn: ChatTurn,
+    turnOutputDir?: string,
+    registeredPaths?: ReadonlySet<string>,
+  ): void {
+    const roots = this.resolveConversationRoots('chat', chat.id);
+    if (!roots) return;
+    const activeKeys = new Set<string>();
+    for (const item of turn.items) {
+      if (item.kind !== 'assistant' || !item.text) continue;
+      const rows = this.syncAssistantItem({
+        scope: 'chat',
+        conversationId: chat.id,
+        turnId: turn.id,
+        itemId: item.id,
+        text: item.text,
+        roots,
+        turnOutputDir,
+        registeredPaths,
+        snapshotAuthorized: true,
+      });
+      for (const row of rows) activeKeys.add(`${row.item_id}\0${row.href}`);
+    }
+
+    // Reconcile partial or superseded streaming references for this turn.
+    const existingForTurn = this.db
+      .prepare<[string, string], { id: string; item_id: string; href: string }>(
+        "SELECT id, item_id, href FROM reply_images WHERE scope = 'chat' AND conversation_id = ? AND turn_id = ?",
+      )
+      .all(chat.id, turn.id);
+    let removedAny = false;
+    for (const row of existingForTurn) {
+      if (!activeKeys.has(`${row.item_id}\0${row.href}`)) {
+        this.db.prepare('DELETE FROM reply_images WHERE id = ?').run(row.id);
+        removedAny = true;
+      }
+    }
+    if (removedAny) this.pruneOrphans();
   }
 
   private syncAssistantItem(opts: {
@@ -614,6 +751,7 @@ export class ReplyImageService {
     roots: { primary: string; roots: string[] };
     turnOutputDir?: string;
     registeredPaths?: ReadonlySet<string>;
+    snapshotAuthorized?: boolean;
   }): ReplyImageRow[] {
     const candidates = parseReplyImageLinks(opts.text);
     if (!candidates.length) return [];
@@ -655,7 +793,8 @@ export class ReplyImageService {
       seen.add(candidate.href);
 
       const existing = existingStmt.get(opts.scope, opts.conversationId, opts.itemId, candidate.href);
-      // Preserve previously captured or explicitly imported blobs without overwriting.
+      // Preserve previously captured or explicitly imported blobs without overwriting,
+      // even if the source filename is later reused or removed.
       if (existing && existing.blob_digest && existing.status === 'ready') {
         const blobOk = this.readBlobBytes(existing.blob_digest) !== null;
         if (blobOk) {
@@ -663,11 +802,39 @@ export class ReplyImageService {
           continue;
         }
       }
+      // Once a turn has finished and released its private output directory, retain the
+      // turn-time diagnosis (e.g. oversized, missing, invalid) rather than reclassifying as denied.
+      if (existing && existing.source_kind === 'turn-output' && !opts.turnOutputDir) {
+        rows.push(existing);
+        continue;
+      }
 
       const evaluated = this.evaluatePath(candidate.path, opts.roots, opts.turnOutputDir, opts.registeredPaths);
       let blobDigest: string | null = null;
-      if (evaluated.status === 'ready' && evaluated.file && evaluated.sourceKind === 'turn-output') {
-        blobDigest = this.storeBlob(evaluated.file.bytes, evaluated.file);
+      let status = evaluated.status;
+      let reason = evaluated.reason;
+      let canImport = evaluated.canImport;
+
+      const shouldPersistBlob =
+        evaluated.status === 'ready' &&
+        Boolean(evaluated.file) &&
+        (evaluated.sourceKind === 'turn-output' || (opts.snapshotAuthorized === true && evaluated.sourceKind === 'project'));
+
+      if (shouldPersistBlob && evaluated.file) {
+        try {
+          blobDigest = this.storeBlob(evaluated.file.bytes, evaluated.file);
+        } catch (err) {
+          if (err instanceof ReplyImageError && err.status === 507) {
+            if (evaluated.sourceKind === 'turn-output') {
+              status = 'oversized';
+              reason = err.message;
+              canImport = true;
+            }
+            // For project files, degrade gracefully to reading the original file on demand.
+          } else {
+            throw err;
+          }
+        }
       }
 
       const ts = nowIso();
@@ -683,13 +850,13 @@ export class ReplyImageService {
         source_kind: evaluated.sourceKind,
         source_path: evaluated.sourcePath,
         blob_digest: blobDigest,
-        mime: evaluated.file?.mime ?? null,
-        width: evaluated.file?.width ?? null,
-        height: evaluated.file?.height ?? null,
-        bytes: evaluated.file?.byteLength ?? null,
-        status: evaluated.status,
-        reason: evaluated.reason ?? null,
-        can_import: evaluated.canImport ? 1 : 0,
+        mime: status === 'ready' ? evaluated.file?.mime ?? null : null,
+        width: status === 'ready' ? evaluated.file?.width ?? null : null,
+        height: status === 'ready' ? evaluated.file?.height ?? null : null,
+        bytes: status === 'ready' ? evaluated.file?.byteLength ?? null : null,
+        status,
+        reason: reason ?? null,
+        can_import: canImport ? 1 : 0,
         created_at: existing?.created_at ?? ts,
         updated_at: ts,
       };

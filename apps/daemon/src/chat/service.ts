@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { EventEmitter } from 'node:events';
 import {
-  canArchiveChat, CHAT_FILE_LIMIT, codexAgentsEnabled, nativeChatCommand, phoneChatRestriction, phoneChatText, type ChatArchiveRequest,
+  canArchiveChat, CHAT_FILE_LIMIT, codexAgentsEnabled, nativeChatCommand, parseReplyImageLinks, phoneChatRestriction, phoneChatText, type ChatArchiveRequest,
   EFFORT_CHOICES, MODEL_CHOICES, type ChatAgent, type ChatChanges, type ChatFileInfo, type ChatPreferenceRequest, type ChatCommand, type ChatFrame, type ChatRequest,
   type ChatSlashCommand, type ChatStatus, type ChatSubagent, type ChatSubagentStatus, type ChatSubagentTranscript, type ChatSummary, type ChatTurn, type ChatUploadResponse, type EpisodeDTO, type HandoffTriggerKind, type TranscriptItem,
 } from '@agentvan/shared';
@@ -446,6 +446,22 @@ export class ChatService {
         this.events.emit(chat.id, { type: 'turn', chat, turn: this.readTurn(chat.turnId) } satisfies ChatFrame);
       }
     }
+  }
+
+  /**
+   * Permanently deletes an idle chat, its stored turns, and any unreferenced managed image blobs.
+   * Never modifies or deletes source files in the project directory.
+   */
+  deleteChat(id: string): { removedRefs: number; removedBlobs: number } {
+    const chat = this.get(id);
+    if (this.live.has(id) || !canArchiveChat(chat.status)) {
+      throw new ChatError('Wait for the active turn to finish before deleting this chat.');
+    }
+    this.db.transaction(() => {
+      this.db.prepare('DELETE FROM chat_turns WHERE chat_id = ?').run(id);
+      this.db.prepare('DELETE FROM chats WHERE id = ?').run(id);
+    })();
+    return this.replyImages?.deleteConversation('chat', id) ?? { removedRefs: 0, removedBlobs: 0 };
   }
 
   private readTurn(id: string): ChatTurn {
@@ -951,6 +967,7 @@ export class ChatService {
     if (event.type === 'artifact') {
       if (typeof event.path === 'string' && path.isAbsolute(event.path)) {
         live.registeredOutputs.add(path.resolve(event.path));
+        this.replyImages?.captureTurnIncremental(live.chat, live.turn, live.outputDir, live.registeredOutputs);
       }
       return;
     }
@@ -983,8 +1000,14 @@ export class ChatService {
       }
     } else if (!event.separate && last?.kind === 'assistant') {
       last.text += event.text;
+      if (this.replyImages && event.text.includes(')') && parseReplyImageLinks(last.text).length > 0) {
+        this.replyImages.captureTurnIncremental(live.chat, live.turn, live.outputDir, live.registeredOutputs);
+      }
     } else {
       items.push({ ...base, kind: 'assistant', text: event.text });
+      if (this.replyImages && event.text.includes(')') && parseReplyImageLinks(event.text).length > 0) {
+        this.replyImages.captureTurnIncremental(live.chat, live.turn, live.outputDir, live.registeredOutputs);
+      }
     }
     if (!live.queue.length) this.deadline(live, TURN_TIMEOUT_MS);
     live.flush ??= setTimeout(() => this.publish(live), 50);
