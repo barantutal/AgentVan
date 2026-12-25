@@ -274,7 +274,7 @@ Use the desktop app to continue a task on this computer, on a paired computer or
 
 1. Finish or stop the current turn and resolve any queued messages. In a local chat, open **Handoff → Continue on another machine**. In **Machines**, use the machines icon beside a local chat or open a remote chat and select **Continue on another machine**.
 2. Choose a different computer, agent, model and project folder. If the agent differs from the original, check the selection before sending.
-3. Review the editable message. AgentVan uses the original request and recent conversation excerpts, up to 4,000 characters. It masks common secret patterns. Remove any remaining sensitive details and add missing context or instructions.
+3. Review the editable message in **Preview** or **Edit** view. AgentVan builds the draft locally from the original request and bounded recent excerpts, up to 3,500 characters in Smart mode (or 4,000 in Detailed mode for a local source), masking recognized secret patterns before clipping. Remove any remaining sensitive details and add missing context or instructions.
 4. For a message alone, select **Start on destination**. To bring code too, follow [Transfer Git changes](#transfer-git-changes) below. AgentVan checks the source again and opens a new chat with your reviewed message. A read-only chat supports text only and stays read-only on the destination. Other handoffs start in Ask mode.
 
 The original chat stays available. The handoff excludes attachments, tool logs, agent sessions and running processes. Text you leave in the message, including any pasted code or paths, goes to the destination agent. If delivery is uncertain, check the destination before using **Retry handoff** in the same dialog.
@@ -300,9 +300,9 @@ Avoid concurrent edits during the transfer. If the connection drops, inspect the
 
 In a terminal or a transcript under **History**, choose **Switch Agent** and select Claude Code, OpenAI Codex, Google Gemini, or Antigravity. Review the draft, edit the next steps, check the target model and permissions, then choose **Start with …**. This opens a fresh session in the same directory. Stop any ongoing edits first, as the original terminal stays open.
 
-AgentVan prepares the draft locally from the first and latest requests, recent conversation excerpts, an existing summary when available, and a short Git status. It works without a quota error or a new summary call. If nothing has been indexed yet, you can write the handoff yourself.
+AgentVan prepares the draft locally (without calling a model) from bounded conversation history anchored on the first and latest requests, an existing summary when available, and a short Git status. Choose **Smart** (default) or **Detailed** to adjust the budget for the destination, or select **Generate AI summary** to request an optional structured summary (automatically excluding an exhausted source provider).
 
-The draft omits tool calls and outputs, clips long messages, and masks recognized secrets. Check for private text and filenames before sharing it with a different provider. The new agent receives the edited prompt and has its own session history and permissions.
+Review the draft in **Preview** or **Edit** view before starting. AgentVan masks recognized secrets before clipping, preserves complete Markdown blocks instead of splicing across tables or code fences, validates terminal character and shell-quoted byte limits, and protects unsaved manual edits when refreshing or switching modes. Check for private text and filenames before sharing the draft with a different provider. The new agent receives only the reviewed prompt and has its own session history and permissions.
 
 ### Session summaries
 

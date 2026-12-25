@@ -4,9 +4,9 @@ import os from 'node:os';
 import path from 'node:path';
 import { EventEmitter } from 'node:events';
 import {
-  canArchiveChat, CHAT_FILE_LIMIT, codexAgentsEnabled, nativeChatCommand, parseReplyImageLinks, phoneChatRestriction, phoneChatText, type ChatArchiveRequest,
+  canArchiveChat, CHAT_FILE_LIMIT, codexAgentsEnabled, HANDOFF_BUDGETS, nativeChatCommand, parseReplyImageLinks, phoneChatRestriction, phoneChatText, type ChatArchiveRequest,
   EFFORT_CHOICES, MODEL_CHOICES, type ChatAgent, type ChatChanges, type ChatFileInfo, type ChatPreferenceRequest, type ChatCommand, type ChatFrame, type ChatRequest,
-  type ChatSlashCommand, type ChatStatus, type ChatSubagent, type ChatSubagentStatus, type ChatSubagentTranscript, type ChatSummary, type ChatTurn, type ChatUploadResponse, type EpisodeDTO, type HandoffTriggerKind, type TranscriptItem,
+  type ChatSlashCommand, type ChatStatus, type ChatSubagent, type ChatSubagentStatus, type ChatSubagentTranscript, type ChatSummary, type ChatTurn, type ChatUploadResponse, type EpisodeDTO, type HandoffDestination, type HandoffMode, type HandoffTriggerKind, type TranscriptItem,
 } from '@agentvan/shared';
 import { readAntigravitySubagentTranscript } from '../adapters/antigravity/subagents.ts';
 import { claudeSessionTranscriptState } from '../adapters/claude-code/chat.ts';
@@ -21,7 +21,7 @@ import { defaultMode, preferences, projectIdentity, projectRule, remember, remem
 import { AnswerFiles, resolveAnswers } from './questions.ts';
 import { checkout, fileDiff } from './changes.ts';
 import { exportGit } from './handoffGit.ts';
-import { buildHandoffPackage, handoffPrompt, machinePrompt, workspaceStatus } from '../handoff.ts';
+import { buildHandoffPackage, handoffPrompt, machinePrompt, workspaceStatus, type HandoffSummaryExtras } from '../handoff.ts';
 import { prepareAttachments, AttachmentError, type ChatImage } from './attachments.ts';
 import { ChatUploads, UploadError, type UploadTarget } from './uploads.ts';
 import type { ReplyImageService } from './replyImages.ts';
@@ -374,7 +374,7 @@ export class ChatService {
   }
 
   preferences(cmd: ChatPreferenceRequest) {
-    if (!cmd || (cmd.agent !== 'codex' && cmd.agent !== 'claude-code' && cmd.agent !== 'antigravity')) throw new ChatError('Choose a chat agent.');
+    if (!cmd || (cmd.agent !== 'codex' && cmd.agent !== 'claude-code' && cmd.agent !== 'antigravity' && cmd.agent !== 'gemini')) throw new ChatError('Choose a chat agent.');
     const project = projectIdentity(projectDirectory(cmd.cwd), cmd.agent);
     const result = preferences(this.db, project, cmd);
     if (!result) throw new ChatError('Check the project folder and permission mode.');
@@ -408,7 +408,7 @@ export class ChatService {
   }
 
   available(): ChatAgent[] {
-    return (['claude-code', 'codex', 'antigravity'] as const).filter(agent => this.providers[agent]);
+    return (['claude-code', 'codex', 'antigravity', 'gemini'] as const).filter(agent => this.providers[agent]);
   }
 
   activeChats() {
@@ -557,6 +557,9 @@ export class ChatService {
   }
 
   phoneControls(chat: ChatSummary) {
+    if (chat.agent === 'gemini') {
+      return { restriction: undefined, canQueue: false, canSteer: false, queuedCount: undefined };
+    }
     const live = this.live.get(chat.id);
     const profile = live?.turn.antigravityProfile ?? chat.antigravityProfile ??
       live?.turn.codexProfile ?? chat.codexProfile ?? chat.claudeProfile;
@@ -1070,25 +1073,58 @@ export class ChatService {
   async handoff(
     id: string,
     episode: Pick<EpisodeDTO, 'content' | 'stale' | 'model'> | null = null,
-    opts: { aiSummarized?: boolean; summaryProvider?: string } = {},
+    opts: {
+      aiSummarized?: boolean;
+      summaryProvider?: string;
+      summaryExtras?: HandoffSummaryExtras;
+      summaryPartial?: boolean;
+      summaryPartialReason?: string;
+      expectedTurnId?: string;
+      destination?: HandoffDestination;
+      mode?: HandoffMode;
+    } = {},
   ) {
     const chat = this.get(id);
     if (this.live.has(id)) throw new ChatError('Wait for this turn to finish before handing off.');
+    if (opts.expectedTurnId && chat.turnId !== opts.expectedTurnId) throw new ChatError(stale);
     if (projectDirectory(chat.cwd) !== chat.cwd) throw new ChatError('The project folder has moved.');
     const status = await workspaceStatus(chat.cwd);
-    if (this.get(id).turnId !== chat.turnId) throw new ChatError(stale);
+    const latest = this.get(id);
+    if (this.live.has(id) || latest.turnId !== chat.turnId) throw new ChatError(stale);
+    const destination: HandoffDestination = opts.destination ?? 'chat';
+    const mode: HandoffMode = opts.mode ?? 'smart';
+    const maxTurns = mode === 'detailed' ? 80 : 40;
+    const win = this.handoffWindow(id, { maxTurns });
+    const messages = this.messages(win.turns);
+    const isPartial = win.omittedTurns > 0 || Boolean(opts.summaryPartial);
+    const partialReason =
+      opts.summaryPartialReason ??
+      (win.omittedTurns > 0
+        ? `Loaded the opening turn and ${win.turns.length} bounded turns out of ${win.totalTurns} total turns.`
+        : undefined);
     const pkg = buildHandoffPackage({
       sourceKind: 'chat',
       sourceId: chat.id,
       sourceAgent: chat.agent,
       turnId: chat.turnId,
       cwd: chat.cwd,
-      messages: this.messages(this.excerptTurns(id)),
-      episode,
-      gitStatus: status,
-      editedFiles: this.editedFiles(chat),
+      messages,
+      episode: destination === 'machine' ? null : episode,
+      gitStatus: destination === 'machine' ? '' : status,
+      editedFiles: destination === 'machine' ? [] : this.editedFiles(chat),
       aiSummarized: opts.aiSummarized,
       summaryProvider: opts.summaryProvider,
+      summaryExtras: opts.summaryExtras,
+      summaryPartial: opts.summaryPartial,
+      destination,
+      mode,
+      chained: Boolean(chat.from || chat.source?.mode === 'summary'),
+      sourceMeta: {
+        totalMessages: win.omittedTurns === 0 ? messages.length : null,
+        sourceCoverage: isPartial ? 'partial' : 'complete',
+        ...(win.omittedTurns > 0 ? { omittedTurns: win.omittedTurns } : {}),
+        ...(partialReason ? { partialReason } : {}),
+      },
     });
     return { turnId: chat.turnId, prompt: pkg.prompt, package: pkg };
   }
@@ -1110,27 +1146,55 @@ export class ChatService {
     return chat;
   }
 
-  machineHandoff(id: string, visible?: (turn: ChatTurn) => Parameters<typeof machinePrompt>[0]) {
+  machineHandoff(
+    id: string,
+    visible?: (turn: ChatTurn) => Parameters<typeof machinePrompt>[0],
+    opts: { mode?: HandoffMode } = {},
+  ) {
     const chat = this.idleSource(id);
-    const turns = this.excerptTurns(id);
-    const messages = visible ? turns.flatMap(visible) : this.messages(turns);
-    return { turnId: chat.turnId, readOnly: chat.permission === 'deny-edits', prompt: machinePrompt(messages) };
+    const mode: HandoffMode = opts.mode ?? 'smart';
+    const maxTurns = mode === 'detailed' ? 40 : 24;
+    const win = this.handoffWindow(id, { maxTurns });
+    const messages = visible ? win.turns.flatMap(visible) : this.messages(win.turns);
+    const prompt = machinePrompt(messages, {
+      mode,
+      sourceMeta: {
+        totalMessages: win.omittedTurns === 0 ? messages.length : null,
+        sourceCoverage: win.omittedTurns === 0 ? 'complete' : 'partial',
+        ...(win.omittedTurns > 0 ? { omittedTurns: win.omittedTurns } : {}),
+      },
+    });
+    return { turnId: chat.turnId, readOnly: chat.permission === 'deny-edits', prompt };
   }
 
-  private excerptTurns(id: string, excludeTurnId?: string) {
-    if (excludeTurnId) {
-      const rows = this.db.prepare<[string, string, string, string, string, string], string>(`
+  private handoffWindow(id: string, options: { maxTurns?: number; excludeTurnId?: string } = {}) {
+    const maxTurns = Math.max(2, Math.min(200, Math.floor(options.maxTurns ?? 40)));
+    const recentLimit = maxTurns - 1;
+    if (options.excludeTurnId) {
+      const totalTurns = (
+        this.db.prepare<[string, string], { n: number }>(
+          'SELECT COUNT(*) AS n FROM chat_turns WHERE chat_id = ? AND id != ?',
+        ).get(id, options.excludeTurnId)?.n ?? 0
+      );
+      const rows = this.db.prepare<[string, string, string, string, string, string, number], string>(`
         SELECT data FROM chat_turns WHERE chat_id = ? AND id != ? AND (
           rowid = (SELECT min(rowid) FROM chat_turns WHERE chat_id = ? AND id != ?)
-          OR rowid IN (SELECT rowid FROM chat_turns WHERE chat_id = ? AND id != ? ORDER BY rowid DESC LIMIT 5)
-        ) ORDER BY rowid`).pluck().all(id, excludeTurnId, id, excludeTurnId, id, excludeTurnId);
-      return rows.map(raw => JSON.parse(raw) as ChatTurn);
+          OR rowid IN (SELECT rowid FROM chat_turns WHERE chat_id = ? AND id != ? ORDER BY rowid DESC LIMIT ?)
+        ) ORDER BY rowid`).pluck().all(
+        id, options.excludeTurnId, id, options.excludeTurnId, id, options.excludeTurnId, recentLimit,
+      );
+      const turns = rows.map(raw => JSON.parse(raw) as ChatTurn);
+      return { turns, totalTurns, omittedTurns: Math.max(0, totalTurns - turns.length) };
     }
-    const rows = this.db.prepare<[string, string], string>(`
+    const totalTurns = (
+      this.db.prepare<[string], { n: number }>('SELECT COUNT(*) AS n FROM chat_turns WHERE chat_id = ?').get(id)?.n ?? 0
+    );
+    const rows = this.db.prepare<[string, string, number], string>(`
       SELECT data FROM chat_turns WHERE rowid = (SELECT min(rowid) FROM chat_turns WHERE chat_id = ?)
-      OR rowid IN (SELECT rowid FROM chat_turns WHERE chat_id = ? ORDER BY rowid DESC LIMIT 5)
-      ORDER BY rowid`).pluck().all(id, id);
-    return rows.map(raw => JSON.parse(raw) as ChatTurn);
+      OR rowid IN (SELECT rowid FROM chat_turns WHERE chat_id = ? ORDER BY rowid DESC LIMIT ?)
+      ORDER BY rowid`).pluck().all(id, id, recentLimit);
+    const turns = rows.map(raw => JSON.parse(raw) as ChatTurn);
+    return { turns, totalTurns, omittedTurns: Math.max(0, totalTurns - turns.length) };
   }
 
   private messages(turns: ChatTurn[]) {
@@ -1139,7 +1203,18 @@ export class ChatService {
   }
 
   private excerpts(id: string, status: string, excludeTurnId?: string) {
-    return handoffPrompt(this.messages(this.excerptTurns(id, excludeTurnId)), null, status);
+    const win = this.handoffWindow(id, { maxTurns: 20, excludeTurnId });
+    const msgs = this.messages(win.turns);
+    return handoffPrompt(msgs, null, status, {
+      destination: 'recovery',
+      mode: 'smart',
+      maxCharsOverride: HANDOFF_BUDGETS.recovery.targetChars,
+      sourceMeta: {
+        totalMessages: win.omittedTurns === 0 ? msgs.length : null,
+        sourceCoverage: win.omittedTurns === 0 ? 'complete' : 'partial',
+        ...(win.omittedTurns > 0 ? { omittedTurns: win.omittedTurns } : {}),
+      },
+    });
   }
 
   async submit(cmd: ChatCommand, phone?: PhoneInput) {
@@ -1313,7 +1388,7 @@ export class ChatService {
     }
     const previous = cmd.action === 'send' ? this.get(cmd.id) : undefined;
     const agent = cmd.action === 'create' ? cmd.agent ?? 'claude-code' : previous!.agent;
-    if (agent !== 'claude-code' && agent !== 'codex' && agent !== 'antigravity') throw new ChatError('Unsupported chat agent.');
+    if (agent !== 'claude-code' && agent !== 'codex' && agent !== 'antigravity' && agent !== 'gemini') throw new ChatError('Unsupported chat agent.');
     if (hasUploads) {
       if (phoneGrant || (cmd.action === 'create' && cmd.portable === true)) throw new ChatError(stale);
       if (agent !== 'claude-code') throw new ChatError('External file uploads are supported only in local Claude Chat.');
@@ -1339,6 +1414,19 @@ export class ChatService {
     if (portable && (cmd.source || cmd.from || cmd.attachments || !phoneChatText(cmd.text) ||
         !['ask', 'deny-edits'].includes(cmd.permission ?? '')))
       throw new ChatError('Invalid machine handoff.');
+    if (agent === 'gemini') {
+      if (phoneGrant || portable) throw new ChatError('Gemini Chat is only available on desktop and web.');
+      // ACP dispatches these before tool policy checks, including /init and $restore.
+      if (/^\s*[/$]/.test(cmd.text)) throw new ChatError('Gemini Chat cannot start a message with / or $. Add text before it or use the terminal.');
+      if (files.info.length > 0) throw new ChatError('Attachments are not supported in Gemini Chat yet.');
+      if (cmd.effort) throw new ChatError('Reasoning effort is not supported in Gemini Chat.');
+      if (cmd.permission !== undefined && cmd.permission !== 'deny-edits') {
+        throw new ChatError('Gemini Chat currently supports Read only mode.');
+      }
+      if (cmd.action === 'create' && (cmd.from !== undefined || cmd.source !== undefined)) {
+        throw new ChatError('Handoff into Gemini Chat is not supported yet.');
+      }
+    }
     if (phoneGrant || portable) {
       // Never inherit desktop tools, automatic approvals or a saved project rule.
       if (claudeProfile || codexProfile || antigravityProfile || (!portable && cmd.permission && cmd.permission !== 'ask')) throw new ChatError(stale);
@@ -1378,8 +1466,12 @@ export class ChatService {
       return existing;
     }
     const provider = this.providers[agent];
-    const label = agent === 'codex' ? 'Codex' : agent === 'antigravity' ? 'Antigravity' : 'Claude Code';
-    if (!provider) throw new ChatError('Install ' + label + ' and restart AgentVan to use this chat.');
+    const label = agent === 'codex' ? 'Codex' : agent === 'antigravity' ? 'Antigravity' : agent === 'gemini' ? 'Gemini' : 'Claude Code';
+    if (!provider) {
+      throw new ChatError(agent === 'gemini'
+        ? 'Gemini Chat is disabled. Enable AGENTVAN_GEMINI_CHAT=1 or use the terminal.'
+        : 'Install ' + label + ' and restart AgentVan to use this chat.');
+    }
     let chat: ChatSummary;
     let history: ChatTurn['history'];
     if (cmd.action === 'create') {
@@ -1406,15 +1498,14 @@ export class ChatService {
       let from: ChatSummary['from'];
       const project = projectIdentity(cwd, agent);
       if (cmd.projectId !== undefined && cmd.projectId !== project) throw new ChatError('The project folder changed. Select it again.');
-      let permission = cmd.permission ?? defaultMode(this.db, project, agent) ?? (agent === 'claude-code' ? 'ask' : 'supervised');
+      let permission = cmd.permission ?? defaultMode(this.db, project, agent) ?? (agent === 'gemini' ? 'deny-edits' : agent === 'claude-code' ? 'ask' : 'supervised');
       if (cmd.from !== undefined) {
         if (typeof cmd.from?.id !== 'string') throw new ChatError(stale);
         const source = this.get(cmd.from.id);
         if (this.live.has(source.id) || source.turnId !== cmd.from.turnId || source.cwd !== cwd || source.agent === agent) {
           throw new ChatError('The source chat changed. Review the handoff again.');
         }
-        permission = source.permission === 'deny-edits' ? 'deny-edits'
-          : agent === 'antigravity' && antigravityProfile && cmd.permission === 'supervised' ? 'supervised' : 'ask';
+        permission = cmd.permission ?? (source.permission === 'deny-edits' ? 'deny-edits' : 'ask');
         from = { id: source.id, turnId: source.turnId };
       }
       const id = randomUUID();
@@ -1434,7 +1525,7 @@ export class ChatService {
       if (cmd.model !== undefined) chat.model = cmd.model;
       if (cmd.effort !== undefined) chat.effort = cmd.effort || undefined;
       if (cmd.fast !== undefined) chat.fast = cmd.fast || undefined;
-      chat.permission = cmd.permission ?? (chat.permission === 'full' ? 'supervised' : chat.permission ?? 'ask');
+      chat.permission = cmd.permission ?? (agent === 'gemini' ? 'deny-edits' : chat.permission === 'full' ? 'supervised' : chat.permission ?? 'ask');
       delete chat.archived;
       chat.turnId = cmd.turnId;
     }

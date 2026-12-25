@@ -5,7 +5,7 @@ import type { HandoffGit } from '@agentvan/shared';
 import { PassThrough } from 'node:stream';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import type { TaskDeps } from './tasks.ts';
-import { MODEL_CHOICES, phoneChatText, type ChatAttachment, type ChatRequest, type ChatSummary, type ChatTurn, type PhoneChat,
+import { isHandoffMode, MODEL_CHOICES, phoneChatText, type ChatAttachment, type ChatRequest, type ChatSummary, type ChatTurn, type PhoneChat,
   type ChatAnswer, type PhoneChatRequest, type PhoneChatOptions, type PhoneChatPage, type ReplyImageRef } from '@agentvan/shared';
 import { ChatError, type ChatService } from '../chat/service.ts';
 import { ReplyImageError, type ReplyImageService } from '../chat/replyImages.ts';
@@ -83,11 +83,12 @@ export function chatRoutes(api: FastifyInstance, chats: ChatService | undefined,
   identify: (req: FastifyRequest) => Device | undefined, adapters: TaskDeps['adapters'], replyImages?: ReplyImageService) {
   const streams = new Set<PassThrough>();
   const offIdle = chats?.onIdle(chat => {
+    if (chat.agent === 'gemini') return;
     devices.notifyChatResult(chat.id, chat.cwd, chat.status === 'error' ? 'failed' : chat.status === 'stopped' ? 'stopped' : 'done');
   });
   const desktopOnly = (chat: ChatSummary) => chats?.phoneControls(chat).restriction;
   const unsubscribe = chats?.onRequest((chat, request) => {
-    if (desktopOnly(chat)) return;
+    if (chat.agent === 'gemini' || desktopOnly(chat)) return;
     if (inProject(chat.cwd, request)) devices.notifyChat(chat.id, chat.cwd, request.tool === 'AskUserQuestion');
   });
   api.addHook('preClose', async () => {
@@ -106,7 +107,8 @@ export function chatRoutes(api: FastifyInstance, chats: ChatService | undefined,
 
   api.get('/chats/options', async req => {
     const device = identify(req)!;
-    const enabled = creatable(device).length ? chats?.available() ?? [] : [];
+    // Mobile and remote control are deferred for Gemini Chat v1.
+    const enabled = creatable(device).length ? (chats?.available() ?? []).filter(agent => agent !== 'gemini') : [];
     const [claude, codex, antigravity] = await Promise.all([
       enabled.includes('claude-code') ? adapters?.get('claude-code')?.listModels?.().catch(() => []) : [],
       enabled.includes('codex') ? adapters?.get('codex')?.listModels?.().catch(() => []) : [],
@@ -172,7 +174,7 @@ export function chatRoutes(api: FastifyInstance, chats: ChatService | undefined,
     if (form.versions.get(project) !== grant.accessVersion)
       return reply.code(403).send({ error: 'Folder permissions changed. Reload the form.' });
     const choice = form.agents.find(a => a.agent === agent);
-    if (!choice || (model !== '' && !choice.models.some(m => m.value === model)) ||
+    if (agent === 'gemini' || !choice || (model !== '' && !choice.models.some(m => m.value === model)) ||
         Object.keys(req.body).some(key => !['ticket', 'project', 'agent', 'model', 'prompt', 'attachments', 'handoff'].includes(key)))
       return reply.code(400).send({ error: 'Choose an available agent and model.' });
     try {
@@ -193,7 +195,7 @@ export function chatRoutes(api: FastifyInstance, chats: ChatService | undefined,
   });
 
   function action(device: Device, chat: ChatSummary): PhoneChat['action'] {
-    if (!device.canContinue || !chats) return;
+    if (!device.canContinue || !chats || chat.agent === 'gemini') return;
     if (chat.status === 'approval') {
       if (desktopOnly(chat)) return;
       const pending = chats.pending(chat.id);
@@ -213,6 +215,7 @@ export function chatRoutes(api: FastifyInstance, chats: ChatService | undefined,
     if (!device || !chats || !device.chatProjects?.length) return;
     let chat: ChatSummary;
     try { chat = chats.get(id); } catch { return; }
+    if (chat.agent === 'gemini') return;
     const grant = device.chatProjects.find(g => g.path === chat.cwd && available(g));
     if (grant) return { device, chat, grant, control: action(device, chat) };
   }
@@ -244,14 +247,22 @@ export function chatRoutes(api: FastifyInstance, chats: ChatService | undefined,
     }
   });
 
-  api.get<{ Params: { id: string } }>('/chat/:id/handoff', async (req, reply) => {
+  api.get<{ Params: { id: string }; Querystring: { mode?: string } }>('/chat/:id/handoff', async (req, reply) => {
     const current = resolve(req, req.params.id);
     if (!current?.device.canContinue || !chats) return reply.code(403).send({ error: 'Check chat sharing on desktop.' });
+    const rawMode = req.query?.mode;
+    if (rawMode !== undefined && rawMode !== '' && !isHandoffMode(rawMode)) {
+      return reply.code(400).send({ error: 'Invalid handoff mode.' });
+    }
+    const mode = rawMode && isHandoffMode(rawMode) ? rawMode : 'smart';
     try {
       const grant = current.grant.id;
       // Apply the same visibility and truncation as history, excluding question answers and tools.
-      const draft = chats.machineHandoff(current.chat.id, turn =>
-        messagesFor({ ...turn, items: turn.items.filter(item => item.kind !== 'marker') }, grant));
+      const draft = chats.machineHandoff(
+        current.chat.id,
+        turn => messagesFor({ ...turn, items: turn.items.filter(item => item.kind !== 'marker') }, grant),
+        { mode },
+      );
       return { ...draft, grant };
     } catch (err) {
       if (err instanceof ChatError) return reply.code(409).send({ error: err.message });
@@ -403,6 +414,7 @@ export function chatRoutes(api: FastifyInstance, chats: ChatService | undefined,
     if (!chats || !grants?.length) return [];
     const names = projectNames(grants);
     return chats.list().flatMap(chat => {
+      if (chat.agent === 'gemini') return [];
       const index = grants.findIndex(g => g.path === chat.cwd);
       if (index === -1) return [];
       const { id, title, updatedAt, status, agent, model, turnId } = chat;

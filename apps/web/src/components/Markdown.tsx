@@ -1,4 +1,5 @@
 import { Fragment, type ReactNode, useState } from 'react';
+import { MD_INLINE, parseBlocks } from '@agentvan/shared';
 import { markdownFileLink, type FileReference } from '../markdownFileLink.ts';
 import { segmentTextWithReplyImages } from '../replyImages.ts';
 import { HighlightTerms } from './Highlight.tsx';
@@ -12,129 +13,9 @@ import { ReplyImageGallery, type ItemReplyImages } from './ReplyImageCard.tsx';
  * Search terms are highlighted in text fragments.
  */
 
-type Block =
-  | { kind: 'heading'; text: string }
-  | { kind: 'paragraph'; text: string }
-  | { kind: 'code'; lang: string; text: string }
-  | { kind: 'quote'; text: string }
-  | { kind: 'rule' }
-  | { kind: 'list'; items: Array<{ depth: number; marker: string | null; text: string }> }
-  | { kind: 'table'; head: string[]; rows: string[][] };
+export { parseBlocks };
 
-const FENCE = /^\s*(```|~~~)\s*([\w+-]*)/;
-const HEADING = /^\s{0,3}#{1,6}\s+(.*?)\s*#*\s*$/;
-const RULE = /^\s{0,3}([-*_])(\s*\1){2,}\s*$/;
-const LIST_ITEM = /^(\s*)([-*+]|\d{1,3}[.)])\s+(.*)$/;
-const QUOTE = /^\s{0,3}>\s?(.*)$/;
-const TABLE_SEP = /^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)*\|?\s*$/;
-
-const cells = (line: string) =>
-  line
-    .trim()
-    .replace(/^\|/, '')
-    .replace(/\|$/, '')
-    .split('|')
-    .map((c) => c.trim());
-
-const startsBlock = (line: string, next: string | undefined) =>
-  FENCE.test(line) ||
-  HEADING.test(line) ||
-  RULE.test(line) ||
-  LIST_ITEM.test(line) ||
-  QUOTE.test(line) ||
-  (line.includes('|') && next !== undefined && TABLE_SEP.test(next));
-
-export function parseBlocks(source: string): Block[] {
-  const lines = source.replace(/\r\n?/g, '\n').split('\n');
-  const blocks: Block[] = [];
-  let i = 0;
-
-  while (i < lines.length) {
-    const line = lines[i]!;
-    if (line.trim() === '') {
-      i++;
-      continue;
-    }
-
-    const fence = FENCE.exec(line);
-    if (fence) {
-      const body: string[] = [];
-      i++;
-      while (i < lines.length && !lines[i]!.trim().startsWith(fence[1]!)) body.push(lines[i++]!);
-      i++; // closing fence
-      blocks.push({ kind: 'code', lang: fence[2] ?? '', text: body.join('\n') });
-      continue;
-    }
-
-    const heading = HEADING.exec(line);
-    if (heading) {
-      blocks.push({ kind: 'heading', text: heading[1]! });
-      i++;
-      continue;
-    }
-
-    if (RULE.test(line)) {
-      blocks.push({ kind: 'rule' });
-      i++;
-      continue;
-    }
-
-    if (line.includes('|') && i + 1 < lines.length && TABLE_SEP.test(lines[i + 1]!)) {
-      const head = cells(line);
-      const rows: string[][] = [];
-      i += 2;
-      while (i < lines.length && lines[i]!.includes('|') && lines[i]!.trim() !== '') rows.push(cells(lines[i++]!));
-      blocks.push({ kind: 'table', head, rows });
-      continue;
-    }
-
-    if (QUOTE.test(line)) {
-      const body: string[] = [];
-      while (i < lines.length && QUOTE.test(lines[i]!)) body.push(QUOTE.exec(lines[i++]!)![1]!);
-      blocks.push({ kind: 'quote', text: body.join('\n') });
-      continue;
-    }
-
-    if (LIST_ITEM.test(line)) {
-      const items: Array<{ depth: number; marker: string | null; text: string }> = [];
-      const base = LIST_ITEM.exec(line)![1]!.length;
-      while (i < lines.length) {
-        const current = lines[i]!;
-        const item = LIST_ITEM.exec(current);
-        if (item) {
-          const marker = /\d/.test(item[2]!) ? item[2]! : null;
-          items.push({ depth: Math.max(0, Math.floor((item[1]!.length - base) / 2)), marker, text: item[3]! });
-          i++;
-          continue;
-        }
-        // An indented continuation line is appended to the previous item.
-        if (current.trim() !== '' && /^\s{2,}/.test(current) && items.length > 0) {
-          items[items.length - 1]!.text += `\n${current.trim()}`;
-          i++;
-          continue;
-        }
-        // A single blank line between items doesn't break the list.
-        if (current.trim() === '' && i + 1 < lines.length && LIST_ITEM.test(lines[i + 1]!)) {
-          i++;
-          continue;
-        }
-        break;
-      }
-      blocks.push({ kind: 'list', items });
-      continue;
-    }
-
-    const body = [line];
-    i++;
-    while (i < lines.length && lines[i]!.trim() !== '' && !startsBlock(lines[i]!, lines[i + 1])) body.push(lines[i++]!);
-    blocks.push({ kind: 'paragraph', text: body.join('\n') });
-  }
-
-  return blocks;
-}
-
-const INLINE =
-  /(`[^`\n]+`|\*\*[^*\n]+?\*\*|__[^_\n]+?__|\*[^*\s][^*\n]*?\*|\[\[[^\]\n]+\]\]|!?\[[^\]\n]*\]\((?:[^()\s]|\([^()\s]*\))+\))/g;
+const INLINE = MD_INLINE;
 
 interface InlineOptions {
   terms: string[];

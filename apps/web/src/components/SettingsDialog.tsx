@@ -435,7 +435,7 @@ export function SettingsDialog({ tab }: { tab: SettingsTab }) {
               />
             </div>
             <p className="mt-1.5 text-[11.5px] leading-snug text-faint">
-              Chat uses the selected agent and Claude Code model. Gemini and agents without Chat support open in Terminal.
+              Chat uses the selected agent and Claude Code model when available; agents without Chat enabled open in Terminal.
               Permission mode, effort, load profile and Codex display apply to Terminal only.
             </p>
           </fieldset>

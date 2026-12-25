@@ -38,7 +38,7 @@ The same commands work in Claude Code, Codex and Antigravity. During a turn, onl
 | --- | --- |
 | `/goal <objective>` | Start work toward a completion condition. In an existing chat, send `/goal` to check it or `/goal clear` to remove it. Codex also accepts `/goal pause` and `/goal resume`. |
 | `/compact` | Summarize context in an existing native session. Claude also accepts instructions after the command. |
-| `/usage-limits` | Check the provider's usage windows and local reset times. This opens a panel without creating a turn or saving account information to chat history. Some accounts do not report limits. |
+| `/usage-limits` | Check the provider's usage windows and local reset times. Claude also lists weekly limits that apply to one model, such as Fable. This opens a panel without creating a turn or saving account information to chat history. Some accounts do not report limits. |
 | `/skill:<name> <request>` | Invoke a skill from the selected project's catalog. The daemon checks availability again on send. |
 
 Choose a folder to load skills. Reopen the menu to refresh them. Codex resolves enabled skills through `skills/list` and submits a structured skill input. Claude keeps restricted mode and the selected tool profile. It enables slash expansion only for supported command turns, checks the CLI's initialization response and exposes a subset of bundled skills. Full can also show custom skills when Claude reports them. Restricted mode can hide project customizations.
@@ -121,6 +121,16 @@ When Codex reports a failed turn, Chat distinguishes depleted workspace credits,
 Each request has a ten-minute deadline. Blocking requests appear before asynchronous questions. Only the current request is actionable. Resolving or cancelling a request leaves the others queued. Expiration of the last blocking request with no other decisions pending interrupts the turn.
 
 Questions and approvals appear at the top of **Chats**. Attention notifications follow the existing settings. Clicking a panel notification opens the local chat. Native fallback delivery depends on the desktop environment. A timeout, stop or daemon restart invalidates the outstanding decision. Check the working tree before resuming with a new prompt. If the provider never created a thread or cannot restore it, start a new chat. An interrupted turn may lose partial text since its last checkpoint.
+
+## Gemini Chat (opt-in preview)
+
+Native Gemini Chat (`gemini --acp`) is implemented behind the opt-in `AGENTVAN_GEMINI_CHAT=1` daemon switch and remains off by default until live login, continuity and tool-boundary checks pass with a working Gemini CLI OAuth login or Gemini Developer API key. When enabled, desktop and web chats run in **Read only** (`deny-edits`) mode with an AgentVan-managed policy TOML (`--policy` / `--admin-policy`), `--extensions none`, and `--allowed-mcp-server-names __agentvan_none__` so file writes, shell commands, web requests, MCP servers and external tools are blocked before execution. Requested models are verified against the live ACP session before sending; attachments, reasoning effort, tool profiles, native commands, steering, subagents, handoff into Gemini and mobile/remote controls remain disabled. Disabling the switch leaves existing Gemini chats readable while blocking new turns. See [23 — Gemini Native Chat](23-gemini-native-chat.md) for the full rollout plan.
+
+Gemini ACP treats messages starting with `/` or `$` after trimming whitespace as possible native commands. Chat rejects both prefixes. To discuss a path or command, put introductory text before it.
+
+Before each launch, the daemon checks system defaults, user, project and system settings. This preview requires readable, strict JSON objects for existing settings files. It refuses to launch when any scope defines hooks, including disabled hooks and AgentVan notification hooks, because Gemini can run them outside its tool policy. Use the terminal if you need these settings. The check happens before launch and does not protect against concurrent changes to settings.
+
+For API-key sessions without a configured auth selection or gateway, the daemon sets `GEMINI_CLI_AUTH_OVERRIDE=gemini-api-key` in the child process so Gemini CLI 0.74.1 can reload the session. It leaves saved login settings unchanged.
 
 ## Verification
 

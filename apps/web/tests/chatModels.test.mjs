@@ -55,3 +55,9 @@ test('chatEffort keeps supported effort across model changes and clears unsuppor
   assert.equal(effortLabel('xhigh'), 'Extra high');
   assert.equal(effortLabel('minimal'), 'Minimal');
 });
+
+test('Gemini offers no reasoning effort choices regardless of model catalog', () => {
+  const geminiModels = [{ value: 'gemini-2.5-pro', label: 'Gemini 2.5 Pro', efforts: ['high'] }];
+  assert.deepEqual(effortChoices('gemini', geminiModels, ''), []);
+  assert.deepEqual(effortChoices('gemini', geminiModels, 'gemini-2.5-pro'), []);
+});

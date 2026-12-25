@@ -202,7 +202,7 @@ export function collectActiveWork(
 
   for (const chat of Object.values(snapshot.chats)) {
     const label = chat.title || 'Untitled chat';
-    const agent = chat.agent === 'codex' ? 'Codex' : chat.agent === 'antigravity' ? 'Antigravity' : 'Claude Code';
+    const agent = chat.agent === 'codex' ? 'Codex' : chat.agent === 'antigravity' ? 'Antigravity' : chat.agent === 'gemini' ? 'Gemini' : 'Claude Code';
     if (chat.status === 'working' || chat.status === 'stopping') {
       interrupting.push({
         kind: 'chat-working',

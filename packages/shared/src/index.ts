@@ -156,7 +156,10 @@ export interface ProjectDTO {
 }
 
 export * from './chat.ts';
+export * from './handoffPolicy.ts';
+export * from './markdown.ts';
 export * from './search.ts';
+export * from './textSelect.ts';
 import type { ChatAgent, ChatFileInfo, PhoneChatRequest, ChatSummary } from './chat.ts';
 
 export interface StateSnapshot {
@@ -1341,6 +1344,8 @@ export interface UsageWindow {
   minutes: number;
   used: number;
   resetsAt: number;
+  /** Set when the window covers one model only (e.g. Claude's weekly `Fable` limit). Absent for account-wide windows. */
+  label?: string;
 }
 
 export interface AntigravityUsageLimit {
@@ -1545,12 +1550,28 @@ export interface SessionErrorDTO {
   at: string;
 }
 
+export type HandoffSummarySource = 'local' | 'cached' | 'stale' | 'ai';
+
+export interface HandoffFileAttribution {
+  /** Files the provider reported editing after approval in this chat/session. */
+  agentEdited: string[];
+  /** Files reported by a fresh summary. */
+  summaryReported: string[];
+  /** Working-tree paths from git status not attributed to this agent (may include preexisting/unrelated edits). */
+  workingTree: string[];
+}
+
 export interface HandoffSectionStatus {
   summary: boolean;
   files: boolean;
   completed: boolean;
   remaining: boolean;
   decisions: boolean;
+  latestRequest?: boolean;
+  excerpts?: boolean;
+  proposals?: boolean;
+  verification?: boolean;
+  workingTree?: boolean;
 }
 
 export interface HandoffStructuredContent {
@@ -1560,6 +1581,12 @@ export interface HandoffStructuredContent {
   completedSteps: string[];
   remainingWork: string[];
   decisions: string[];
+  latestRequest?: string;
+  constraints?: string[];
+  findings?: string[];
+  proposals?: string[];
+  verification?: string[];
+  fileAttribution?: HandoffFileAttribution;
 }
 
 export interface HandoffPackage {
@@ -1570,6 +1597,12 @@ export interface HandoffPackage {
   cwd: string;
   aiSummarized: boolean;
   summaryProvider?: string;
+  summarySource?: HandoffSummarySource;
+  destination?: import('./handoffPolicy.ts').HandoffDestination;
+  mode?: import('./handoffPolicy.ts').HandoffMode;
+  coverage?: import('./handoffPolicy.ts').HandoffCoverage;
+  chained?: boolean;
+  summaryPartial?: boolean;
   structured: HandoffStructuredContent;
   sections: HandoffSectionStatus;
   prompt: string;
