@@ -26,11 +26,13 @@ import { expandHome } from '../util.ts';
 
 export class ChatError extends Error {}
 export interface ChatRuntime {
+  canSteer?(): boolean;
   steer?(messageId: string, text: string): Promise<void>;
   interrupt(): void;
   close(): void;
 }
 export type ChatEvent =
+  | { type: 'steeringReady' }
   | { type: 'usage'; tokens?: number; costUsd?: number }
   | { type: 'session'; id: string }
   | { type: 'text'; text: string; separate?: boolean }
@@ -407,6 +409,7 @@ export class ChatService {
       type: 'snapshot',
       chat,
       turns,
+      canSteer: this.canSteer(live),
       pending: live?.queue[0]?.request,
       pendingCount: live?.queue.length ?? 0,
       ...(commands.length ? { commands } : {}),
@@ -446,6 +449,11 @@ export class ChatService {
     return this.live.get(id)?.queue[0]?.request;
   }
 
+  private canSteer(live?: Live) {
+    return !!live?.runtime?.steer && !live.steering && this.live.get(live.chat.id) === live && live.chat.status !== 'stopping' &&
+      (live.runtime.canSteer?.() ?? live.chat.agent === 'codex');
+  }
+
   phoneControls(chat: ChatSummary) {
     const live = this.live.get(chat.id);
     const profile = live?.turn.antigravityProfile ?? chat.antigravityProfile ??
@@ -453,7 +461,7 @@ export class ChatService {
     const restriction = phoneChatRestriction(profile, chat.permission);
     const canQueue = !restriction && chat.status === 'working' &&
       !!live && live.turn.id === chat.turnId && !live.queue.length;
-    return { restriction, canQueue, canSteer: canQueue && (chat.agent === 'codex' || chat.agent === 'antigravity') && !!live?.runtime?.steer,
+    return { restriction, canQueue, canSteer: canQueue && this.canSteer(live),
       queuedCount: live?.turn.queued?.length };
   }
 
@@ -490,6 +498,7 @@ export class ChatService {
       chat,
       turn,
       pending,
+      canSteer: this.canSteer(live),
       pendingCount: queue.length,
       ...(commands.length ? { commands } : {}),
     } satisfies ChatFrame);
@@ -727,6 +736,7 @@ export class ChatService {
 
   private receive(live: Live, event: ChatEvent) {
     if (this.live.get(live.chat.id) !== live) return;
+    if (event.type === 'steeringReady') return this.publish(live);
     if (event.type === 'usage') {
       addUsage(live.chat, now(), event.tokens, event.costUsd);
       if (typeof event.costUsd === 'number' && Number.isFinite(event.costUsd) && event.costUsd >= 0) {
@@ -1032,14 +1042,18 @@ export class ChatService {
       const existing = live.turn.items.find(i => i.id === cmd.messageId);
       if (existing?.kind === 'user' && existing.text === cmd.text) return live.chat;
       if (existing || live.turn.queued?.some(m => m.id === cmd.messageId)) throw new ChatError(stale);
+      if (!this.canSteer(live)) throw new ChatError('Steering is unavailable for this turn. Queue the message instead.');
       live.steering = cmd.messageId;
       if (phone) live.project = undefined;
       try {
         await live.runtime.steer(cmd.messageId, cmd.text);
       } catch {
+        live.steering = undefined;
+        if (this.live.get(cmd.id) === live) this.publish(live);
         const name = live.chat.agent === 'antigravity' ? 'Antigravity' : 'Codex';
         throw new ChatError(name + ' did not confirm delivery. Check the conversation before resending.');
-      } finally { live.steering = undefined; }
+      }
+      live.steering = undefined;
       if (this.live.get(cmd.id) !== live) throw new ChatError(stale);
       live.turn.items.push({ kind: 'user', id: cmd.messageId, at: now(), text: cmd.text });
       this.publish(live, live.chat.status);

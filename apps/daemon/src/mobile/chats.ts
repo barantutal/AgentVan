@@ -83,7 +83,9 @@ export function chatRoutes(api: FastifyInstance, chats: ChatService | undefined,
     for (const stream of streams) stream.end();
   });
 
-  const forms = new Map<string, PhoneChatOptions & { expires: number; applied?: boolean }>();
+  const forms = new Map<string, PhoneChatOptions & {
+    expires: number; applied?: boolean; versions: Map<string, string | undefined>;
+  }>();
   // One receipt per device covers an ambiguous POST without retaining prompt text.
   const receipts = new Map<string, { ticket: string; hash: string; id: string; expires: number }>();
   const creatable = (device?: Device) =>
@@ -107,7 +109,8 @@ export function chatRoutes(api: FastifyInstance, chats: ChatService | undefined,
     for (const [id, form] of forms) if (form.expires <= Date.now()) forms.delete(id);
     for (const [id, receipt] of receipts) if (receipt.expires <= Date.now()) receipts.delete(id);
     if (projects.length && agents.length)
-      forms.set(device.id, { ticket, agents, projects, expires: Date.now() + 30 * 60_000 });
+      forms.set(device.id, { ticket, agents, projects, expires: Date.now() + 30 * 60_000,
+        versions: new Map(grants.map(p => [p.id, p.accessVersion])) });
     return { projects, agents: projects.length ? agents : [], ticket, machineHandoff: true } satisfies PhoneChatOptions;
   });
 
@@ -125,7 +128,8 @@ export function chatRoutes(api: FastifyInstance, chats: ChatService | undefined,
       if (!grant) return reply.code(403).send({ error: 'Check Git handoff access.' });
       const form = forms.get(device.id);
       const authorized = () => !reply.raw.destroyed && forms.get(device.id) === form && !!form &&
-        form.expires > Date.now() && creatable(identify(req)).some(p => p.id === project && p.gitHandoff);
+        form.expires > Date.now() && creatable(identify(req)).some(p =>
+          p.id === project && p.gitHandoff && p.accessVersion === form.versions.get(project));
       if (!form || form.ticket !== ticket || form.applied || !form.projects.some(p => p.id === project && p.gitHandoff) || !authorized())
         return reply.code(409).send({ error: 'Prepare a new handoff.' });
       if (patch !== undefined) form.applied = true;
@@ -152,6 +156,8 @@ export function chatRoutes(api: FastifyInstance, chats: ChatService | undefined,
     const form = forms.get(device.id);
     if (!form || form.ticket !== ticket || form.expires <= Date.now() || !form.projects.some(p => p.id === project))
       return reply.code(409).send({ error: 'Form expired or already used. Check Chats before retrying.' });
+    if (form.versions.get(project) !== grant.accessVersion)
+      return reply.code(403).send({ error: 'Folder permissions changed. Reload the form.' });
     const choice = form.agents.find(a => a.agent === agent);
     if (!choice || (model !== '' && !choice.models.some(m => m.value === model)) ||
         Object.keys(req.body).some(key => !['ticket', 'project', 'agent', 'model', 'prompt', 'attachments', 'handoff'].includes(key)))
@@ -164,7 +170,7 @@ export function chatRoutes(api: FastifyInstance, chats: ChatService | undefined,
         agent: choice.agent, model, text, attachments, permission: handoff ?? 'ask', portable: handoff ? true : undefined },
         // A submitted handoff can outlive the connection. Its receipt answers an identical retry.
         { grant: grant.id, authorized: () => (!!hash || !reply.raw.destroyed) &&
-          creatable(identify(req)).some(p => p.id === grant.id) });
+          creatable(identify(req)).some(p => p.id === grant.id && p.accessVersion === grant.accessVersion) });
       if (hash) receipts.set(device.id, { ticket, hash, id: chat.id, expires: form.expires });
       return { id: chat.id };
     } catch (err) {
@@ -215,7 +221,8 @@ export function chatRoutes(api: FastifyInstance, chats: ChatService | undefined,
     try {
       const data = await chats.machinePatch(current.chat.id);
       const latest = resolve(req, req.params.id);
-      if (!latest?.device.canContinue || latest.grant.id !== current.grant.id || !latest.grant.gitHandoff)
+      if (!latest?.device.canContinue || latest.grant.id !== current.grant.id || !latest.grant.gitHandoff ||
+          latest.grant.accessVersion !== current.grant.accessVersion)
         return reply.code(403).send({ error: 'Check Git handoff access.' });
       return { ...data, grant: latest.grant.id };
     } catch (err) {

@@ -223,7 +223,8 @@ export class Store extends EventEmitter<{ change: [ServerMessage] }> {
   }
 
   ownsChat(id: string): boolean {
-    return Boolean(this.db.prepare("SELECT 1 FROM chats WHERE id = ? OR json_extract(summary, '$.sessionId') = ?").get(id, id));
+    return Boolean(this.db.prepare(`SELECT 1 FROM chat_previous_sessions WHERE session_id = ?
+      UNION ALL SELECT 1 FROM chats WHERE id = ? OR json_extract(summary, '$.sessionId') = ? LIMIT 1`).get(id, id, id));
   }
 
   listRemovedHistory(): string[] {

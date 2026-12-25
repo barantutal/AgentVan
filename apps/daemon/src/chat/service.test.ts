@@ -169,7 +169,7 @@ test('Codex profiles stay on desktop, survive queueing and never imply Full acce
 });
 
 test('enabling Codex subagents starts a fresh thread with excerpts, retaining the chat and old thread on failure', t => {
-  const { calls, service, create, subscribe } = fixture(t);
+  const { db, calls, service, create, subscribe } = fixture(t);
   const { id, turnId } = service.command({ ...create, agent: 'codex' });
   const original = randomUUID();
   calls[0]!.emit({ type: 'session', id: original });
@@ -191,6 +191,7 @@ test('enabling Codex subagents starts a fresh thread with excerpts, retaining th
   calls[2]!.emit({ type: 'session', id: fresh });
   calls[2]!.emit({ type: 'end' });
   assert.equal(service.get(id).sessionId, fresh);
+  assert.ok(new Store(db).ownsChat(original));
   assert.equal(service.get(id).codexProfile, 'lean');
   const snapshot = subscribe(id).frames[0]!;
   assert.equal(snapshot.type, 'snapshot');
@@ -413,6 +414,34 @@ test('old preview chats resume with Claude and a missing Codex thread never star
   calls[1]!.emit({ type: 'end', error: 'No account' });
   assert.throws(() => service.command({ action: 'send', id: codex.id, previous: codex.turnId, turnId: randomUUID(), text: 'next' }), ChatError);
   assert.equal(calls.length, 2);
+});
+
+test('Antigravity steering readiness gates live frames, snapshots, phone controls and dispatch', async t => {
+  const { db, create, subscribe } = fixture(t);
+  let ready = false;
+  let emit!: (event: ChatEvent) => void;
+  let writes = 0;
+  const service = new ChatService(db, { antigravity(_chat, _resume, _text, send) {
+    emit = send;
+    return { canSteer: () => ready, async steer() { writes++; }, interrupt() {}, close() {} };
+  } }, () => {});
+  const chat = service.command({ ...create, agent: 'antigravity' });
+  const { frames } = subscribe(chat.id, service);
+  const cmd = { action: 'steer', id: chat.id, turnId: chat.turnId, text: 'focus', messageId: randomUUID() } as const;
+  assert.equal(frames[0]?.canSteer, false);
+  assert.equal(service.phoneControls(chat).canSteer, false);
+  await assert.rejects(service.submit(cmd), /unavailable/);
+  assert.equal(writes, 0);
+  ready = true;
+  emit({ type: 'steeringReady' });
+  assert.equal(frames.at(-1)?.canSteer, true);
+  assert.equal(subscribe(chat.id, service).frames[0]?.canSteer, true);
+  assert.equal(service.phoneControls(chat).canSteer, true);
+  await service.submit(cmd);
+  assert.equal(writes, 1);
+  emit({ type: 'end' });
+  assert.equal(frames.at(-1)?.canSteer, false);
+  service.close();
 });
 
 test('Antigravity chats default to Supervised, enforce profiles and AntigravityTool desktop review', t => {
@@ -1384,6 +1413,7 @@ test('missing Claude session recovers proactively from disk check and reactively
   calls[4]!.emit({ type: 'end' });
   assert.equal(service.get(first.id).status, 'ready');
   assert.equal(service.get(first.id).sessionId, calls[4]!.sessionId);
+  assert.ok(new Store(db).ownsChat(currentSessionId));
 
   // 4. Reactive recovery never retries more than once per turn.
   const recoveredId = service.get(first.id).sessionId!;

@@ -124,6 +124,7 @@ test('migration repairs existing history from transcript or terminal metadata an
     DROP TABLE chat_defaults;
     DROP TABLE chat_files;
     DROP TABLE chat_turns;
+    DROP TABLE chat_previous_sessions;
     DROP TABLE chats;
     DROP TRIGGER episodes_insert;
     DROP TRIGGER episodes_update;

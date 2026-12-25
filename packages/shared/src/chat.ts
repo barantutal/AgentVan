@@ -221,9 +221,10 @@ export interface ChatSubagentTranscript {
 }
 
 /** The initial frame replaces local state. Subsequent frames replace just the identified turn. */
-export type ChatFrame =
+export type ChatFrame = { canSteer?: boolean } & (
   | { type: 'snapshot'; chat: ChatSummary; turns: ChatTurn[]; pending?: ChatRequest; pendingCount?: number; commands?: ChatSlashCommand[] }
-  | { type: 'turn'; chat: ChatSummary; turn: ChatTurn; pending?: ChatRequest; pendingCount?: number; commands?: ChatSlashCommand[] };
+  | { type: 'turn'; chat: ChatSummary; turn: ChatTurn; pending?: ChatRequest; pendingCount?: number; commands?: ChatSlashCommand[] }
+);
 
 export interface HandoffGit {
   base: string;

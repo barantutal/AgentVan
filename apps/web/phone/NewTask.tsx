@@ -1,4 +1,5 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useLayoutEffect, useState } from 'react';
+import { registerUnsavedForm } from '../src/chatDrafts.ts';
 import { phoneChatText, type PhoneChatOptions, type PhoneTaskOptions } from '@agentvan/shared';
 import { FileInput, payload, type DraftFile } from '../src/components/AnswerFiles.tsx';
 import { PromptTemplates } from '../src/components/PromptTemplates.tsx';
@@ -26,6 +27,8 @@ export function NewTask({
   const [prompt, setPrompt] = useState('');
   const [files, setFiles] = useState<DraftFile[]>([]);
   const [reading, setReading] = useState(false);
+  const dirty = !!prompt.trim() || files.length > 0 || reading;
+  useLayoutEffect(() => dirty ? registerUnsavedForm() : undefined, [dirty]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [reload, setReload] = useState(0);

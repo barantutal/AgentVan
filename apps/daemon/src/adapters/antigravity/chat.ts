@@ -18,7 +18,7 @@ import {
 import { extractElicitationQuestions, extractInteractionQuestion, isInteractionQuestion } from './questions.ts';
 
 type RpcId = number | string;
-type Send = (data: object) => void;
+type Send = (data: object, flush?: boolean) => unknown;
 
 const VERSION_RE = /^(?:v|agy_acp_server_)?(\d+)\.(\d+)\.(\d+)/;
 
@@ -261,7 +261,7 @@ export function antigravityProtocol(
   const acceptedEdits = new Map<string, string[]>();
   const answerImageChecks: ((file: string) => boolean)[] = [];
 
-  const write = (data: object) => send({ jsonrpc: '2.0', ...data });
+  const write = (data: object, flush = false) => send({ jsonrpc: '2.0', ...data }, flush);
   const call = (id: RpcId, method: string, params: object) => write({ id, method, params });
 
   function clearPostSettleTimers() {
@@ -303,6 +303,7 @@ export function antigravityProtocol(
     const blocks: object[] = [{ type: 'text', text }];
     for (const { mime, data } of images) blocks.push({ type: 'image', mimeType: mime, data });
     call(id, 'session/prompt', { sessionId, prompt: blocks });
+    if (canSteer) emit({ type: 'steeringReady' });
   }
 
   function applyModeOrPrompt() {
@@ -874,7 +875,9 @@ export function antigravityProtocol(
       const id = `prompt-${promptCounter++}`;
       activePromptId = id;
       separateNextText = true;
-      call(id, 'session/prompt', { sessionId, prompt: [{ type: 'text', text: steerText }] });
+      // ACP returns session/prompt at turn completion. Wait for the transport write here,
+      // and let receive() report asynchronous provider errors on the active prompt.
+      await write({ id, method: 'session/prompt', params: { sessionId, prompt: [{ type: 'text', text: steerText }] } }, true);
     },
     interrupt() {
       stopped = true;
@@ -923,8 +926,15 @@ export function antigravityChat(bin: string): ChatProvider {
     child.once('close', code => lost(code));
     child.stdin.on('error', () => lost());
     const lines = createInterface({ input: child.stdout });
-    const rpc = antigravityProtocol(chat, text, data => {
-      if (!closed) child.stdin.write(JSON.stringify(data) + '\n');
+    const rpc = antigravityProtocol(chat, text, (data, flush) => {
+      const line = JSON.stringify(data) + '\n';
+      if (flush) {
+        return new Promise<void>((resolve, reject) => {
+          if (closed) return reject(new Error('Antigravity disconnected.'));
+          child.stdin.write(line, error => error ? reject(error) : resolve());
+        });
+      }
+      if (!closed) child.stdin.write(line);
     }, emit, images);
     lines.on('line', line => {
       if (closed) return;
@@ -935,6 +945,7 @@ export function antigravityChat(bin: string): ChatProvider {
     });
     rpc.start();
     return {
+      canSteer: rpc.canSteer,
       steer: (messageId, steerText) => rpc.steer(messageId, steerText),
       interrupt: rpc.interrupt,
       close() {

@@ -270,6 +270,16 @@ const MIGRATIONS: string[] = [
   `,
   `ALTER TABLE sessions ADD COLUMN turn_started_at TEXT;`,
   `ALTER TABLE sessions ADD COLUMN last_error TEXT;`,
+  `CREATE TABLE chat_previous_sessions (
+    session_id TEXT PRIMARY KEY,
+    chat_id TEXT NOT NULL REFERENCES chats(id) ON DELETE CASCADE
+  );
+  CREATE TRIGGER remember_chat_session AFTER UPDATE OF summary ON chats
+  WHEN json_extract(OLD.summary, '$.sessionId') IS NOT NULL
+    AND json_extract(OLD.summary, '$.sessionId') IS NOT json_extract(NEW.summary, '$.sessionId')
+  BEGIN
+    INSERT OR IGNORE INTO chat_previous_sessions VALUES (json_extract(OLD.summary, '$.sessionId'), NEW.id);
+  END;`,
 ];
 
 // Only index fields visible on the summary card. A damaged cache entry must not prevent startup.

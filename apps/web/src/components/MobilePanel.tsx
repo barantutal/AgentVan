@@ -125,7 +125,10 @@ function ProjectAccess({
               </span>
             </label>}
           </div>
-          <button className={button} onClick={() => change(chat ? 'remove-chat' : review ? 'remove-review' : 'remove-project', p.id)}>
+          <button className={button} onClick={() => {
+            if (chat && !window.confirm(`Stop sharing ${p.path}? This clears mobile drafts, queued Outbox messages and notification watches for this folder. To restrict new chats or Git handoff without losing them, use the checkboxes instead.`)) return;
+            change(chat ? 'remove-chat' : review ? 'remove-review' : 'remove-project', p.id);
+          }}>
             Remove
           </button>
         </div>
