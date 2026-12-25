@@ -907,7 +907,7 @@ export function ChatView({
             )}
             {chat?.source && <OriginalSession id={chat.source.id} />}
             {chat?.from && <button aria-label="Original chat" title="Original chat" onClick={() => open(chat.from!.id)}
-              className="rounded-md p-2 hover:bg-hover"><Icon name="switch" size={15} /></button>}
+              className="rounded-md p-2 hover:bg-hover"><Icon name="restore" size={15} /></button>}
             <button
               type="button"
               aria-label="Find in chat"
@@ -927,19 +927,34 @@ export function ChatView({
                 className="flex items-center gap-1.5 rounded-md p-2 hover:bg-hover"
               >
                 <Icon name="routes" size={15} />
-                <span className="hidden @min-[580px]/chat:inline">Routes</span>
+                <span className="hidden @min-[640px]/chat:inline">Routes</span>
               </button>
               {chat.agent !== 'gemini' && <ContinueOnPhone chat={chat} />}
               <button aria-label="Shell" title="Shell" aria-pressed={shell} onClick={() => setShell(!shell)}
                 className="rounded-md p-2 hover:bg-hover aria-pressed:bg-hover aria-pressed:text-accent"><Icon name="terminal" size={15} /></button>
-              <button aria-label="Changes" title="Changes, context and handoff" aria-expanded={!!tab}
-                onClick={() => setTab(tab ? undefined : 'Changes')}
-                className="flex items-center gap-1.5 rounded-md p-2 hover:bg-hover aria-expanded:bg-hover aria-expanded:text-accent">
+              <button
+                type="button"
+                aria-label="Handoff"
+                title="Hand off to another agent or machine"
+                aria-expanded={tab === 'Handoff'}
+                onClick={() => setTab(tab === 'Handoff' ? undefined : 'Handoff')}
+                className="flex items-center gap-1.5 rounded-md p-2 hover:bg-hover aria-expanded:bg-hover aria-expanded:text-accent"
+              >
+                <Icon name="switch" size={15} /><span className="hidden @min-[480px]/chat:inline">Handoff</span>
+              </button>
+              <button
+                type="button"
+                aria-label="Changes"
+                title="Changes and context"
+                aria-expanded={!!tab && tab !== 'Handoff'}
+                onClick={() => setTab(tab && tab !== 'Handoff' ? undefined : 'Changes')}
+                className="flex items-center gap-1.5 rounded-md p-2 hover:bg-hover aria-expanded:bg-hover aria-expanded:text-accent"
+              >
                 <Icon name="panel-right" size={15} /><span className="hidden @min-[410px]/chat:inline">Changes</span>
               </button>
             </>}
             <button aria-label="New chat" title="New chat" onClick={() => open('')} className="flex items-center gap-1 rounded-lg p-2 hover:bg-raised">
-              <Icon name="plus" size={14} /><span className="hidden @min-[510px]/chat:inline">New chat</span>
+              <Icon name="plus" size={14} /><span className="hidden @min-[560px]/chat:inline">New chat</span>
             </button>
           </div>}
         </header>

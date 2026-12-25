@@ -572,6 +572,46 @@ test('handoff is a reviewed new thread tied to an idle source turn and the same 
   assert.equal(calls[2]?.resume, true);
 });
 
+test('local handoff respects explicit permission modes and validates provider rules', t => {
+  const { service, calls, create } = fixture(t);
+  const source = service.command({ ...create, agent: 'claude-code', permission: 'deny-edits' });
+  calls[0]!.emit({ type: 'end' });
+  const from = { id: source.id, turnId: source.turnId };
+
+  // Omitting permission still preserves a read-only source safely.
+  const inherited = service.command({ ...create, agent: 'codex', turnId: randomUUID(), from });
+  assert.equal(inherited.permission, 'deny-edits');
+  calls[1]!.emit({ type: 'end' });
+
+  // Explicit permission modes are honored when valid for the target agent.
+  const codexAuto = service.command({ ...create, agent: 'codex', turnId: randomUUID(), from, permission: 'auto' });
+  assert.equal(codexAuto.permission, 'auto');
+  calls[2]!.emit({ type: 'end' });
+
+  const codexAccept = service.command({ ...create, agent: 'codex', turnId: randomUUID(), from, permission: 'accept-edits' });
+  assert.equal(codexAccept.permission, 'accept-edits');
+  calls[3]!.emit({ type: 'end' });
+
+  // One-turn Full access still requires explicit confirmation and reverts after the turn.
+  assert.throws(() => service.command({ ...create, agent: 'codex', turnId: randomUUID(), from, permission: 'full' }), ChatError);
+  const fullCmd = { ...create, agent: 'codex', turnId: randomUUID(), from, permission: 'full', confirmFull: true } as const;
+  const codexFull = service.command(fullCmd);
+  assert.equal(codexFull.permission, 'full');
+  calls[4]!.emit({ type: 'end' });
+  assert.equal(service.get(codexFull.id).permission, 'supervised');
+  // Retry with the same turnId remains idempotent even after Full access reverted.
+  assert.equal(service.command(fullCmd).id, codexFull.id);
+
+  // Provider-specific restrictions still apply on handoff.
+  assert.throws(() => service.command({ ...create, agent: 'codex', turnId: randomUUID(), from, permission: 'plan' }), ChatError);
+  const claudeFrom = { id: codexAuto.id, turnId: codexAuto.turnId };
+  assert.throws(() => service.command({ ...create, agent: 'claude-code', turnId: randomUUID(), from: claudeFrom, permission: 'supervised' }), ChatError);
+  assert.throws(() => service.command({ ...create, agent: 'claude-code', turnId: randomUUID(), from: claudeFrom, permission: 'full', confirmFull: true }), ChatError);
+  const claudePlan = service.command({ ...create, agent: 'claude-code', turnId: randomUUID(), from: claudeFrom, permission: 'plan' });
+  assert.equal(claudePlan.permission, 'plan');
+  calls[5]!.emit({ type: 'end' });
+});
+
 test('Fable receives text and images once without storing attachment contents in chat turns', t => {
   const { db, create } = fixture(t);
   const text = Buffer.from('sample UTF-8 text').toString('base64');

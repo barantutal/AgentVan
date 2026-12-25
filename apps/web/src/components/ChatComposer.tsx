@@ -149,9 +149,9 @@ export const modes: Record<ChatPermission, string> = {
   full: 'Full access',
 };
 
-export function PermissionPicker({ ref, value, change, disabled, supervisedCapable, planCapable, readOnlyOnly }: {
+export function PermissionPicker({ ref, value, change, disabled, supervisedCapable, planCapable, readOnlyOnly, label = 'Permissions' }: {
   ref?: Ref<HTMLSelectElement>;
-  value: ChatPermission; change: (mode: ChatPermission) => void; disabled: boolean; supervisedCapable: boolean; planCapable?: boolean; readOnlyOnly?: boolean;
+  value: ChatPermission; change: (mode: ChatPermission) => void; disabled: boolean; supervisedCapable: boolean; planCapable?: boolean; readOnlyOnly?: boolean; label?: string;
 }) {
 
   const hint = readOnlyOnly ? 'Gemini Chat currently runs in Read only mode.'
@@ -162,7 +162,7 @@ export function PermissionPicker({ ref, value, change, disabled, supervisedCapab
     <span>{modes[value]}</span>
     {!readOnlyOnly && <>
       <Icon name="chevron" size={11} className="rotate-90" />
-      <select ref={ref} aria-label="Permissions" className={select} disabled={disabled} value={value}
+      <select ref={ref} aria-label={label} className={select} disabled={disabled} value={value}
         onChange={e => change(e.target.value as ChatPermission)}>
         {supervisedCapable && <option value="supervised">{modes.supervised}</option>}
         <option value="ask">{modes.ask}</option>

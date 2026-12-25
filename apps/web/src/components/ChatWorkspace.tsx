@@ -4,12 +4,13 @@ import {
   type ChatAgent,
   type ChatChanges,
   type ChatCommand,
+  type ChatPermission,
   type ChatSummary,
   type ChatToolProfile,
   type HandoffMode,
 } from '@agentvan/shared';
-import { antigravityHandoff } from '../newSession.ts';
-import { ChatTools, modes } from './ChatComposer.tsx';
+import { antigravityHandoff, handoffPermission, isPermissionCompatible } from '../newSession.ts';
+import { ChatTools, PermissionPicker } from './ChatComposer.tsx';
 import { useEffect, useRef, useState } from 'react';
 import { api, ApiError } from '../api.ts';
 import {
@@ -188,7 +189,7 @@ function Handoff({
   const targets = installed?.filter(a => a !== chat.agent && a !== 'gemini') ?? [];
   const [selected, select] = useState<ChatAgent | undefined>(preferredTarget);
   const [tools, setTools] = useState<ChatToolProfile>();
-  const settings = antigravityHandoff(chat.permission, tools);
+  const [selectedPermission, setSelectedPermission] = useState<ChatPermission>();
   const [model, setModel] = useState('');
   const [effort, setEffort] = useState('');
   useEffect(() => {
@@ -196,9 +197,13 @@ function Handoff({
       select(preferredTarget);
       setModel('');
       setEffort('');
+      setSelectedPermission(current => (current && isPermissionCompatible(preferredTarget, current) ? current : undefined));
     }
   }, [preferredTarget, chat.agent]);
   const agent = selected ?? targets[0] ?? (chat.agent === 'claude-code' ? 'codex' : 'claude-code');
+  const supervisedCapable = agent === 'codex' || agent === 'antigravity';
+  const permission = handoffPermission(agent, chat.permission, selectedPermission, tools);
+  const antigravitySettings = antigravityHandoff(chat.permission, tools, selectedPermission);
   const available = targets.includes(agent);
   const label = chatAgentLabel(agent);
   const models = useAgentModels(agent, visible && available);
@@ -289,8 +294,10 @@ function Handoff({
 
   async function send() {
     if (!draftState.turnId || stale || loading || !validation.valid || busy || summarizing) return;
+    if (!retry && permission === 'full' && !window.confirm(`Allow ${label} full access for this turn? It can run commands, change files outside the project and use the network without prompts.`)) return;
     const cmd = retry ?? { action: 'create', agent, cwd: chat.cwd, model, effort: activeEffort || undefined,
-      ...(agent === 'antigravity' && settings),
+      permission, ...(permission === 'full' ? { confirmFull: true } : {}),
+      ...(agent === 'antigravity' ? { antigravityProfile: antigravitySettings.antigravityProfile } : {}),
       text: draftState.text, turnId: crypto.randomUUID(), from: { id: chat.id, turnId: draftState.turnId } };
     setBusy(true);
     setError('');
@@ -316,7 +323,13 @@ function Handoff({
     {!!targets.length && <div className="space-y-2">
       <div className="flex gap-2">
         <select aria-label="Handoff agent" className="min-w-0 flex-1 rounded-md border border-border bg-panel p-2"
-          disabled={busy || summarizing || !!retry} value={agent} onChange={e => { select(e.target.value as ChatAgent); setModel(''); setEffort(''); }}>
+          disabled={busy || summarizing || !!retry} value={agent} onChange={e => {
+            const next = e.target.value as ChatAgent;
+            select(next);
+            setModel('');
+            setEffort('');
+            setSelectedPermission(current => (current && isPermissionCompatible(next, current) ? current : undefined));
+          }}>
           {targets.map(target => <option key={target} value={target}>{agents[target]}</option>)}
         </select>
         <select aria-label="Handoff model" className="min-w-0 flex-1 rounded-md border border-border bg-panel p-2"
@@ -332,16 +345,34 @@ function Handoff({
           </optgroup>}
         </select>
       </div>
-      {agent === 'antigravity' && <div className="flex items-center justify-between gap-2">
-        <span>Tools · {modes[settings.permission]}</span>
-        <ChatTools agent={agent} value={settings.antigravityProfile} change={setTools}
-          readOnly={settings.permission === 'deny-edits'} disabled={busy || summarizing || !!retry} />
-      </div>}
       {efforts.length > 0 && <select aria-label="Handoff effort" className="w-full rounded-md border border-border bg-panel p-2"
         disabled={busy || summarizing || !!retry} value={activeEffort} onChange={e => setEffort(e.target.value)}>
         <option value="">Default effort</option>
         {efforts.map(level => <option key={level} value={level}>{effortLabel(level)} effort</option>)}
       </select>}
+      <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border bg-bg/60 px-1.5 py-1">
+        <PermissionPicker
+          label="Handoff permissions"
+          supervisedCapable={supervisedCapable}
+          planCapable={agent === 'claude-code'}
+          value={permission}
+          change={setSelectedPermission}
+          disabled={busy || summarizing || !!retry}
+        />
+        {agent === 'antigravity' && (
+          <ChatTools
+            agent={agent}
+            value={antigravitySettings.antigravityProfile}
+            change={setTools}
+            readOnly={permission === 'deny-edits'}
+            disabled={busy || summarizing || !!retry}
+          />
+        )}
+      </div>
+      {permission === 'full' && <p className="text-[11px] text-attention">Full access · Commands, files and network without sandbox restrictions for this turn only.</p>}
+      {permission === 'plan' && <p className="text-[11px] text-muted">Plan mode · {label} explores and proposes a plan without editing files.</p>}
+      {permission === 'auto' && <p className="text-[11px] text-muted">{label} reviews requests automatically. It may approve commands and access without asking you.</p>}
+      {permission === 'accept-edits' && <p className="text-[11px] text-muted">Project file edits are applied automatically. Other requests still need review.</p>}
     </div>}
     <p className="leading-relaxed text-muted">Start a separate session in this folder. Review the message below and remove sensitive details before sending.</p>
     {running && !retry ? <p>Wait for the current turn to finish.</p>
