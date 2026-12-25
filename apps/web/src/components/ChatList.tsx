@@ -1,5 +1,6 @@
 import { canArchiveChat, type ChatSummary } from '@agentvan/shared';
 import { useState } from 'react';
+import { composerKey, useDesktopDrafts } from '../desktopDrafts.ts';
 import { api } from '../api.ts';
 import { chatStatusLabel } from '../chatActivity.ts';
 import { chatAgentLabel } from '../chatModels.ts';
@@ -9,6 +10,31 @@ import { Icon } from './Icon.tsx';
 import { matchesChat, useChatPins } from '../chatTools.ts';
 
 const action = 'grid size-7 shrink-0 place-items-center rounded-md text-muted hover:bg-hover hover:text-text disabled:opacity-40';
+
+function DraftList() {
+  const entries = useDesktopDrafts();
+  const active = useStore(s => s.active);
+  const drafts = [...entries.values()].filter(entry => !entry.pane.id);
+  if (!drafts.length) return null;
+  return <section className="mb-3">
+    <h3 className="mb-1 px-2 text-xs font-semibold text-muted">Drafts</h3>
+    {drafts.map(({ pane, key, state }) => {
+      const { content, summary, busy, retry, cwd } = state.getState();
+      const current = active?.kind === 'chat' && composerKey(active) === key;
+      return <div key={key} className="flex items-center">
+        <button aria-current={current} onClick={() => useStore.getState().activate(pane)}
+          className="min-w-0 flex-1 truncate rounded-lg px-2 py-1 text-left text-xs hover:bg-raised aria-[current=true]:bg-hover">
+          {retry && 'Retry · '}{content.text.trim() || summary?.trim() || content.files[0]?.name || cwd || 'New chat'}
+        </button>
+        <button className={action} aria-label="Discard draft" disabled={busy} onClick={() => {
+          if (!window.confirm(retry ? 'Delivery is uncertain. Discard draft and retry information?' : 'Discard this draft?')) return;
+          state.setState({ content: { text: '', files: [] }, summary: undefined, retry: undefined });
+          if (current) useStore.getState().activate(newChatPane());
+        }}><Icon name="close" size={14} /></button>
+      </div>;
+    })}
+  </section>;
+}
 
 export function ChatList() {
   const chats = useStore(s => s.chats);
@@ -104,6 +130,7 @@ export function ChatList() {
       <button onClick={() => activate(newChatPane())} className="mb-4 flex w-full items-center gap-2 rounded-lg bg-lime px-3 py-2 text-[13px] font-semibold text-ink hover:opacity-90">
         <Icon name="plus" size={16} /> New chat
       </button>
+      <DraftList />
       {error && <p role="alert" className="sticky top-0 z-10 mb-2 rounded-lg bg-error-soft p-2 text-xs text-error">{error}</p>}
       <input type="search" aria-label="Filter chats" placeholder="Filter chats, folders, agents" value={query}
         onChange={e => setQuery(e.target.value)} className="mb-2 w-full rounded-lg border border-border bg-panel px-3 py-2 text-xs" />

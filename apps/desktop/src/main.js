@@ -321,6 +321,13 @@ function createWindow() {
       openExternal(target);
     }
   });
+  // A quit may already have shut down the daemon. Only offer cancellation while it is live.
+  contents.on('will-prevent-unload', event => {
+    if (quitting || dialog.showMessageBoxSync(win, {
+      type: 'warning', message: 'Discard unsaved chat drafts and pending retries?',
+      buttons: ['Keep editing', 'Discard'], defaultId: 0, cancelId: 0,
+    }) === 1) event.preventDefault();
+  });
   contents.on('did-finish-load', () => {
     try {
       if (!base || new URL(contents.getURL()).origin !== base) return;
