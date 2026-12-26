@@ -980,20 +980,20 @@ function Rail({ view }: { view: RailView }) {
     summary: string;
   }> = [
     {
-      value: 'sessions',
-      icon: 'sessions',
-      label: 'Sessions',
-      badge: waiting,
-      detail: waiting > 0 ? `, ${waiting} ${waiting === 1 ? 'session is' : 'sessions are'} waiting on you` : '',
-      summary: waiting > 0 ? `${waiting} waiting on you` : '',
-    },
-    {
       value: 'chat',
       icon: 'chat',
       label: 'Chats',
       badge: approvals,
       detail: approvals ? ', needs your input' : '',
       summary: approvals ? `${approvals} ${approvals === 1 ? 'needs' : 'need'} your input` : '',
+    },
+    {
+      value: 'sessions',
+      icon: 'sessions',
+      label: 'Sessions',
+      badge: waiting,
+      detail: waiting > 0 ? `, ${waiting} ${waiting === 1 ? 'session is' : 'sessions are'} waiting on you` : '',
+      summary: waiting > 0 ? `${waiting} waiting on you` : '',
     },
     {
       value: 'terminals',
