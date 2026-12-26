@@ -328,6 +328,7 @@ interface ChatPrompt {
   uploads?: string[];
   permission?: ChatPermission;
   confirmFull?: boolean;
+  review?: ChatTurnReviewIntent;
 }
 
 export type ChatCommand =
@@ -349,4 +350,89 @@ export interface ChatChanges {
     edited: boolean;
   }[];
   diff?: { staged?: string; unstaged?: string; notice?: string };
+}
+
+export type ChatReviewMode = 'off' | 'next-turn' | 'auto';
+export type ChatReviewPreferenceMode = 'off' | 'auto';
+export type ChatReviewStatus = 'queued' | 'running' | 'completed' | 'failed' | 'cancelled' | 'skipped';
+export type ChatReviewSeverity = 'high' | 'medium' | 'low';
+export type ChatReviewReasonCode =
+  | 'no_patches'
+  | 'limit_files'
+  | 'limit_bytes'
+  | 'secret_detected'
+  | 'invalid_evidence'
+  | 'unsupported_patch'
+  | 'revoked'
+  | 'queue_full'
+  | 'reviewer_unavailable'
+  | 'timeout'
+  | 'invalid_output'
+  | 'quota_or_error'
+  | 'cancelled'
+  | 'interrupted_restart'
+  | 'storage_error';
+
+export interface ChatTurnReviewIntent {
+  mode: 'next-turn' | 'auto';
+  reviewer?: ChatAgent;
+  model?: string;
+}
+
+export interface ChatReviewFinding {
+  id: string;
+  patchId: string;
+  patchOrdinal: number;
+  lineId: string;
+  lineNumber?: number;
+  path: string;
+  severity: ChatReviewSeverity;
+  title: string;
+  impact: string;
+  suggestion: string;
+  dismissed: boolean;
+  /** Cited hunk excerpt while retained in bounded in-memory cache (up to 15 min). */
+  excerpt?: string;
+  /** Unix time in milliseconds when the client must discard the excerpt. */
+  excerptExpiresAt?: number;
+  /** 1-based line offset within `excerpt` corresponding to `lineId`. */
+  highlightLine?: number;
+  /** True once the cited hunk snapshot expired from memory. */
+  excerptExpired?: boolean;
+}
+
+export interface ChatReviewRecord {
+  id: string;
+  chatId: string;
+  turnId: string;
+  reviewer: ChatAgent;
+  model: string;
+  status: ChatReviewStatus;
+  reasonCode?: ChatReviewReasonCode;
+  reason?: string;
+  inputDigest?: string;
+  fileCount: number;
+  patchCount: number;
+  durationMs?: number;
+  costUsd?: number | null;
+  findings: ChatReviewFinding[];
+  createdAt: string;
+  updatedAt: string;
+  completedAt?: string;
+}
+
+export interface ChatReviewPreference {
+  chatId: string;
+  mode: ChatReviewPreferenceMode;
+  reviewer: ChatAgent;
+  model: string;
+  updatedAt?: string;
+}
+
+export interface ChatReviewsResponse {
+  preference: ChatReviewPreference;
+  reviews: ChatReviewRecord[];
+  available: boolean;
+  unavailableReason?: string;
+  defaultModel: string;
 }

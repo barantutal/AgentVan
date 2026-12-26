@@ -301,6 +301,39 @@ const MIGRATIONS: (string | ((db: DB) => void))[] = [
       db.exec('ALTER TABLE sessions ADD COLUMN repo_root TEXT');
     }
   },
+  `
+  -- Independent second-opinion reviews for local Chat turns (docs/24-agent-review-agent.md).
+  -- Raw patch text is never persisted; only metadata and validated findings are stored.
+  CREATE TABLE IF NOT EXISTS chat_review_preferences (
+    chat_id    TEXT PRIMARY KEY REFERENCES chats(id) ON DELETE CASCADE,
+    mode       TEXT NOT NULL,
+    reviewer   TEXT NOT NULL,
+    model      TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  );
+
+  CREATE TABLE IF NOT EXISTS chat_reviews (
+    id           TEXT PRIMARY KEY,
+    chat_id      TEXT NOT NULL REFERENCES chats(id) ON DELETE CASCADE,
+    turn_id      TEXT NOT NULL,
+    reviewer     TEXT NOT NULL,
+    model        TEXT NOT NULL,
+    status       TEXT NOT NULL,
+    reason_code  TEXT,
+    reason       TEXT,
+    input_digest TEXT,
+    file_count   INTEGER NOT NULL DEFAULT 0,
+    patch_count  INTEGER NOT NULL DEFAULT 0,
+    duration_ms  INTEGER,
+    cost_usd     REAL,
+    findings     TEXT NOT NULL DEFAULT '[]',
+    created_at   TEXT NOT NULL,
+    updated_at   TEXT NOT NULL,
+    completed_at TEXT,
+    UNIQUE (chat_id, turn_id, reviewer)
+  );
+  CREATE INDEX IF NOT EXISTS chat_reviews_chat ON chat_reviews (chat_id, created_at ASC);
+  `,
 ];
 
 // Only index fields visible on the summary card. A damaged cache entry must not prevent startup.
@@ -322,7 +355,11 @@ export function openDb(file: string): DB {
   db.pragma('foreign_keys = ON');
 
   const current = db.pragma('user_version', { simple: true }) as number;
-  for (let v = current; v < MIGRATIONS.length; v += 1) {
+  // Review previews also used v23. Replay the idempotent worktree migration
+  // when upgrading that layout so session queries can rely on repo_root.
+  const reviewPreview = current === 23 &&
+    !db.prepare("SELECT 1 FROM pragma_table_info('sessions') WHERE name = 'repo_root'").get();
+  for (let v = reviewPreview ? 22 : current; v < MIGRATIONS.length; v += 1) {
     const sql = MIGRATIONS[v];
     if (!sql) continue;
     db.transaction(() => {
