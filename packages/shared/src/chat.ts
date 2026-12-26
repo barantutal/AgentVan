@@ -1,7 +1,8 @@
 import type { HandoffTriggerKind, PhoneMessage, PhoneQuestion, TranscriptItem } from './index.ts';
 
 export type ChatAgent = 'claude-code' | 'codex' | 'antigravity' | 'gemini';
-export type ChatToolProfile = 'files' | 'core' | 'lean' | 'full';
+export const CHAT_TOOL_PROFILES = ['files', 'core', 'lean', 'full'] as const;
+export type ChatToolProfile = (typeof CHAT_TOOL_PROFILES)[number];
 export type CodexChatProfile = Exclude<ChatToolProfile, 'files'>;
 export function codexAgentsEnabled(profile?: CodexChatProfile) {
   return profile === 'lean' || profile === 'full';
@@ -14,6 +15,68 @@ export const CHAT_UPLOAD_FILE_LIMIT = 20 * 1024 * 1024;
 export const CHAT_UPLOAD_COMBINED_LIMIT = 20 * 1024 * 1024;
 export type ChatPermission = 'ask' | 'deny-edits' | 'plan' | 'supervised' | 'accept-edits' | 'auto' | 'full';
 export type ProjectMode = Exclude<ChatPermission, 'full'>;
+
+export type ConfigurableChatAgent = Exclude<ChatAgent, 'gemini'>;
+export const CONFIGURABLE_CHAT_AGENTS: readonly ConfigurableChatAgent[] = ['claude-code', 'codex', 'antigravity'] as const;
+
+export interface ChatAgentDefaults {
+  mode: ProjectMode;
+  toolProfile: ChatToolProfile;
+}
+
+export type ChatGlobalDefaults = Record<ConfigurableChatAgent, ChatAgentDefaults>;
+export type ChatGlobalDefaultsPatch = Partial<Record<ConfigurableChatAgent, Partial<ChatAgentDefaults>>>;
+
+export const DEFAULT_CHAT_DEFAULTS: ChatGlobalDefaults = {
+  'claude-code': { mode: 'ask', toolProfile: 'full' },
+  codex: { mode: 'supervised', toolProfile: 'full' },
+  antigravity: { mode: 'supervised', toolProfile: 'full' },
+};
+
+export function validProjectMode(agent: ChatAgent, value: unknown): value is ProjectMode {
+  if (agent === 'gemini') return value === 'deny-edits';
+  return (
+    value === 'ask' ||
+    value === 'deny-edits' ||
+    value === 'accept-edits' ||
+    value === 'auto' ||
+    (agent === 'claude-code' && value === 'plan') ||
+    ((agent === 'codex' || agent === 'antigravity') && value === 'supervised')
+  );
+}
+
+export function validChatToolProfile(value: unknown): value is ChatToolProfile {
+  return value === 'files' || value === 'core' || value === 'lean' || value === 'full';
+}
+
+export function projectModeOptions(agent: ChatAgent): ProjectMode[] {
+  if (agent === 'gemini') return ['deny-edits'];
+  if (agent === 'codex' || agent === 'antigravity') {
+    return ['supervised', 'ask', 'deny-edits', 'accept-edits', 'auto'];
+  }
+  return ['ask', 'plan', 'deny-edits', 'accept-edits', 'auto'];
+}
+
+export function defaultChatPermission(agent: ChatAgent, chatDefaults?: ChatGlobalDefaultsPatch): ProjectMode {
+  if (agent === 'gemini') return 'deny-edits';
+  const configured = chatDefaults?.[agent]?.mode;
+  return validProjectMode(agent, configured) ? configured : DEFAULT_CHAT_DEFAULTS[agent].mode;
+}
+
+export function configuredChatToolProfile(agent: ChatAgent, chatDefaults?: ChatGlobalDefaultsPatch): ChatToolProfile {
+  if (agent === 'gemini') return 'files';
+  const configured = chatDefaults?.[agent]?.toolProfile;
+  return validChatToolProfile(configured) ? configured : DEFAULT_CHAT_DEFAULTS[agent].toolProfile;
+}
+
+export function defaultChatToolProfile(
+  agent: ChatAgent,
+  permission: ChatPermission,
+  chatDefaults?: ChatGlobalDefaultsPatch,
+): ChatToolProfile {
+  if (agent === 'gemini' || permission === 'deny-edits') return 'files';
+  return configuredChatToolProfile(agent, chatDefaults);
+}
 
 /** Tool profiles and automatic approvals are independent restrictions. */
 export function phoneChatRestriction(profile?: ChatToolProfile, permission?: ChatPermission): 'tools' | 'permissions' | undefined {
@@ -32,11 +95,12 @@ export function phoneChatText(raw: unknown): string | undefined {
 export interface ChatPreferences {
   projectId: string;
   mode?: ProjectMode;
+  toolProfile?: ChatToolProfile;
   rules: { id: string; label: string }[];
 }
 export type ChatPreferenceRequest = { cwd: string; agent: ChatAgent } & (
   | { action: 'read' }
-  | { action: 'default'; projectId: string; mode: ProjectMode | null }
+  | { action: 'default'; projectId: string; mode: ProjectMode | null; toolProfile?: ChatToolProfile | null }
   | { action: 'revoke'; projectId: string; id: string }
 );
 export interface ChatQuestion extends PhoneQuestion {

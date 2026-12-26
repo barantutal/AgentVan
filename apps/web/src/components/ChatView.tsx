@@ -5,7 +5,7 @@ import { desktopComposer, questionDraftsFor, pruneQuestions } from '../desktopDr
 import { api, ApiError, wsUrl } from '../api.ts';
 import { activityLabel, chatStatusLabel, groupActivity, toolTitle } from '../chatActivity.ts';
 import { collectChatSubagents } from '../chatSubagents.ts';
-import { chatDefaults, chatToolProfile, needsNewChat, switchedPermission } from '../newSession.ts';
+import { chatDefaults, chatToolProfile, needsNewChat, resolvedNewChatPermission, resolvedNewChatToolProfile, switchedPermission } from '../newSession.ts';
 import { agents, chatAgentLabel, chatEffort, effortChoices, effortLabel, useAgentModels } from '../chatModels.ts';
 import { EarlierMessages, OriginalSession, SourceEditor, type SessionDraft } from './SessionChat.tsx';
 import { chatCostUsd, formatContext, formatCost, IS_MAC, sessionTitle } from '../format.ts';
@@ -540,19 +540,22 @@ export function ChatView({
     setText(next);
     input.current?.focus();
   };
+  const settings = useStore(s => s.settings);
   const supervisedCapable = agent === 'codex' || agent === 'antigravity';
   const project = useProjectPermissions(chat?.cwd ?? cwd.trim(), agent);
   const override = mode && mode.turnId === chat?.turnId && mode.key === project.key ? mode.value : undefined;
-  const permission: ChatPermission = isGemini
-    ? 'deny-edits'
-    : (override ?? chat?.permission ?? (!id ? project.data?.mode : undefined) ?? (!id && supervisedCapable ? 'supervised' : 'ask'));
+  const permission: ChatPermission = id
+    ? (isGemini ? 'deny-edits' : (override ?? chat?.permission ?? 'ask'))
+    : resolvedNewChatPermission(agent, settings, project.data, override);
   const savedTools = agent === 'codex'
     ? (chat?.status === 'working' ? data?.turns.at(-1)?.codexProfile : chat?.codexProfile)
     : agent === 'antigravity'
       ? chat?.antigravityProfile
       : chat?.claudeProfile;
   const selectedTools = tools && tools.turnId === chat?.turnId && tools.key === project.key ? tools.value : savedTools;
-  const toolProfile = chatToolProfile(!id, permission, selectedTools);
+  const toolProfile = id
+    ? chatToolProfile(false, permission, selectedTools)
+    : resolvedNewChatToolProfile(agent, permission, settings, project.data, selectedTools);
   const restriction = phoneChatRestriction(toolProfile, permission);
   const claudeProfile = agent === 'claude-code' ? toolProfile : undefined;
   const codexProfile = agent === 'codex' && toolProfile !== 'files' ? toolProfile : undefined;
@@ -1569,7 +1572,7 @@ export function ChatView({
           </p>
           {!id && project.error && !override && <p role="alert" className="px-2 text-xs text-error">{project.error}
             <button className="ml-2 underline" onClick={() => void project.update()}>Retry</button></p>}
-          {!id && project.data?.mode && !override && <p className="px-2 text-xs text-muted">Using the project default for {label}</p>}
+          {!id && ((project.data?.mode && !override) || (project.data?.toolProfile && !selectedTools && permission !== 'deny-edits')) && <p className="px-2 text-xs text-muted">Using the project default for {label}</p>}
           {chat && !running && codexAgentsEnabled(codexProfile) && !codexAgentsEnabled(chat.codexProfile) &&
             <p className="mt-1 px-2 text-xs text-attention">Enabling subagents starts a new Codex thread in this chat. It receives excerpts from the first and last five turns. Reattach any files you still need.</p>}
           {fork && codexAgentsEnabled(codexProfile) && <p className="mt-1 px-2 text-xs text-attention">

@@ -1,7 +1,17 @@
 import { createHash, randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import type { ChatAgent, ChatPreferences, ChatPreferenceRequest, ChatRequest, ChatSummary, ProjectMode } from '@agentvan/shared';
+import {
+  validChatToolProfile,
+  validProjectMode,
+  type ChatAgent,
+  type ChatPreferences,
+  type ChatPreferenceRequest,
+  type ChatRequest,
+  type ChatSummary,
+  type ChatToolProfile,
+  type ProjectMode,
+} from '@agentvan/shared';
 import type { DB } from '../db.ts';
 import { filesInProject } from './paths.ts';
 
@@ -12,34 +22,52 @@ export function projectIdentity(cwd: string, agent: string) {
   return digest([agent, cwd, String(stat.dev), String(stat.ino), String(stat.birthtimeNs)]);
 }
 
-function validMode(agent: ChatAgent, value: unknown): value is ProjectMode {
-  if (agent === 'gemini') return value === 'deny-edits';
-  return value === 'ask' || value === 'deny-edits' || value === 'accept-edits' || value === 'auto' ||
-    (agent === 'claude-code' && value === 'plan') ||
-    ((agent === 'codex' || agent === 'antigravity') && value === 'supervised');
+export function defaultProjectPreferences(db: DB, project: string, agent: ChatAgent): { mode?: ProjectMode; toolProfile?: ChatToolProfile } {
+  const row = db.prepare<[string], { mode: string | null; tool_profile: string | null }>(
+    'SELECT mode, tool_profile FROM chat_defaults WHERE project = ?',
+  ).get(project);
+  if (!row) return {};
+  const mode = validProjectMode(agent, row.mode) ? row.mode : undefined;
+  const toolProfile = agent !== 'gemini' && validChatToolProfile(row.tool_profile) ? row.tool_profile : undefined;
+  return { ...(mode ? { mode } : {}), ...(toolProfile ? { toolProfile } : {}) };
 }
 
 export function defaultMode(db: DB, project: string, agent: ChatAgent) {
-  const mode = db.prepare<[string], string>('SELECT mode FROM chat_defaults WHERE project = ?').pluck().get(project);
-  return validMode(agent, mode) ? mode : undefined;
+  return defaultProjectPreferences(db, project, agent).mode;
 }
 
 export function preferences(db: DB, projectId: string, cmd: ChatPreferenceRequest): ChatPreferences | undefined {
   if (cmd.action !== 'read') {
     if (cmd.projectId !== projectId) return;
     if (cmd.action === 'default') {
-      if (cmd.mode === null) db.prepare('DELETE FROM chat_defaults WHERE project = ?').run(projectId);
-      else if (validMode(cmd.agent, cmd.mode)) {
-        db.prepare('INSERT INTO chat_defaults VALUES (?, ?) ON CONFLICT(project) DO UPDATE SET mode = excluded.mode')
-          .run(projectId, cmd.mode);
-      } else return;
+      if (cmd.mode !== null && !validProjectMode(cmd.agent, cmd.mode)) return;
+      if (cmd.toolProfile !== undefined) {
+        if (cmd.agent === 'gemini') {
+          if (cmd.toolProfile !== null) return;
+        } else if (cmd.toolProfile !== null && !validChatToolProfile(cmd.toolProfile)) {
+          return;
+        }
+      }
+      const existing = db.prepare<[string], { tool_profile: string | null }>(
+        'SELECT tool_profile FROM chat_defaults WHERE project = ?',
+      ).get(projectId);
+      const nextMode = cmd.mode;
+      const nextToolProfile = cmd.toolProfile === undefined ? (existing?.tool_profile ?? null) : cmd.toolProfile;
+      if (nextMode === null && nextToolProfile === null) {
+        db.prepare('DELETE FROM chat_defaults WHERE project = ?').run(projectId);
+      } else {
+        db.prepare(
+          'INSERT INTO chat_defaults (project, mode, tool_profile) VALUES (?, ?, ?) ON CONFLICT(project) DO UPDATE SET mode = excluded.mode, tool_profile = excluded.tool_profile',
+        ).run(projectId, nextMode, nextToolProfile);
+      }
     } else if (cmd.action === 'revoke' && typeof cmd.id === 'string') {
       db.prepare('DELETE FROM chat_rules WHERE project = ? AND id = ?').run(projectId, cmd.id);
     } else return;
   }
   const rules = db.prepare<[string], ChatPreferences['rules'][number]>(
     'SELECT id, label FROM chat_rules WHERE project = ? ORDER BY rowid DESC').all(projectId);
-  return { projectId, rules, mode: defaultMode(db, projectId, cmd.agent) };
+  const defaults = defaultProjectPreferences(db, projectId, cmd.agent);
+  return { projectId, rules, ...defaults };
 }
 
 // Match the original request, never a client-supplied path, command, prefix or rule.

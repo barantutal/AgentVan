@@ -1,4 +1,14 @@
-import type { ChatAgent, ChatPermission, ChatSummary, ChatToolProfile, SessionDTO, SettingsDTO } from '@agentvan/shared';
+import {
+  defaultChatPermission,
+  defaultChatToolProfile,
+  type ChatAgent,
+  type ChatPermission,
+  type ChatPreferences,
+  type ChatSummary,
+  type ChatToolProfile,
+  type SessionDTO,
+  type SettingsDTO,
+} from '@agentvan/shared';
 
 type Defaults = Pick<SettingsDTO, 'launchSurface' | 'launchAgent' | 'launchModel'>;
 
@@ -38,9 +48,35 @@ export function chatDefaults(settings?: Defaults | null, available?: readonly Ch
 }
 
 // A missing profile on an existing chat represents Claude Files or Codex Local.
-export function chatToolProfile(isNew: boolean, permission: ChatPermission, selected?: ChatToolProfile): ChatToolProfile {
+export function chatToolProfile(
+  isNew: boolean,
+  permission: ChatPermission,
+  selected?: ChatToolProfile,
+  defaultProfile: ChatToolProfile = 'full',
+): ChatToolProfile {
   if (permission === 'deny-edits') return 'files';
-  return selected ?? (isNew ? 'full' : 'files');
+  return selected ?? (isNew ? defaultProfile : 'files');
+}
+
+export function resolvedNewChatPermission(
+  agent: ChatAgent,
+  settings?: Pick<SettingsDTO, 'chatDefaults'> | null,
+  project?: Pick<ChatPreferences, 'mode'> | null,
+  override?: ChatPermission,
+): ChatPermission {
+  if (agent === 'gemini') return 'deny-edits';
+  return override ?? project?.mode ?? defaultChatPermission(agent, settings?.chatDefaults);
+}
+
+export function resolvedNewChatToolProfile(
+  agent: ChatAgent,
+  permission: ChatPermission,
+  settings?: Pick<SettingsDTO, 'chatDefaults'> | null,
+  project?: Pick<ChatPreferences, 'toolProfile'> | null,
+  override?: ChatToolProfile,
+): ChatToolProfile {
+  const fallback = project?.toolProfile ?? defaultChatToolProfile(agent, permission, settings?.chatDefaults);
+  return chatToolProfile(true, permission, override, fallback);
 }
 
 export function handoffPermission(
