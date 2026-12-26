@@ -60,6 +60,8 @@ export function ChatList() {
   const pending = ordered.filter(c => c.status === 'approval');
   const projects = projectLabels(ordered.map(chatProject));
   const current = ordered.filter(c => !c.archived && c.status !== 'approval');
+  const pinned = current.filter(c => pins.has(c.id));
+  const unpinned = current.filter(c => !pins.has(c.id));
   const archived = ordered.filter(c => c.archived);
   const showArchived = archivedOpen || !!query.trim();
 
@@ -75,7 +77,58 @@ export function ChatList() {
     }
   }
 
-  function folders(list: ChatSummary[], archive: boolean, section: 'pinned' | 'recent' | 'archived') {
+  function renderChatRow(c: ChatSummary, archive: boolean, folderName?: string) {
+    const verb = archive ? 'Archive' : 'Restore';
+    const icon = archive ? 'archive' : 'restore';
+    const worktree = chatWorktreeLabel(c);
+    return (
+      <div key={c.id} className={'group flex items-center rounded-lg pr-1 ' + (active?.id === c.id ? 'bg-hover' : 'hover:bg-raised')}>
+        <button
+          onClick={() => activate({ kind: 'chat', id: c.id })}
+          title={folderName || worktree ? `${c.title}\n${c.cwd}` : c.title}
+          aria-current={active?.id === c.id}
+          className="min-w-0 flex-1 rounded-lg py-2 pr-1 pl-3 text-left"
+        >
+          <span className="block truncate text-[13px]">{c.title}</span>
+          {(folderName || worktree) && (
+            <span className="mt-0.5 flex items-center gap-1 text-[11px] text-muted" title={c.cwd}>
+              {folderName && (
+                <>
+                  <Icon name="folder" size={11} className="shrink-0 text-faint" />
+                  <span className="truncate">{folderName}</span>
+                </>
+              )}
+              {folderName && worktree && <span className="shrink-0 text-faint">·</span>}
+              {worktree && (
+                <>
+                  <Icon name="branch" size={11} className="shrink-0 text-faint" />
+                  <span className="truncate">{worktree}</span>
+                </>
+              )}
+            </span>
+          )}
+          <span className="mt-1 flex justify-between gap-1 text-[11px] text-faint">
+            <span className={'truncate ' + (c.status === 'error' ? 'text-error' : c.status === 'working' ? 'text-accent' : '')}>
+              {chatAgentLabel(c.agent ?? 'claude-code')} · {chatStatusLabel[c.status]}
+            </span>
+            <span className="shrink-0">{relativeTime(c.updatedAt)}</span>
+          </span>
+        </button>
+        {archive && <button type="button" aria-pressed={pins.has(c.id)} onClick={() => toggle(c.id)}
+          title={pins.has(c.id) ? 'Unpin chat' : 'Pin chat'} aria-label={(pins.has(c.id) ? 'Unpin ' : 'Pin ') + c.title}
+          className={action + ' pointer-fine:opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 aria-pressed:text-accent aria-pressed:opacity-100'}>
+          <Icon name="pin" size={14} />
+        </button>}
+        {canArchiveChat(c.status) && <button type="button" disabled={!connected || busy} onClick={() => void move([c], archive)}
+          aria-label={verb + ' ' + c.title} title={verb + ' chat'}
+          className={action + (archive ? ' pointer-fine:opacity-0 group-hover:opacity-100 group-focus-within:opacity-100' : '')}>
+          <Icon name={icon} size={14} />
+        </button>}
+      </div>
+    );
+  }
+
+  function folders(list: ChatSummary[], archive: boolean, section: 'recent' | 'archived') {
     const groups = new Map<string, ChatSummary[]>();
     for (const chat of list) {
       const groupCwd = chatProject(chat);
@@ -129,39 +182,7 @@ export function ChatList() {
           </div>
           {!isCollapsed && (
             <div className="ml-[13px] border-l border-border pl-1.5">
-              {page.visible.map(c => {
-                const worktree = chatWorktreeLabel(c);
-                return (
-                <div key={c.id} className={'group flex items-center rounded-lg pr-1 ' + (active?.id === c.id ? 'bg-hover' : 'hover:bg-raised')}>
-                  <button onClick={() => activate({ kind: 'chat', id: c.id })} title={worktree ? `${c.title}\n${c.cwd}` : c.title} aria-current={active?.id === c.id}
-                    className="min-w-0 flex-1 rounded-lg py-2 pr-1 pl-3 text-left">
-                    <span className="block truncate text-[13px]">{c.title}</span>
-                    {worktree && (
-                      <span className="mt-0.5 flex items-center gap-1 text-[11px] text-muted" title={c.cwd}>
-                        <Icon name="branch" size={11} className="shrink-0 text-faint" />
-                        <span className="truncate">{worktree}</span>
-                      </span>
-                    )}
-                    <span className="mt-1 flex justify-between gap-1 text-[11px] text-faint">
-                      <span className={'truncate ' + (c.status === 'error' ? 'text-error' : c.status === 'working' ? 'text-accent' : '')}>
-                        {chatAgentLabel(c.agent ?? 'claude-code')} · {chatStatusLabel[c.status]}
-                      </span>
-                      <span className="shrink-0">{relativeTime(c.updatedAt)}</span>
-                    </span>
-                  </button>
-                  {archive && <button type="button" aria-pressed={pins.has(c.id)} onClick={() => toggle(c.id)}
-                    title={pins.has(c.id) ? 'Unpin chat' : 'Pin chat'} aria-label={(pins.has(c.id) ? 'Unpin ' : 'Pin ') + c.title}
-                    className={action + ' pointer-fine:opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 aria-pressed:text-accent aria-pressed:opacity-100'}>
-                    <Icon name="pin" size={14} />
-                  </button>}
-                  {canArchiveChat(c.status) && <button type="button" disabled={!connected || busy} onClick={() => void move([c], archive)}
-                    aria-label={verb + ' ' + c.title} title={verb + ' chat'}
-                    className={action + (archive ? ' pointer-fine:opacity-0 group-hover:opacity-100 group-focus-within:opacity-100' : '')}>
-                    <Icon name={icon} size={14} />
-                  </button>}
-                </div>
-                );
-              })}
+              {page.visible.map(c => renderChatRow(c, archive))}
               {page.moreLabel && (
                 <button
                   type="button"
@@ -216,12 +237,16 @@ export function ChatList() {
           })}
         </section>
       )}
-      {current.some(c => pins.has(c.id)) && <>
-        <h3 className="mb-2 px-2 text-xs font-semibold text-accent">Pinned</h3>
-        {folders(current.filter(c => pins.has(c.id)), true, 'pinned')}
-        {current.some(c => !pins.has(c.id)) && <h3 className="mb-2 px-2 text-xs font-semibold text-muted">Recent</h3>}
-      </>}
-      {folders(current.filter(c => !pins.has(c.id)), true, 'recent')}
+      {pinned.length > 0 && (
+        <section className="mb-4">
+          <h3 className="mb-1 px-2 text-xs font-semibold text-accent">Pinned</h3>
+          {pinned.map(c => renderChatRow(c, true, projects.get(chatProject(c))))}
+        </section>
+      )}
+      {pinned.length > 0 && unpinned.length > 0 && (
+        <h3 className="mb-2 px-2 text-xs font-semibold text-muted">Recent</h3>
+      )}
+      {folders(unpinned, true, 'recent')}
       {archived.length > 0 && <details
         open={showArchived}
         onToggle={e => {
