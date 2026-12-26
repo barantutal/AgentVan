@@ -20,6 +20,26 @@ export function useChatPins() {
   return { pins, toggle };
 }
 
+/** Chats shown initially in a folder group, and how many "show more" adds. */
+export const CHAT_GROUP_PAGE = 5;
+export const CHAT_GROUP_MORE = 20;
+
+export function chatGroupPage<T>(items: readonly T[], limit = CHAT_GROUP_PAGE) {
+  const safeLimit = Math.max(0, limit);
+  const visible = items.slice(0, safeLimit);
+  const hidden = Math.max(0, items.length - visible.length);
+  const nextCount = Math.min(hidden, CHAT_GROUP_MORE);
+  return {
+    visible,
+    hidden,
+    nextLimit: safeLimit + CHAT_GROUP_MORE,
+    moreLabel:
+      hidden > 0
+        ? `Show ${nextCount} more ${nextCount === 1 ? 'chat' : 'chats'}${hidden > CHAT_GROUP_MORE ? ` (${hidden} hidden)` : ''}`
+        : null,
+  };
+}
+
 export function matchesChat(query: string, ...fields: string[]) {
   if (!query.trim()) return true;
   const fold = (value: string) => value.normalize('NFC').toLowerCase().replaceAll('i\u0307', 'i');
