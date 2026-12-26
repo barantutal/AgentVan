@@ -163,4 +163,36 @@ test('renders loading, missing, denied, unsupported and oversized states without
   assert.match(html, /\/proj\/screens\/gone\.png/);
   // Import button offered only for canImport refs (denied + missing = 2).
   assert.equal((html.match(/Import image…/g) ?? []).length, 2);
+
+  // When loading has completed (loading: false) without a matching ref (e.g. failed metadata request),
+  // render an unavailable fallback card rather than getting stuck in data-image-status="loading".
+  const settledWithoutRef = renderReply('[Unresolved](./screens/missing-meta.png)', [], { loading: false });
+  assert.doesNotMatch(settledWithoutRef, /data-image-status="loading"/);
+  assert.match(settledWithoutRef, /data-image-status="missing"/);
+  assert.doesNotMatch(settledWithoutRef, /<img/);
+});
+
+test('renders inline image cards inside Markdown tables and headings and preserves per-occurrence captions for repeated hrefs', () => {
+  const text = [
+    '## [📱 Header preview](./screens/header.png)',
+    '',
+    '| Before | After | Code |',
+    '| --- | --- | --- |',
+    '| ![](./screens/shared.png) | [Zoomed detail](./screens/shared.png) | [View](src/app.ts:12) |',
+  ].join('\n');
+
+  const refs = [
+    { id: 'h1', href: './screens/header.png', caption: '📱 Header preview', filename: 'header.png', mime: 'image/png', width: 400, height: 240, bytes: 8192, status: 'ready' },
+    { id: 's1', href: './screens/shared.png', caption: '', filename: 'shared.png', mime: 'image/png', width: 320, height: 200, bytes: 4096, status: 'ready' },
+  ];
+
+  const html = renderReply(text, refs);
+  // All 3 image occurrences (heading + 2 table cells) render as ready image cards, never text-only FileLinks.
+  assert.equal((html.match(/data-reply-image-card=""/g) ?? []).length, 3);
+  assert.equal((html.match(/data-image-status="ready"/g) ?? []).length, 3);
+  // First table occurrence had empty alt -> falls back to filename; second occurrence preserves its own caption!
+  assert.match(html, /aria-label="Expand shared\.png"/);
+  assert.match(html, /aria-label="Expand Zoomed detail"/);
+  // Code link inside the same table stays a FileLink button.
+  assert.match(html, /<button [^>]*title="src\/app\.ts:12"/);
 });

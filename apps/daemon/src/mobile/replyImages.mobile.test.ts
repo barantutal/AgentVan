@@ -366,3 +366,67 @@ test('phone history limits preview resolution to the current page and visible te
   assert.equal(older.json().messages.at(-1).images[0].filename, 'old.png');
   assert.equal(allTurns.mock.callCount(), 0);
 });
+
+test('phone polling never clobbers desktop access on uncaptured checkout siblings and sanitizes duplicate, bracketed or >24 links', async (t) => {
+  const { projectA, devices, calls, chats, replyImages, app } = await setupMobileFixture(t);
+  const shared = path.join(projectA, 'screens');
+  const siblingFile = path.join(projectA, 'uncaptured-sibling.png');
+  const bracketFile = path.join(shared, 'shot[1].png');
+  const siblingBytes = makePng(24, 24, [40, 90, 200]);
+  const bracketBytes = makePng(16, 16, [200, 120, 40]);
+  fs.writeFileSync(siblingFile, siblingBytes);
+  fs.writeFileSync(bracketFile, bracketBytes);
+
+  const chat = chats.command(
+    { action: 'create', cwd: shared, model: '', text: 'nested uncaptured', turnId: randomUUID() },
+    { root: projectA, files: [] },
+  );
+  const overflowLinks = Array.from({ length: 26 }, (_, idx) => `[Extra ${idx}](${path.join(projectA, `extra-${idx}.png`)})`).join(' ');
+  calls[0]!.emit({
+    type: 'text',
+    text: [
+      `[Sibling](${siblingFile})`,
+      `[${bracketFile}](${bracketFile})`,
+      `[Again](./shot%5B1%5D.png) [Duplicate](./shot%5B1%5D.png)`,
+      overflowLinks,
+    ].join('\n'),
+  });
+  calls[0]!.emit({ type: 'end' });
+
+  // Simulate a legacy/uncaptured project reference (blob_digest = NULL) evaluated on desktop first.
+  chats['db'].prepare("UPDATE reply_images SET blob_digest = NULL WHERE filename = 'uncaptured-sibling.png'").run();
+  const desktopMapBefore = replyImages.listForChat(chat.id);
+  const siblingRef = Object.values(desktopMapBefore).flat().find((r) => r.filename === 'uncaptured-sibling.png')!;
+  assert.equal(siblingRef.status, 'ready');
+
+  // Pair phone granted ONLY `shared` (`projectA/screens`), then poll `/api/chat/:id` and `/api/chat/:id/handoff`.
+  const pair = await app.inject({
+    method: 'POST',
+    url: '/pair',
+    headers: { host: HOST, origin: ORIGIN },
+    payload: { code: devices.invite().code, name: 'Nested Guard' },
+  });
+  const headers = { host: HOST, origin: ORIGIN, cookie: pair.headers['set-cookie']!.toString().split(';')[0]! };
+  const devId = devices.active[0]!.id;
+  devices.allowProject(devId, shared, 'chatProjects');
+  devices.setContinue(devId, true);
+
+  const pageRes = await app.inject({ method: 'GET', url: `/api/chat/${chat.id}`, headers });
+  assert.equal(pageRes.statusCode, 200);
+  // Zero host paths may appear even past the 24-preview cap.
+  assert.ok(!pageRes.body.includes(projectA), 'mobile response must strip host paths even beyond 24 links');
+  const msg = (pageRes.json() as PhoneChatPage).messages.find((m) => m.kind === 'assistant')!;
+  // Duplicate `./shot%5B1%5D.png` must not push duplicate ReplyImageRef IDs.
+  const ids = (msg.images ?? []).map((i) => i.id);
+  assert.equal(new Set(ids).size, ids.length, 'mobile image metadata must deduplicate repeated hrefs');
+  // Sibling is denied to phone, while Desktop readImage MUST still succeed without being poisoned!
+  assert.equal(msg.images?.find((i) => i.filename === 'uncaptured-sibling.png')?.status, 'denied');
+  assert.ok(
+    replyImages.readImage({ scope: 'chat', conversationId: chat.id, imageId: siblingRef.id }).bytes.equals(siblingBytes),
+    'phone poll must not corrupt desktop access to uncaptured checkout sibling images',
+  );
+
+  const handoffRes = await app.inject({ method: 'GET', url: `/api/chat/${chat.id}/handoff`, headers });
+  assert.equal(handoffRes.statusCode, 200);
+  assert.ok(!handoffRes.body.includes(projectA), 'mobile handoff prompt must strip all host image paths');
+});

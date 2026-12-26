@@ -477,7 +477,9 @@ export function ReplyImageLightbox({
           {downloadImage ? (
             <button
               type="button"
-              onClick={() => void downloadImage(current)}
+              onClick={() => {
+                void downloadImage(current).catch(() => setFailed(true));
+              }}
               aria-label={`Download ${label}`}
               className="rounded-md border border-border bg-bg px-2.5 py-1 font-medium text-muted hover:bg-raised hover:text-text focus-visible:outline-2 focus-visible:outline-accent"
             >

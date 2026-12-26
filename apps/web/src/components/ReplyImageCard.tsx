@@ -196,10 +196,11 @@ export function ReplyImageCard({
   compact?: boolean;
 }) {
   const ref = entry.ref;
-  const caption = ref?.caption ?? entry.candidate.caption;
+  const caption = entry.candidate.caption || ref?.caption || '';
   const filename = ref?.filename ?? entry.candidate.filename;
   const label = imageAccessibleLabel(caption, filename);
   const [loadError, setLoadError] = useState(false);
+  const [retrySeq, setRetrySeq] = useState(0);
   const onLoadFailed = useCallback(() => setLoadError(true), []);
   const [importing, setImporting] = useState(false);
   const [importError, setImportError] = useState('');
@@ -236,7 +237,7 @@ export function ReplyImageCard({
   };
 
   // Loading placeholder before metadata arrives (never render a broken <img>).
-  if (entry.loading || !ref) {
+  if (entry.loading) {
     return (
       <figure
         data-reply-image-card=""
@@ -260,12 +261,14 @@ export function ReplyImageCard({
     );
   }
 
-  // Fallback card for missing, denied, unsupported, oversized, invalid, or runtime load failure.
-  if (ref.status !== 'ready' || loadError) {
-    const effectiveStatus = loadError ? 'missing' : ref.status;
-    const reason = loadError
-      ? 'The image could not be loaded. It may have been moved or removed.'
-      : ref.reason ?? statusHeading(ref.status);
+  // Fallback card for missing, denied, unsupported, oversized, invalid, unresolved metadata, or runtime load failure.
+  if (!ref || ref.status !== 'ready' || loadError) {
+    const effectiveStatus = !ref || loadError ? 'missing' : ref.status;
+    const reason = !ref
+      ? 'Image preview metadata is unavailable.'
+      : loadError
+        ? 'The image could not be loaded. It may have been moved or removed.'
+        : ref.reason ?? statusHeading(ref.status);
 
     return (
       <figure
@@ -280,7 +283,7 @@ export function ReplyImageCard({
             </figcaption>
             <p className="font-medium text-muted">{statusHeading(effectiveStatus)}</p>
             <p className="leading-relaxed text-faint">{reason}</p>
-            {ref.displayPath && (
+            {ref?.displayPath && (
               <p className="truncate font-mono text-[11px] text-faint" title={ref.displayPath}>
                 {ref.displayPath}
               </p>
@@ -292,7 +295,7 @@ export function ReplyImageCard({
           </span>
         </div>
         <div className="mt-2.5 flex flex-wrap items-center gap-2">
-          {ref.canImport && adapter.importImage && (
+          {ref?.canImport && adapter.importImage && (
             <>
               <input
                 ref={fileInputRef}
@@ -312,7 +315,7 @@ export function ReplyImageCard({
               </button>
             </>
           )}
-          {ref.displayPath && (
+          {ref?.displayPath && (
             <button
               type="button"
               onClick={() => void copyPath()}
@@ -324,7 +327,10 @@ export function ReplyImageCard({
           {loadError && (
             <button
               type="button"
-              onClick={() => setLoadError(false)}
+              onClick={() => {
+                setRetrySeq((n) => n + 1);
+                setLoadError(false);
+              }}
               className="rounded-md border border-border bg-bg px-2.5 py-1 font-medium text-muted hover:bg-raised hover:text-text"
             >
               Retry
@@ -338,7 +344,8 @@ export function ReplyImageCard({
   const maxW = compact ? 360 : 480;
   const maxH = compact ? 280 : 360;
   const box = computePreviewBox(ref.width, ref.height, maxW, maxH);
-  const thumbUrl = adapter.imageUrl(ref.id, { variant: 'thumb' });
+  const baseThumbUrl = adapter.imageUrl(ref.id, { variant: 'thumb' });
+  const thumbUrl = retrySeq > 0 ? `${baseThumbUrl}${baseThumbUrl.includes('?') ? '&' : '?'}r=${retrySeq}` : baseThumbUrl;
   const downloadUrl = adapter.imageUrl(ref.id, { variant: 'original', download: true });
   const galleryIndex = Math.max(0, galleryRefs.findIndex((item) => item.id === ref.id));
   const metaParts = [
@@ -396,7 +403,9 @@ export function ReplyImageCard({
             <button
               type="button"
               aria-label={`Download ${label}`}
-              onClick={() => void adapter.downloadImage!(ref)}
+              onClick={() => {
+                void adapter.downloadImage!(ref).catch(() => setLoadError(true));
+              }}
               className="rounded-md border border-border bg-bg px-2 py-1 text-[11px] font-medium text-muted hover:bg-raised hover:text-text focus-visible:outline-2 focus-visible:outline-accent"
             >
               Download

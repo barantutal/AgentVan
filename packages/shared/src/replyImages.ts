@@ -61,7 +61,7 @@ export interface ReplyImageMapResponse {
 
 const IMAGE_EXT_RE = /\.(?:png|jpe?g|webp)$/i;
 const REMOTE_OR_UNSAFE_SCHEME_RE = /^(?:https?|mailto|data|javascript|vbscript|blob|about):/i;
-const FENCE_OPEN_RE = /^[ \t]{0,3}(`{3,}|~{3,})/;
+const FENCE_OPEN_RE = /^[ \t]*(`{3,}|~{3,})/;
 
 /**
  * Checks whether a raw Markdown link destination refers to a local PNG/JPEG/WebP image candidate.
@@ -224,8 +224,11 @@ function parseLinkDestination(source: string, openParen: number): { href: string
  * Ignores fenced code blocks, inline code spans, incomplete streaming fragments, HTTP(S) URLs,
  * and line-anchored code links.
  */
-export function parseReplyImageLinks(source: string): ReplyImageCandidate[] {
-  if (!source) return [];
+export function parseReplyImageLinks(
+  source: string,
+  maxResults: number = REPLY_IMAGE_LIMITS.maxPerMessage,
+): ReplyImageCandidate[] {
+  if (!source || maxResults <= 0) return [];
   const results: ReplyImageCandidate[] = [];
   const fences = fencedCodeRanges(source);
   let fenceIdx = 0;
@@ -303,7 +306,7 @@ export function parseReplyImageLinks(source: string): ReplyImageCandidate[] {
                 start: i,
                 end: dest.closeParen + 1,
               });
-              if (results.length >= REPLY_IMAGE_LIMITS.maxPerMessage) break;
+              if (results.length >= maxResults) break;
             }
             i = dest.closeParen + 1;
             continue;

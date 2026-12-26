@@ -32,21 +32,33 @@ function inProject(cwd: string, request: ChatRequest): request is PhoneChatReque
 
 // Keep Markdown destinations and image metadata in sync without sending host
 // paths. A link is only a lookup key in the message, never a download URL.
+function escapeLinkLabel(raw: string): string {
+  return raw.replace(/([[\]\\])/g, '\\$1');
+}
+
 function sharedReply(text: string, refs?: ReplyImageRef[]) {
   const images: ReplyImageRef[] = [];
   const byHref = new Map(refs?.map(ref => [ref.href, ref]));
+  const assignedHrefs = new Map<string, string>();
   let visible = '';
   let cursor = 0;
-  for (const [index, link] of parseReplyImageLinks(text).entries()) {
+  for (const link of parseReplyImageLinks(text, Number.POSITIVE_INFINITY)) {
     const ref = byHref.get(link.href);
-    const href = index.toString(36) + '.' + link.filename.split('.').at(-1);
-    const label = link.caption === link.href || link.caption === link.path ? link.filename : link.caption;
+    const replacedPathCaption = link.caption === link.href || link.caption === link.path;
+    const plainLabel = replacedPathCaption ? link.filename : link.caption;
     visible += text.slice(cursor, link.start);
     if (ref) {
-      visible += (link.syntax === 'image' ? '!' : '') + '[' + label + '](' + href + ')';
-      images.push({ ...ref, href, caption: label });
+      let href = assignedHrefs.get(link.href);
+      const mdLabel = replacedPathCaption ? escapeLinkLabel(link.filename) : link.caption;
+      if (!href) {
+        const ext = (link.filename.split('.').at(-1) ?? 'png').toLowerCase();
+        href = assignedHrefs.size.toString(36) + '.' + ext;
+        assignedHrefs.set(link.href, href);
+        images.push({ ...ref, href, caption: plainLabel });
+      }
+      visible += (link.syntax === 'image' ? '!' : '') + '[' + mdLabel + '](' + href + ')';
     } else {
-      visible += label || link.filename;
+      visible += plainLabel || link.filename;
     }
     cursor = link.end;
   }

@@ -8,6 +8,7 @@ import { test, type TestContext } from 'node:test';
 import type { ChatSummary, ChatTurn } from '@agentvan/shared';
 import { openDb } from '../db.ts';
 import { ProjectCatalog } from '../projects.ts';
+import { SearchIndex } from '../search.ts';
 import { Store } from '../store.ts';
 import { ChatService, type ChatEvent, type ChatProvider } from './service.ts';
 import { ReplyImageService } from './replyImages.ts';
@@ -403,4 +404,79 @@ test('broad project access never reimports private artifacts and substituted blo
   fs.writeFileSync(file, makePng(4, 4, [0, 0, 255]));
   assert.throws(() => stack.replyImages.readImage({ scope: 'chat', conversationId: chat.id, imageId: ref.id }),
     /no longer available/);
+});
+
+test('startup recovery salvages interrupted turn-output screenshots before sweeping turn-outputs and deleteChat cleans FTS5 rows', (t) => {
+  const { home, project } = makeWorkspace(t);
+  const salvagedPng = makePng(90, 140, [40, 200, 120]);
+  const stalePng = makePng(40, 40, [200, 40, 40]);
+
+  // Simulate an active turn crashing mid-flight after saving a screenshot into turn-outputs/turn-<id>.
+  const first = openStack(home);
+  const search1 = new SearchIndex(first.db);
+  first.chats.onSaved((chat, turn) => search1.upsertChatTurn(chat.id, turn));
+
+  const chat = first.chats.command({ action: 'create', cwd: project, model: '', text: 'crash test', turnId: randomUUID() });
+  const call = first.calls[0]!;
+  const survivedFile = path.join(call.outputDir!, 'survived.png');
+  const staleFile = path.join(call.outputDir!, 'unflushed.png');
+  fs.writeFileSync(staleFile, stalePng);
+  // Seed an orphan streaming row whose text never flushed to chat_turns before crash.
+  first.replyImages.captureTurnIncremental(
+    first.chats.get(chat.id),
+    {
+      id: chat.turnId,
+      items: [{ kind: 'assistant', id: 'unflushed-item', at: new Date().toISOString(), text: `[Stale](${staleFile})` }],
+    },
+    call.outputDir,
+  );
+  // Flush the actual saved turn referencing survived.png BEFORE survived.png existed on disk, then write survived.png right before crash.
+  const assistantId = randomUUID();
+  const savedTurn: ChatTurn = {
+    id: chat.turnId,
+    items: [
+      { kind: 'user', id: chat.turnId, at: new Date().toISOString(), text: 'crash test' },
+      { kind: 'assistant', id: assistantId, at: new Date().toISOString(), text: `UniqueCrashMarker [Survived](${survivedFile})` },
+    ],
+  };
+  first.db.prepare('UPDATE chat_turns SET data = ? WHERE id = ?').run(JSON.stringify(savedTurn), chat.turnId);
+  search1.upsertChatTurn(chat.id, savedTurn);
+  fs.writeFileSync(survivedFile, salvagedPng);
+  // Clear the in-process 5-minute turn watchdog timer and close DB directly to simulate abrupt process crash.
+  for (const live of (first.chats as any).live.values()) {
+    clearTimeout(live.timeout);
+    clearTimeout(live.flush);
+  }
+  (first.chats as any).live.clear();
+  first.db.close();
+
+  const second = openStack(home);
+  t.after(() => second.close());
+  const search2 = new SearchIndex(second.db);
+  second.chats.onSaved((c, turn) => search2.upsertChatTurn(c.id, turn));
+  second.chats.recover();
+
+  // Turn directory swept, survived.png salvaged into managed blobs, unflushed streaming row & blob pruned.
+  assert.deepEqual(fs.readdirSync(path.join(home, 'turn-outputs')), []);
+  const byItem = second.replyImages.listForChat(chat.id);
+  assert.equal(byItem['unflushed-item'], undefined);
+  assert.equal(byItem[assistantId]?.[0]?.status, 'ready');
+  const served = second.replyImages.readImage({
+    scope: 'chat',
+    conversationId: chat.id,
+    imageId: byItem[assistantId]![0]!.id,
+  });
+  assert.ok(served.bytes.equals(salvagedPng));
+
+  // Verify deleteChat removes FTS5 entries so reused chat_messages integer rowids neither collide nor return ghost hits.
+  assert.equal(search2.searchChatMessages('UniqueCrashMarker').totalHits, 1);
+  second.chats.deleteChat(chat.id);
+  assert.equal(search2.searchChatMessages('UniqueCrashMarker').totalHits, 0);
+
+  const nextChat = second.chats.command({ action: 'create', cwd: project, model: '', text: 'fresh chat', turnId: randomUUID() });
+  second.calls[0]!.emit({ type: 'text', text: 'FreshChatReply' });
+  second.calls[0]!.emit({ type: 'end' });
+  assert.equal(search2.searchChatMessages('UniqueCrashMarker').totalHits, 0);
+  assert.equal(search2.searchChatMessages('FreshChatReply').totalHits, 1);
+  assert.ok(nextChat.id);
 });

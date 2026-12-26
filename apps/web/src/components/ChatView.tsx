@@ -486,12 +486,19 @@ export function ChatView({
   const activeSubagent = activeSubagentId
     ? subagents.find(s => s.id === activeSubagentId || s.childId === activeSubagentId)
     : undefined;
+  const [replyImageState, setReplyImageState] = useState<{
+    chatId: string;
+    settledSig: string;
+    items: Record<string, ReplyImageRef[]>;
+  }>({ chatId: '', settledSig: '', items: {} });
+  const replyImageMap = replyImageState.chatId === id ? replyImageState.items : {};
+
   const chatFind = useConversationFind({
     enabled: Boolean(id || origin),
     containerRef: findScopeRef,
     resetKey: id || (origin ? 'origin:' + origin.session.id : 'new'),
     initialQuery: activeFind?.query,
-    contentDeps: [data?.turns, origin?.preview.messages, activeSubagent?.id, subagentRev],
+    contentDeps: [data?.turns, origin?.preview.messages, activeSubagent?.id, subagentRev, replyImageMap],
     onBeforeScroll: () => { pinned.current = false; },
     onClose: () => { setActiveFind(undefined); },
   });
@@ -696,27 +703,27 @@ export function ChatView({
     return parts.length ? `${id}|${data.chat.status}|${parts.join(',')}` : '';
   }, [id, data]);
 
-  const [replyImageMap, setReplyImageMap] = useState<Record<string, ReplyImageRef[]>>({});
-  const [replyImagesLoading, setReplyImagesLoading] = useState(false);
+  const replyImagesLoading =
+    Boolean(id && replyImageSignature) &&
+    (replyImageState.chatId !== id || replyImageState.settledSig !== replyImageSignature);
 
   useEffect(() => {
-    if (!id || !replyImageSignature) {
-      setReplyImageMap({});
-      setReplyImagesLoading(false);
-      return;
-    }
+    if (!id || !replyImageSignature) return;
     let cancelled = false;
-    setReplyImagesLoading((prev) => prev || Object.keys(replyImageMap).length === 0);
     const delay = data?.chat.status === 'working' ? 250 : 0;
     const timer = window.setTimeout(() => {
       api.chatImages(id).then(
         (res) => {
           if (cancelled) return;
-          setReplyImageMap(res.items);
-          setReplyImagesLoading(false);
+          setReplyImageState({ chatId: id, settledSig: replyImageSignature, items: res.items });
         },
         () => {
-          if (!cancelled) setReplyImagesLoading(false);
+          if (cancelled) return;
+          setReplyImageState((prev) => ({
+            chatId: id,
+            settledSig: replyImageSignature,
+            items: prev.chatId === id ? prev.items : {},
+          }));
         },
       );
     }, delay);
@@ -730,10 +737,17 @@ export function ChatView({
     if (!id) return;
     const bytes = await file.arrayBuffer();
     const updated = await api.importChatImage(id, imageId, bytes);
-    setReplyImageMap((prev) => ({
-      ...prev,
-      [itemId]: (prev[itemId] ?? []).map((r) => (r.id === imageId ? updated : r)),
-    }));
+    setReplyImageState((prev) => {
+      const currentItems = prev.chatId === id ? prev.items : {};
+      return {
+        ...prev,
+        chatId: id,
+        items: {
+          ...currentItems,
+          [itemId]: (currentItems[itemId] ?? []).map((r) => (r.id === imageId ? updated : r)),
+        },
+      };
+    });
   }, [id]);
 
   const replyImagesAdapter = useMemo<ReplyImageAdapter>(

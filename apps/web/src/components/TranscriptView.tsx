@@ -104,8 +104,12 @@ export function TranscriptView({ session, find }: { session: SessionDTO; find?: 
   const [latest, setLatest] = useState(false);
   const [loadingMore, setLoadingMore] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [replyImageMap, setReplyImageMap] = useState<Record<string, ReplyImageRef[]>>({});
-  const [replyImagesLoading, setReplyImagesLoading] = useState(false);
+  const [replyImageState, setReplyImageState] = useState<{
+    sessionId: string;
+    settledSig: string;
+    items: Record<string, ReplyImageRef[]>;
+  }>({ sessionId: '', settledSig: '', items: {} });
+  const replyImageMap = replyImageState.sessionId === session.id ? replyImageState.items : {};
   const scrollRef = useRef<HTMLDivElement>(null);
   const endRef = useRef<HTMLDivElement>(null);
   const shouldAutoScroll = useRef(true);
@@ -124,7 +128,7 @@ export function TranscriptView({ session, find }: { session: SessionDTO; find?: 
     containerRef: scrollRef,
     resetKey: session.id,
     initialQuery: find?.query,
-    contentDeps: [items],
+    contentDeps: [items, replyImageMap],
   });
   const episodeTerms = transcriptFind.open ? transcriptFind.terms : find?.summary ? globalTerms : undefined;
   const itemTerms = transcriptFind.open ? transcriptFind.terms : find?.summary ? [] : globalTerms;
@@ -220,41 +224,57 @@ export function TranscriptView({ session, find }: { session: SessionDTO; find?: 
     setLimit(INITIAL_LIMIT);
   };
 
-  const hasSessionImages = useMemo(
-    () => Boolean(items?.some((item) => item.kind === 'assistant' && hasReplyImageCandidates(item.text))),
-    [items],
-  );
+  const sessionImageSignature = useMemo(() => {
+    if (!items?.length) return '';
+    const parts: string[] = [];
+    for (const item of items) {
+      if (item.kind === 'assistant' && hasReplyImageCandidates(item.text)) {
+        parts.push(`${item.id}:${item.text.length}`);
+      }
+    }
+    return parts.length ? `${session.id}|${targetId ?? ''}|${limit}|${parts.join(',')}` : '';
+  }, [session.id, targetId, limit, items]);
+
+  const replyImagesLoading =
+    Boolean(sessionImageSignature) &&
+    (replyImageState.sessionId !== session.id || replyImageState.settledSig !== sessionImageSignature);
 
   useEffect(() => {
-    if (!hasSessionImages) {
-      setReplyImageMap({});
-      setReplyImagesLoading(false);
-      return;
-    }
+    if (!sessionImageSignature) return;
     let cancelled = false;
-    setReplyImagesLoading(true);
     api.sessionImages(session.id, { around: targetId, limit }).then(
       (res) => {
         if (cancelled) return;
-        setReplyImageMap(res.items);
-        setReplyImagesLoading(false);
+        setReplyImageState({ sessionId: session.id, settledSig: sessionImageSignature, items: res.items });
       },
       () => {
-        if (!cancelled) setReplyImagesLoading(false);
+        if (cancelled) return;
+        setReplyImageState((prev) => ({
+          sessionId: session.id,
+          settledSig: sessionImageSignature,
+          items: prev.sessionId === session.id ? prev.items : {},
+        }));
       },
     );
     return () => {
       cancelled = true;
     };
-  }, [session.id, targetId, limit, hasSessionImages, items]);
+  }, [session.id, targetId, limit, sessionImageSignature]);
 
   const importSessionImage = useCallback(async (itemId: string, imageId: string, file: File) => {
     const bytes = await file.arrayBuffer();
     const updated = await api.importSessionImage(session.id, imageId, bytes);
-    setReplyImageMap((prev) => ({
-      ...prev,
-      [itemId]: (prev[itemId] ?? []).map((r) => (r.id === imageId ? updated : r)),
-    }));
+    setReplyImageState((prev) => {
+      const currentItems = prev.sessionId === session.id ? prev.items : {};
+      return {
+        ...prev,
+        sessionId: session.id,
+        items: {
+          ...currentItems,
+          [itemId]: (currentItems[itemId] ?? []).map((r) => (r.id === imageId ? updated : r)),
+        },
+      };
+    });
   }, [session.id]);
 
   const replyImagesAdapter = useMemo<ReplyImageAdapter>(

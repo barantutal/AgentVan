@@ -445,3 +445,88 @@ rl.on('line', (line) => {
     assert.deepEqual(fs.readdirSync(turnOutputsDir), []);
   }
 });
+
+test('ignores 4-space indented code fences, blocks VP8X WebP decompression bombs, and rejects import on non-importable refs', async (t) => {
+  // 1. Indented code fences inside Markdown list items must be ignored like top-level fences.
+  const listWithIndentedFence = [
+    '- Example usage:',
+    '    ```markdown',
+    '    ![Indented fence](./screens/ignored.png)',
+    '    [Also ignored](/tmp/ignored.png)',
+    '    ```',
+    '- Actual preview: ![Real](./screens/real.png)',
+  ].join('\n');
+  const parsed = parseReplyImageLinks(listWithIndentedFence);
+  assert.deepEqual(parsed.map((c) => c.href), ['./screens/real.png']);
+
+  // 2. Extended WebP (VP8X) with matching inner VP8L dimensions succeeds, while oversized or mismatched inner VP8L fails.
+  function makeExtendedWebp(canvasW: number, canvasH: number, innerW: number, innerH: number): Buffer {
+    const vp8xPayload = Buffer.alloc(10);
+    const cw = canvasW - 1;
+    const ch = canvasH - 1;
+    vp8xPayload[4] = cw & 0xff;
+    vp8xPayload[5] = (cw >>> 8) & 0xff;
+    vp8xPayload[6] = (cw >>> 16) & 0xff;
+    vp8xPayload[7] = ch & 0xff;
+    vp8xPayload[8] = (ch >>> 8) & 0xff;
+    vp8xPayload[9] = (ch >>> 16) & 0xff;
+    const vp8x = Buffer.alloc(8 + 10);
+    vp8x.write('VP8X', 0, 4, 'ascii');
+    vp8x.writeUInt32LE(10, 4);
+    vp8xPayload.copy(vp8x, 8);
+
+    const vp8lPayload = Buffer.alloc(8);
+    vp8lPayload[0] = 0x2f;
+    const bits = ((innerW - 1) & 0x3fff) | (((innerH - 1) & 0x3fff) << 14);
+    vp8lPayload.writeUInt32LE(bits >>> 0, 1);
+    const vp8l = Buffer.alloc(8 + vp8lPayload.length);
+    vp8l.write('VP8L', 0, 4, 'ascii');
+    vp8l.writeUInt32LE(vp8lPayload.length, 4);
+    vp8lPayload.copy(vp8l, 8);
+
+    const riff = Buffer.alloc(12);
+    riff.write('RIFF', 0, 4, 'ascii');
+    riff.writeUInt32LE(4 + vp8x.length + vp8l.length, 4);
+    riff.write('WEBP', 8, 4, 'ascii');
+    return Buffer.concat([riff, vp8x, vp8l]);
+  }
+
+  assert.deepEqual(inspectImageBytes(makeExtendedWebp(320, 240, 320, 240)), {
+    ok: true,
+    mime: 'image/webp',
+    width: 320,
+    height: 240,
+    bytes: 46,
+  });
+  const webpBomb = inspectImageBytes(makeExtendedWebp(64, 64, 10_000, 10_000));
+  assert.equal(webpBomb.ok, false);
+  assert.equal(webpBomb.status, 'oversized');
+
+  const webpMismatch = inspectImageBytes(makeExtendedWebp(320, 240, 100, 100));
+  assert.equal(webpMismatch.ok, false);
+  assert.equal(webpMismatch.status, 'invalid');
+
+  // 3. Non-importable references (can_import = 0, e.g. symlink escape or malformed file) must reject import with 403.
+  const { projectA, projectB, calls, chats, app, authHeaders } = await makeServerFixture(t);
+  const validPng = makePng(64, 64, [10, 20, 30]);
+  fs.writeFileSync(path.join(projectB, 'screens', 'target.png'), validPng);
+  fs.symlinkSync(path.join(projectB, 'screens', 'target.png'), path.join(projectA, 'screens', 'escape.png'));
+  fs.writeFileSync(path.join(projectA, 'screens', 'corrupt.png'), 'not-an-image');
+
+  const chat = chats.command({ action: 'create', cwd: projectA, model: '', text: 'import guard', turnId: randomUUID() });
+  calls[0]!.emit({ type: 'text', text: '[Escape](./screens/escape.png) [Corrupt](./screens/corrupt.png)' });
+  calls[0]!.emit({ type: 'end' });
+
+  const listRes = await app.inject({ method: 'GET', url: `/api/chats/${chat.id}/images`, headers: authHeaders });
+  const refs = Object.values((listRes.json() as { items: Record<string, ReplyImageRef[]> }).items).flat();
+  for (const ref of refs) {
+    assert.equal(ref.canImport, undefined);
+    const res = await app.inject({
+      method: 'POST',
+      url: `/api/chats/${chat.id}/images/${ref.id}/import`,
+      headers: { ...authHeaders, 'content-type': 'application/octet-stream' },
+      payload: validPng,
+    });
+    assert.equal(res.statusCode, 403);
+  }
+});

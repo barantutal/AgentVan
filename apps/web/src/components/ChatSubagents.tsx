@@ -6,6 +6,7 @@ import { formatSubagentDuration, formatSubagentTokens, subagentSummaryLabel, vis
 import { shortModel } from '../format.ts';
 import { HighlightTerms } from './Highlight.tsx';
 import { Icon } from './Icon.tsx';
+import { ReplyImagesContext } from './ReplyImageCard.tsx';
 import { Item } from './TranscriptView.tsx';
 
 function useLiveClock(active: boolean) {
@@ -352,31 +353,33 @@ export function SubagentContextView({
         )}
 
         {items.length > 0 && (
-          <article className="space-y-3">
-            {groupActivity(items).filter(i => i.kind !== 'user' || i.text.trim()).map(item =>
-              item.kind === 'activity' ? (
-                <details key={item.id} className="group mx-3 text-xs text-muted">
-                  <summary className="flex cursor-pointer list-none items-center gap-2 rounded-md py-1 hover:text-text">
-                    <Icon name="chevron" size={14} className="shrink-0 transition-transform group-open:rotate-90" />
-                    <span className="shrink-0 font-medium">{activityLabel(item)}</span>
-                    <span className="truncate font-mono text-faint">{item.tools.at(-1)?.summary.split('/').pop()}</span>
-                  </summary>
-                  <ol className="mt-1 ml-1.5 max-h-44 space-y-1.5 overflow-y-auto overscroll-contain border-l border-border py-1 pl-4">
-                    {item.tools.map(tool => (
-                      <li key={tool.id} className="flex gap-3 leading-5">
-                        <span className="w-9 shrink-0 font-medium"><HighlightTerms text={tool.name} terms={terms} /></span>
-                        <span className="min-w-0 font-mono break-all text-faint"><HighlightTerms text={tool.summary} terms={terms} /></span>
-                      </li>
-                    ))}
-                  </ol>
-                </details>
-              ) : item.kind === 'tool' ? (
-                <SubagentToolCard key={item.id} item={item} terms={terms} />
-              ) : (
-                <Item key={item.id} item={item} terms={terms} target={false} />
-              ),
-            )}
-          </article>
+          <ReplyImagesContext.Provider value={null}>
+            <article className="space-y-3">
+              {groupActivity(items).filter(i => i.kind !== 'user' || i.text.trim()).map(item =>
+                item.kind === 'activity' ? (
+                  <details key={item.id} className="group mx-3 text-xs text-muted">
+                    <summary className="flex cursor-pointer list-none items-center gap-2 rounded-md py-1 hover:text-text">
+                      <Icon name="chevron" size={14} className="shrink-0 transition-transform group-open:rotate-90" />
+                      <span className="shrink-0 font-medium">{activityLabel(item)}</span>
+                      <span className="truncate font-mono text-faint">{item.tools.at(-1)?.summary.split('/').pop()}</span>
+                    </summary>
+                    <ol className="mt-1 ml-1.5 max-h-44 space-y-1.5 overflow-y-auto overscroll-contain border-l border-border py-1 pl-4">
+                      {item.tools.map(tool => (
+                        <li key={tool.id} className="flex gap-3 leading-5">
+                          <span className="w-9 shrink-0 font-medium"><HighlightTerms text={tool.name} terms={terms} /></span>
+                          <span className="min-w-0 font-mono break-all text-faint"><HighlightTerms text={tool.summary} terms={terms} /></span>
+                        </li>
+                      ))}
+                    </ol>
+                  </details>
+                ) : item.kind === 'tool' ? (
+                  <SubagentToolCard key={item.id} item={item} terms={terms} />
+                ) : (
+                  <Item key={item.id} item={item} terms={terms} target={false} />
+                ),
+              )}
+            </article>
+          </ReplyImagesContext.Provider>
         )}
 
         {running && items.length > 0 && (

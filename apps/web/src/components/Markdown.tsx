@@ -112,13 +112,14 @@ function BlockInline({
 }: {
   text: string;
   options: InlineOptions;
-  as?: 'p' | 'span' | 'blockquote';
+  as?: 'p' | 'span' | 'div' | 'blockquote';
   className?: string;
 }) {
   const replyImages = options.replyImages;
   const segments = replyImages ? segmentTextWithReplyImages(text, replyImages.refs, replyImages.loading) : null;
   if (!segments) {
     if (as === 'span') return <span className={className}><Inline text={text} options={options} /></span>;
+    if (as === 'div') return <div className={className}><Inline text={text} options={options} /></div>;
     if (as === 'blockquote') return <blockquote className={className}><Inline text={text} options={options} /></blockquote>;
     return <p className={className}><Inline text={text} options={options} /></p>;
   }
@@ -146,7 +147,7 @@ function BlockInline({
   );
 
   if (as === 'blockquote') return <blockquote className={className}>{inner}</blockquote>;
-  if (as === 'span') return <div className={className}>{inner}</div>;
+  if (as === 'span' || as === 'div') return <div className={className}>{inner}</div>;
   return inner;
 }
 
@@ -166,9 +167,13 @@ export function Markdown({
         switch (block.kind) {
           case 'heading':
             return (
-              <p key={i} className={`font-semibold text-text ${i > 0 ? 'mt-1.5' : ''}`}>
-                <Inline text={block.text} options={options} />
-              </p>
+              <BlockInline
+                key={i}
+                as={options.replyImages ? 'div' : 'p'}
+                text={block.text}
+                options={options}
+                className={`font-semibold text-text ${i > 0 ? 'mt-1.5' : ''}`}
+              />
             );
           case 'paragraph':
             return <BlockInline key={i} text={block.text} options={options} className="whitespace-pre-wrap" />;
@@ -219,7 +224,7 @@ export function Markdown({
                     <tr>
                       {block.head.map((cell, j) => (
                         <th key={j} className="border-b border-border px-2 py-1 text-left font-semibold">
-                          <Inline text={cell} options={options} />
+                          <BlockInline as="span" text={cell} options={options} />
                         </th>
                       ))}
                     </tr>
@@ -229,7 +234,7 @@ export function Markdown({
                       <tr key={r}>
                         {row.map((cell, j) => (
                           <td key={j} className="border-b border-border/60 px-2 py-1 align-top">
-                            <Inline text={cell} options={options} />
+                            <BlockInline as="span" text={cell} options={options} />
                           </td>
                         ))}
                       </tr>

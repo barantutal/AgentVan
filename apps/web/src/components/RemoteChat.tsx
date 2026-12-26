@@ -171,16 +171,21 @@ export function RemoteChat({ machine, chat, refresh, drafts, handoff }: {
   }, [id, chat.id]);
 
   const downloadRemoteImage = useCallback(async (ref: ReplyImageRef) => {
-    const url = await loadRemoteImageSrc(ref.id, 'original');
     try {
-      const link = document.createElement('a');
-      link.href = url;
-      link.download = ref.filename;
-      document.body.appendChild(link);
-      link.click();
-      link.remove();
-    } finally {
-      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+      const url = await loadRemoteImageSrc(ref.id, 'original');
+      try {
+        const link = document.createElement('a');
+        link.href = url;
+        link.download = ref.filename;
+        document.body.appendChild(link);
+        link.click();
+        link.remove();
+      } finally {
+        window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+      }
+    } catch (err) {
+      setError(problem(err));
+      throw err;
     }
   }, [loadRemoteImageSrc]);
 

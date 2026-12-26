@@ -386,10 +386,14 @@ export class ChatService {
   recover() {
     if (this.uploadRoot) AnswerFiles.recover(this.uploadRoot);
     this.chatUploads.recover();
-    this.replyImages?.recover();
     for (const chat of this.list()) {
       if (['working', 'approval', 'stopping'].includes(chat.status)) {
         const turn = this.readTurn(chat.turnId);
+        try {
+          this.replyImages?.reconcileInterruptedTurn(chat, turn);
+        } catch {
+          console.warn('Could not reconcile interrupted turn images.');
+        }
         if (turn.subagents?.length) {
           const endedAt = now();
           for (const sub of turn.subagents) {
@@ -405,6 +409,7 @@ export class ChatService {
         this.events.emit('activity', { type: 'task_failed', chat: recovered, turnId: chat.turnId } satisfies ChatActivityEvent);
       }
     }
+    this.replyImages?.recover();
   }
 
   available(): ChatAgent[] {
@@ -458,6 +463,10 @@ export class ChatService {
       throw new ChatError('Wait for the active turn to finish before deleting this chat.');
     }
     this.db.transaction(() => {
+      this.db
+        .prepare('DELETE FROM chat_messages_fts WHERE rowid IN (SELECT id FROM chat_messages WHERE chat_id = ?)')
+        .run(id);
+      this.db.prepare('DELETE FROM chat_messages WHERE chat_id = ?').run(id);
       this.db.prepare('DELETE FROM chat_turns WHERE chat_id = ?').run(id);
       this.db.prepare('DELETE FROM chats WHERE id = ?').run(id);
     })();
@@ -978,7 +987,9 @@ export class ChatService {
     }
     if (event.type === 'artifact') {
       if (typeof event.path === 'string' && path.isAbsolute(event.path)) {
-        live.registeredOutputs.add(path.resolve(event.path));
+        const resolved = path.resolve(event.path);
+        live.registeredOutputs.add(resolved);
+        this.replyImages?.registerTurnOutput(live.turn.id, resolved);
         this.captureImages(live);
       }
       return;

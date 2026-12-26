@@ -238,6 +238,40 @@ function inspectJpeg(bytes: Buffer): ImageInspectResult {
   return { ok: true, mime: 'image/jpeg', width, height, bytes: bytes.length };
 }
 
+function parseWebpBitstreamDims(
+  fourCC: string,
+  bytes: Buffer,
+  dataStart: number,
+  chunkSize: number,
+): { ok: true; width: number; height: number } | { ok: false; error: ImageInspectResult } | null {
+  if (fourCC === 'VP8 ') {
+    if (chunkSize < 10) {
+      return { ok: false, error: { ok: false, status: 'invalid', reason: 'Truncated WebP VP8 frame.' } };
+    }
+    // Check VP8 keyframe start code (0x9D 0x01 0x2A).
+    if (bytes[dataStart + 3] !== 0x9d || bytes[dataStart + 4] !== 0x01 || bytes[dataStart + 5] !== 0x2a) {
+      return { ok: false, error: { ok: false, status: 'invalid', reason: 'Invalid WebP VP8 keyframe signature.' } };
+    }
+    const w = bytes.readUInt16LE(dataStart + 6) & 0x3fff;
+    const h = bytes.readUInt16LE(dataStart + 8) & 0x3fff;
+    const dimErr = checkDimensions(w, h);
+    if (dimErr) return { ok: false, error: dimErr };
+    return { ok: true, width: w, height: h };
+  }
+  if (fourCC === 'VP8L') {
+    if (chunkSize < 5 || bytes[dataStart] !== 0x2f) {
+      return { ok: false, error: { ok: false, status: 'invalid', reason: 'Invalid WebP VP8L lossless header.' } };
+    }
+    const bits = bytes.readUInt32LE(dataStart + 1);
+    const w = (bits & 0x3fff) + 1;
+    const h = ((bits >>> 14) & 0x3fff) + 1;
+    const dimErr = checkDimensions(w, h);
+    if (dimErr) return { ok: false, error: dimErr };
+    return { ok: true, width: w, height: h };
+  }
+  return null;
+}
+
 function inspectWebp(bytes: Buffer): ImageInspectResult {
   if (bytes.length < 20) return { ok: false, status: 'invalid', reason: 'Truncated WebP file.' };
   const riffSize = bytes.readUInt32LE(4);
@@ -249,6 +283,7 @@ function inspectWebp(bytes: Buffer): ImageInspectResult {
   let width = 0;
   let height = 0;
   let sawDimensions = false;
+  let sawVp8x = false;
   let sawImageData = false;
   const end = Math.min(bytes.length, 8 + riffSize);
 
@@ -261,36 +296,59 @@ function inspectWebp(bytes: Buffer): ImageInspectResult {
       return { ok: false, status: 'invalid', reason: 'Truncated WebP chunk.' };
     }
 
-    if (fourCC === 'VP8 ') {
-      if (chunkSize < 10) return { ok: false, status: 'invalid', reason: 'Truncated WebP VP8 frame.' };
-      // Check VP8 keyframe start code (0x9D 0x01 0x2A).
-      if (bytes[dataStart + 3] !== 0x9d || bytes[dataStart + 4] !== 0x01 || bytes[dataStart + 5] !== 0x2a) {
-        return { ok: false, status: 'invalid', reason: 'Invalid WebP VP8 keyframe signature.' };
-      }
+    const frame = parseWebpBitstreamDims(fourCC, bytes, dataStart, chunkSize);
+    if (frame) {
+      if (!frame.ok) return frame.error;
       if (!sawDimensions) {
-        width = bytes.readUInt16LE(dataStart + 6) & 0x3fff;
-        height = bytes.readUInt16LE(dataStart + 8) & 0x3fff;
+        width = frame.width;
+        height = frame.height;
         sawDimensions = true;
-      }
-      sawImageData = true;
-    } else if (fourCC === 'VP8L') {
-      if (chunkSize < 5 || bytes[dataStart] !== 0x2f) {
-        return { ok: false, status: 'invalid', reason: 'Invalid WebP VP8L lossless header.' };
-      }
-      if (!sawDimensions) {
-        const bits = bytes.readUInt32LE(dataStart + 1);
-        width = (bits & 0x3fff) + 1;
-        height = ((bits >>> 14) & 0x3fff) + 1;
-        sawDimensions = true;
+      } else if (sawVp8x && (frame.width !== width || frame.height !== height)) {
+        return { ok: false, status: 'invalid', reason: 'WebP frame dimensions do not match VP8X canvas.' };
       }
       sawImageData = true;
     } else if (fourCC === 'VP8X') {
       if (chunkSize < 10) return { ok: false, status: 'invalid', reason: 'Invalid WebP VP8X header.' };
-      width = 1 + (bytes[dataStart + 4]! | (bytes[dataStart + 5]! << 8) | (bytes[dataStart + 6]! << 16));
-      height = 1 + (bytes[dataStart + 7]! | (bytes[dataStart + 8]! << 8) | (bytes[dataStart + 9]! << 16));
+      const w = 1 + (bytes[dataStart + 4]! | (bytes[dataStart + 5]! << 8) | (bytes[dataStart + 6]! << 16));
+      const h = 1 + (bytes[dataStart + 7]! | (bytes[dataStart + 8]! << 8) | (bytes[dataStart + 9]! << 16));
+      const dimErr = checkDimensions(w, h);
+      if (dimErr) return dimErr;
+      width = w;
+      height = h;
       sawDimensions = true;
+      sawVp8x = true;
     } else if (fourCC === 'ANMF') {
-      if (chunkSize >= 16) sawImageData = true;
+      if (chunkSize < 16) return { ok: false, status: 'invalid', reason: 'Truncated WebP ANMF frame.' };
+      const frameX = (bytes[dataStart]! | (bytes[dataStart + 1]! << 8) | (bytes[dataStart + 2]! << 16)) * 2;
+      const frameY = (bytes[dataStart + 3]! | (bytes[dataStart + 4]! << 8) | (bytes[dataStart + 5]! << 16)) * 2;
+      const frameW = 1 + (bytes[dataStart + 6]! | (bytes[dataStart + 7]! << 8) | (bytes[dataStart + 8]! << 16));
+      const frameH = 1 + (bytes[dataStart + 9]! | (bytes[dataStart + 10]! << 8) | (bytes[dataStart + 11]! << 16));
+      const dimErr = checkDimensions(frameW, frameH);
+      if (dimErr) return dimErr;
+      if (sawVp8x && (frameX + frameW > width || frameY + frameH > height)) {
+        return { ok: false, status: 'invalid', reason: 'WebP ANMF frame exceeds VP8X canvas bounds.' };
+      }
+      let subOffset = dataStart + 16;
+      let sawSubBitstream = false;
+      while (subOffset + 8 <= dataEnd) {
+        const subCC = bytes.toString('ascii', subOffset, subOffset + 4);
+        const subSize = bytes.readUInt32LE(subOffset + 4);
+        const subDataStart = subOffset + 8;
+        const subDataEnd = subDataStart + subSize;
+        if (subDataEnd > dataEnd) {
+          return { ok: false, status: 'invalid', reason: 'Truncated WebP ANMF sub-chunk.' };
+        }
+        const subFrame = parseWebpBitstreamDims(subCC, bytes, subDataStart, subSize);
+        if (subFrame) {
+          if (!subFrame.ok) return subFrame.error;
+          if (subFrame.width !== frameW || subFrame.height !== frameH) {
+            return { ok: false, status: 'invalid', reason: 'WebP ANMF bitstream dimensions do not match frame header.' };
+          }
+          sawSubBitstream = true;
+        }
+        subOffset = subDataEnd + (subSize % 2);
+      }
+      if (sawSubBitstream) sawImageData = true;
     }
 
     // RIFF chunks are padded to even byte offsets.
@@ -303,6 +361,15 @@ function inspectWebp(bytes: Buffer): ImageInspectResult {
   const dimErr = checkDimensions(width, height);
   if (dimErr) return dimErr;
   return { ok: true, mime: 'image/webp', width, height, bytes: bytes.length };
+}
+
+export function matchesImageSignature(bytes: Buffer, mime: ReplyImageMime): boolean {
+  if (mime === 'image/png') return bytes.length >= 8 && bytes.subarray(0, 8).equals(PNG_SIG);
+  if (mime === 'image/jpeg') return bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff;
+  if (mime === 'image/webp') {
+    return bytes.length >= 12 && bytes.toString('ascii', 0, 4) === 'RIFF' && bytes.toString('ascii', 8, 12) === 'WEBP';
+  }
+  return false;
 }
 
 /**

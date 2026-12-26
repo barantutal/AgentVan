@@ -15,7 +15,7 @@ import {
 import type { DB } from '../db.ts';
 import type { ProjectCatalog } from '../projects.ts';
 import type { Store } from '../store.ts';
-import { extensionForMime, inspectImageBytes, sanitizeDownloadFilename } from './imageInspect.ts';
+import { extensionForMime, inspectImageBytes, matchesImageSignature, sanitizeDownloadFilename } from './imageInspect.ts';
 
 export class ReplyImageError extends Error {
   constructor(
@@ -124,8 +124,8 @@ function safeRealDir(raw: string | null | undefined): string | null {
   }
 }
 
-function readRegularImageFile(realPath: string):
-  | { ok: true; bytes: Buffer; mime: ReplyImageMime; width: number; height: number; byteLength: number }
+function readRawRegularFile(realPath: string):
+  | { ok: true; bytes: Buffer }
   | { ok: false; status: ReplyImageStatus; reason: string } {
   let fd: number;
   try {
@@ -177,21 +177,29 @@ function readRegularImageFile(realPath: string):
     }
 
     const bytes = chunks.length === 1 ? chunks[0]! : Buffer.concat(chunks, total);
-    const inspected = inspectImageBytes(bytes);
-    if (!inspected.ok) {
-      return { ok: false, status: inspected.status, reason: inspected.reason };
-    }
-    return {
-      ok: true,
-      bytes,
-      mime: inspected.mime,
-      width: inspected.width,
-      height: inspected.height,
-      byteLength: inspected.bytes,
-    };
+    return { ok: true, bytes };
   } finally {
     fs.closeSync(fd);
   }
+}
+
+function readRegularImageFile(realPath: string):
+  | { ok: true; bytes: Buffer; mime: ReplyImageMime; width: number; height: number; byteLength: number }
+  | { ok: false; status: ReplyImageStatus; reason: string } {
+  const raw = readRawRegularFile(realPath);
+  if (!raw.ok) return raw;
+  const inspected = inspectImageBytes(raw.bytes);
+  if (!inspected.ok) {
+    return { ok: false, status: inspected.status, reason: inspected.reason };
+  }
+  return {
+    ok: true,
+    bytes: raw.bytes,
+    mime: inspected.mime,
+    width: inspected.width,
+    height: inspected.height,
+    byteLength: inspected.bytes,
+  };
 }
 
 export class ReplyImageService {
@@ -205,6 +213,7 @@ export class ReplyImageService {
   private readonly store?: Store;
   private chats?: ChatAccessor;
   private readonly activeTurnDirs = new Map<string, string>();
+  private readonly activeTurnOutputs = new Map<string, Set<string>>();
 
   constructor(deps: ReplyImageServiceDeps) {
     this.db = deps.db;
@@ -271,9 +280,20 @@ export class ReplyImageService {
     return realDir;
   }
 
+  registerTurnOutput(turnId: string, filePath: string): void {
+    if (!path.isAbsolute(filePath)) return;
+    let set = this.activeTurnOutputs.get(turnId);
+    if (!set) {
+      set = new Set<string>();
+      this.activeTurnOutputs.set(turnId, set);
+    }
+    set.add(path.resolve(filePath));
+  }
+
   releaseTurnOutput(turnId: string): void {
     const dir = this.activeTurnDirs.get(turnId);
     this.activeTurnDirs.delete(turnId);
+    this.activeTurnOutputs.delete(turnId);
     if (!dir) return;
     const root = this.managedDir(this.turnOutputsRoot);
     if (!root || path.dirname(dir) !== root || !TURN_DIR_RE.test(path.basename(dir))) return;
@@ -282,6 +302,25 @@ export class ReplyImageService {
     } catch {
       // Startup recovery sweeps any remaining directories.
     }
+  }
+
+  /**
+   * Salvages any surviving turn-output screenshots and prunes partial streaming references
+   * for a turn that was interrupted by a daemon restart before `recover()` sweeps `turn-outputs/`.
+   */
+  reconcileInterruptedTurn(chat: ChatSummary, turn: ChatTurn): void {
+    let survivingTurnDir: string | undefined;
+    const safeId = turn.id.replace(/[^A-Za-z0-9_-]/g, '');
+    const root = this.managedDir(this.turnOutputsRoot);
+    if (root && safeId.length >= 6) {
+      const candidate = path.join(root, `turn-${safeId}`);
+      const stat = fs.lstatSync(candidate, { throwIfNoEntry: false });
+      if (stat && stat.isDirectory() && !stat.isSymbolicLink()) {
+        const real = safeRealDir(candidate);
+        if (real && path.dirname(real) === root) survivingTurnDir = real;
+      }
+    }
+    this.captureTurn(chat, turn, survivingTurnDir);
   }
 
   /** Removes abandoned per-turn output directories, stale staging files and orphan blobs on startup. */
@@ -442,9 +481,15 @@ export class ReplyImageService {
     if (!root) return null;
     const target = path.join(root, `${blob.digest}${blob.ext}`);
     if (!isInsideRoot(root, target)) return null;
-    const read = readRegularImageFile(target);
-    if (!read.ok || createHash('sha256').update(read.bytes).digest('hex') !== digest) return null;
-    return { bytes: read.bytes, mime: read.mime, width: read.width, height: read.height };
+    const read = readRawRegularFile(target);
+    if (
+      !read.ok ||
+      !matchesImageSignature(read.bytes, blob.mime) ||
+      createHash('sha256').update(read.bytes).digest('hex') !== digest
+    ) {
+      return null;
+    }
+    return { bytes: read.bytes, mime: blob.mime, width: blob.width, height: blob.height };
   }
 
   private resolveConversationRoots(scope: ReplyImageScope, conversationId: string): { primary: string; roots: string[] } | null {
@@ -683,6 +728,13 @@ export class ReplyImageService {
     };
   }
 
+  private mergeRegisteredOutputs(turnId: string, extra?: ReadonlySet<string>): ReadonlySet<string> | undefined {
+    const tracked = this.activeTurnOutputs.get(turnId);
+    if (!tracked?.size) return extra;
+    if (!extra?.size) return tracked;
+    return new Set([...tracked, ...extra]);
+  }
+
   /**
    * Eagerly captures authorized screenshots during an active turn as soon as links appear,
    * before temporary producer files can be deleted or overwritten.
@@ -695,6 +747,7 @@ export class ReplyImageService {
   ): void {
     const roots = this.resolveConversationRoots('chat', chat.id);
     if (!roots) return;
+    const mergedRegistered = this.mergeRegisteredOutputs(turn.id, registeredPaths);
     for (const item of turn.items) {
       if (item.kind !== 'assistant' || !item.text) continue;
       this.syncAssistantItem({
@@ -705,7 +758,7 @@ export class ReplyImageService {
         text: item.text,
         roots,
         turnOutputDir,
-        registeredPaths,
+        registeredPaths: mergedRegistered,
         snapshotAuthorized: true,
       });
     }
@@ -724,6 +777,7 @@ export class ReplyImageService {
   ): void {
     const roots = this.resolveConversationRoots('chat', chat.id);
     if (!roots) return;
+    const mergedRegistered = this.mergeRegisteredOutputs(turn.id, registeredPaths);
     const activeKeys = new Set<string>();
     for (const item of turn.items) {
       if (item.kind !== 'assistant' || !item.text) continue;
@@ -735,7 +789,7 @@ export class ReplyImageService {
         text: item.text,
         roots,
         turnOutputDir,
-        registeredPaths,
+        registeredPaths: mergedRegistered,
         snapshotAuthorized: true,
       });
       for (const row of rows) activeKeys.add(`${row.item_id}\0${row.href}`);
@@ -767,6 +821,7 @@ export class ReplyImageService {
     turnOutputDir?: string;
     registeredPaths?: ReadonlySet<string>;
     snapshotAuthorized?: boolean;
+    requireRoot?: string;
   }): ReplyImageRow[] {
     const candidates = parseReplyImageLinks(opts.text);
     if (!candidates.length) return [];
@@ -818,7 +873,13 @@ export class ReplyImageService {
       }
       // Once a turn has finished and released its private output directory, retain the
       // turn-time diagnosis (e.g. oversized, missing, invalid) rather than reclassifying as denied.
-      if (existing && existing.source_kind === 'turn-output' && !opts.turnOutputDir) {
+      if (existing && existing.source_kind === 'turn-output' && !opts.turnOutputDir && !opts.registeredPaths?.size) {
+        rows.push(existing);
+        continue;
+      }
+      // A restricted folder-grant viewer (e.g. paired phone in a nested folder) must neither
+      // touch disk outside its grant nor overwrite a broader project reference in SQLite.
+      if (opts.requireRoot && existing && !this.withinGrant(existing, opts.requireRoot)) {
         rows.push(existing);
         continue;
       }
@@ -930,8 +991,9 @@ export class ReplyImageService {
     const includeLocalPaths = !opts.requireRoot && (opts.includeLocalPaths ?? true);
     const roots = this.resolveConversationRoots('chat', chatId);
     if (!roots || !this.chats) throw new ReplyImageError(404, 'Chat unavailable.');
+    let realGrant: string | undefined;
     if (opts.requireRoot) {
-      const realGrant = safeRealDir(opts.requireRoot);
+      realGrant = safeRealDir(opts.requireRoot) ?? undefined;
       if (!realGrant || roots.primary !== realGrant) {
         throw new ReplyImageError(403, 'Chat folder is not authorized.');
       }
@@ -940,6 +1002,7 @@ export class ReplyImageService {
     const items: Record<string, ReplyImageRef[]> = {};
     for (const turn of opts.turns ?? this.chats.turns(chatId)) {
       const turnOutputDir = this.activeTurnDirs.get(turn.id);
+      const registeredPaths = this.activeTurnOutputs.get(turn.id);
       for (const item of turn.items) {
         if (item.kind !== 'assistant' || !item.text) continue;
         const rows = this.syncAssistantItem({
@@ -947,12 +1010,14 @@ export class ReplyImageService {
           conversationId: chatId,
           turnId: turn.id,
           itemId: item.id,
-          text: opts.requireRoot ? item.text.slice(0, 4000) : item.text,
-          roots: opts.requireRoot ? { primary: roots.primary, roots: [roots.primary] } : roots,
+          text: realGrant ? item.text.slice(0, 4000) : item.text,
+          roots: realGrant ? { primary: roots.primary, roots: [roots.primary] } : roots,
           turnOutputDir,
+          registeredPaths,
+          requireRoot: realGrant,
         });
         if (rows.length) {
-          items[item.id] = rows.map((row) => this.toRef(row, { includeLocalPaths, requireRoot: opts.requireRoot && roots.primary }));
+          items[item.id] = rows.map((row) => this.toRef(row, { includeLocalPaths, requireRoot: realGrant }));
         }
       }
     }
@@ -1098,8 +1163,11 @@ export class ReplyImageService {
       .get(opts.imageId, opts.scope, opts.conversationId);
 
     if (!row) throw new ReplyImageError(404, 'Image reference not found.');
-    if (row.can_import !== 1 && row.status === 'ready') {
+    if (row.status === 'ready') {
       throw new ReplyImageError(409, 'Image is already available.');
+    }
+    if (row.can_import !== 1) {
+      throw new ReplyImageError(403, 'This image reference cannot be imported.');
     }
 
     const inspected = inspectImageBytes(opts.bytes);
