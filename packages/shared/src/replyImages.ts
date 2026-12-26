@@ -1,3 +1,5 @@
+import { parseAssistantDirectives } from './directives.ts';
+
 export type ReplyImageMime = 'image/png' | 'image/jpeg' | 'image/webp';
 export type ReplyImageStatus = 'ready' | 'missing' | 'unsupported' | 'denied' | 'oversized' | 'invalid';
 export type ReplyImageScope = 'chat' | 'session';
@@ -63,6 +65,22 @@ const IMAGE_EXT_RE = /\.(?:png|jpe?g|webp)$/i;
 const REMOTE_OR_UNSAFE_SCHEME_RE = /^(?:https?|mailto|data|javascript|vbscript|blob|about):/i;
 const FENCE_OPEN_RE = /^[ \t]*(`{3,}|~{3,})/;
 
+function validateDecodedLocalImagePath(decoded: string): { path: string; filename: string } | null {
+  if (!decoded || /[\x00-\x1f\x7f\\]/.test(decoded)) return null;
+  // Keep line-numbered code links (e.g. file.png:42 or file.png:42:8) as code links, not images.
+  if (/:\d+(?::\d+)?$/.test(decoded)) return null;
+  // Reject non-local drive/scheme colons.
+  if (decoded.includes(':')) return null;
+  if (!IMAGE_EXT_RE.test(decoded)) return null;
+
+  const normalized = decoded.startsWith('./') ? decoded.slice(2) : decoded;
+  const segments = normalized.split('/').filter(Boolean);
+  const filename = segments.at(-1);
+  if (!filename || filename === '.' || filename === '..') return null;
+
+  return { path: normalized, filename };
+}
+
 /**
  * Checks whether a raw Markdown link destination refers to a local PNG/JPEG/WebP image candidate.
  * Leaves HTTP(S), data:, javascript:, remote file:// hosts, and line-anchored code links untouched.
@@ -91,19 +109,15 @@ export function parseLocalImageHref(rawHref: string): { path: string; filename: 
     return null;
   }
 
-  if (!decoded || /[\x00-\x1f\x7f\\]/.test(decoded)) return null;
-  // Keep line-numbered code links (e.g. file.png:42 or file.png:42:8) as code links, not images.
-  if (/:\d+(?::\d+)?$/.test(decoded)) return null;
-  // Reject non-local drive/scheme colons.
-  if (decoded.includes(':')) return null;
-  if (!IMAGE_EXT_RE.test(decoded)) return null;
+  return validateDecodedLocalImagePath(decoded);
+}
 
-  const normalized = decoded.startsWith('./') ? decoded.slice(2) : decoded;
-  const segments = normalized.split('/').filter(Boolean);
-  const filename = segments.at(-1);
-  if (!filename || filename === '.' || filename === '..') return null;
-
-  return { path: normalized, filename };
+function parseLocalImageDirectivePath(rawPath: string): { path: string; filename: string } | null {
+  const trimmed = rawPath.trim();
+  if (!trimmed) return null;
+  if (REMOTE_OR_UNSAFE_SCHEME_RE.test(trimmed)) return null;
+  if (trimmed.startsWith('//') || /^file:/i.test(trimmed)) return null;
+  return validateDecodedLocalImagePath(trimmed);
 }
 
 function isEscaped(source: string, index: number): boolean {
@@ -236,8 +250,12 @@ export function parseReplyImageLinks(
   maxResults: number = REPLY_IMAGE_LIMITS.maxPerMessage,
   onPendingLink?: (start: number) => void,
 ): ReplyImageCandidate[] {
-  if (!source || maxResults <= 0 || (!onPendingLink && !source.includes(']('))) return [];
+  if (!source || maxResults <= 0 || (!onPendingLink && !source.includes('](') && !source.includes(':codex-'))) return [];
   const results: ReplyImageCandidate[] = [];
+  let pendingStart: number | undefined;
+  const markPending = (start: number) => {
+    if (pendingStart === undefined || start < pendingStart) pendingStart = start;
+  };
   const fences = fencedCodeRanges(source);
   let fenceIdx = 0;
   let i = 0;
@@ -300,7 +318,7 @@ export function parseReplyImageLinks(
       // An absolute path can also be the label, before the destination arrives.
       if (onPendingLink && (j === source.length || closeBracket === source.length - 1) &&
           /^\s*(?:\/|file:|%2f)/i.test(source.slice(bracketStart + 1))) {
-        onPendingLink(i);
+        markPending(i);
         break;
       }
       if (closeBracket !== -1 && source[closeBracket + 1] === '(') {
@@ -310,7 +328,7 @@ export function parseReplyImageLinks(
           const dest = parseLinkDestination(source, closeBracket + 1);
           if (dest === 'pending') {
             if (onPendingLink) {
-              onPendingLink(i);
+              markPending(i);
               break;
             }
           } else if (dest) {
@@ -325,7 +343,6 @@ export function parseReplyImageLinks(
                 start: i,
                 end: dest.closeParen + 1,
               });
-              if (results.length >= maxResults) break;
             }
             i = dest.closeParen + 1;
             continue;
@@ -337,5 +354,27 @@ export function parseReplyImageLinks(
     i++;
   }
 
-  return results;
+  // Also extract local image citations from Codex directives (e.g. `:codex-file-citation{path="chart.png" purpose="output"}`).
+  if (source.includes(':')) {
+    const directives = parseAssistantDirectives(source, onPendingLink ? markPending : undefined);
+    for (const directive of directives) {
+      if (directive.kind !== 'file-citation' || directive.line !== undefined || directive.endLine !== undefined) continue;
+      if (results.some((r) => directive.start < r.end && directive.end > r.start)) continue;
+      const parsed = parseLocalImageDirectivePath(directive.path);
+      if (!parsed) continue;
+      results.push({
+        syntax: 'link',
+        caption: directive.label ?? '',
+        href: directive.path,
+        path: parsed.path,
+        filename: parsed.filename,
+        start: directive.start,
+        end: directive.end,
+      });
+    }
+  }
+
+  if (results.length > 1) results.sort((a, b) => a.start - b.start);
+  if (pendingStart !== undefined) onPendingLink?.(pendingStart);
+  return results.slice(0, maxResults);
 }

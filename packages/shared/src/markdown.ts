@@ -10,7 +10,8 @@ export type MarkdownBlock =
   | { kind: 'quote'; text: string }
   | { kind: 'rule' }
   | { kind: 'list'; items: Array<{ depth: number; marker: string | null; text: string }> }
-  | { kind: 'table'; head: string[]; rows: string[][] };
+  | { kind: 'table'; head: string[]; rows: string[][] }
+  | { kind: 'plan'; blocks: MarkdownBlock[] };
 
 export interface MarkdownListItemSpan {
   depth: number;
@@ -27,7 +28,8 @@ export type MarkdownBlockSpan =
   | { kind: 'quote'; text: string; start: number; end: number }
   | { kind: 'rule'; start: number; end: number }
   | { kind: 'list'; items: MarkdownListItemSpan[]; start: number; end: number }
-  | { kind: 'table'; head: string[]; rows: string[][]; start: number; end: number };
+  | { kind: 'table'; head: string[]; rows: string[][]; start: number; end: number }
+  | { kind: 'plan'; text: string; closed: boolean; start: number; end: number };
 
 export const MD_FENCE = /^\s*(```|~~~)\s*([\w+-]*)/;
 export const MD_HEADING = /^\s{0,3}(#{1,6})\s+(.*?)\s*#*\s*$/;
@@ -35,9 +37,11 @@ export const MD_RULE = /^\s{0,3}([-*_])(\s*\1){2,}\s*$/;
 export const MD_LIST_ITEM = /^(\s*)([-*+]|\d{1,3}[.)])\s+(.*)$/;
 export const MD_QUOTE = /^\s{0,3}>\s?(.*)$/;
 export const MD_TABLE_SEP = /^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)*\|?\s*$/;
+export const MD_PLAN_OPEN = /^\s*<proposed_plan>\s*$/;
+export const MD_PLAN_CLOSE = /^\s*<\/proposed_plan>\s*$/;
 
 export const MD_INLINE =
-  /(`[^`\n]+`|\*\*[^*\n]+?\*\*|__[^_\n]+?__|\*[^*\s][^*\n]*?\*|\[\[[^\]\n]+\]\]|!?\[[^\]\n]*\]\((?:[^()\s]|\([^()\s]*\))+\))/g;
+  /(`[^`\n]+`|\*\*[^*\n]+?\*\*|__[^_\n]+?__|\*[^*\s][^*\n]*?\*|\[\[[^\]\n]+\]\]|!?\[[^\]\n]*\]\((?:<[^>\n]+>|(?:[^()\s]|\([^()\s]*\))+)(?:\s+(?:"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'))?\))/g;
 
 interface SourceLine {
   start: number;
@@ -75,6 +79,7 @@ const parseCells = (line: string) =>
 
 const startsBlock = (line: string, next: string | undefined) =>
   MD_FENCE.test(line) ||
+  MD_PLAN_OPEN.test(line) ||
   MD_HEADING.test(line) ||
   MD_RULE.test(line) ||
   MD_LIST_ITEM.test(line) ||
@@ -85,7 +90,7 @@ const startsBlock = (line: string, next: string | undefined) =>
  * Parses Markdown into blocks with exact character offsets `[start, end)` in
  * `source`, preserving LF/CRLF spans and tracking whether code fences are closed.
  */
-export function parseMarkdownBlocks(source: string): MarkdownBlockSpan[] {
+export function parseMarkdownBlocks(source: string, allowPlan = true): MarkdownBlockSpan[] {
   const lines = splitLinesWithSpans(source);
   const blocks: MarkdownBlockSpan[] = [];
   let i = 0;
@@ -95,6 +100,34 @@ export function parseMarkdownBlocks(source: string): MarkdownBlockSpan[] {
     const line = lineObj.text;
     if (line.trim() === '') {
       i++;
+      continue;
+    }
+
+    if (allowPlan && MD_PLAN_OPEN.test(line)) {
+      const start = lineObj.start;
+      const body: string[] = [];
+      let end = lineObj.end;
+      let innerFence: string | null = null;
+      i++;
+      while (i < lines.length) {
+        const current = lines[i]!;
+        if (innerFence) {
+          if (current.text.trim().startsWith(innerFence)) innerFence = null;
+        } else {
+          if (MD_PLAN_CLOSE.test(current.text)) break;
+          const fenceMatch = MD_FENCE.exec(current.text);
+          if (fenceMatch) innerFence = fenceMatch[1]!;
+        }
+        body.push(current.text);
+        end = current.end;
+        i++;
+      }
+      const closed = i < lines.length && MD_PLAN_CLOSE.test(lines[i]!.text);
+      if (closed) {
+        end = lines[i]!.end;
+        i++;
+      }
+      blocks.push({ kind: 'plan', text: body.join('\n'), closed, start, end });
       continue;
     }
 
@@ -225,8 +258,8 @@ export function parseMarkdownBlocks(source: string): MarkdownBlockSpan[] {
 /**
  * Parses Markdown into rendering blocks matching the web Markdown renderer.
  */
-export function parseBlocks(source: string): MarkdownBlock[] {
-  return parseMarkdownBlocks(source).map((block): MarkdownBlock => {
+export function parseBlocks(source: string, allowPlan = true): MarkdownBlock[] {
+  return parseMarkdownBlocks(source, allowPlan).map((block): MarkdownBlock => {
     switch (block.kind) {
       case 'heading':
         return { kind: 'heading', text: block.text };
@@ -245,6 +278,8 @@ export function parseBlocks(source: string): MarkdownBlock[] {
         };
       case 'table':
         return { kind: 'table', head: block.head, rows: block.rows };
+      case 'plan':
+        return { kind: 'plan', blocks: parseBlocks(block.text, false) };
     }
   });
 }

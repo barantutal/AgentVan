@@ -158,6 +158,7 @@ export interface ProjectDTO {
 }
 
 export * from './chat.ts';
+export * from './directives.ts';
 export * from './handoffPolicy.ts';
 export * from './markdown.ts';
 export * from './search.ts';

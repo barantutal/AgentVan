@@ -5,7 +5,7 @@ import type { HandoffGit } from '@agentvan/shared';
 import { PassThrough } from 'node:stream';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import type { TaskDeps } from './tasks.ts';
-import { isHandoffMode, MODEL_CHOICES, parseReplyImageLinks, phoneChatText, type ChatAttachment, type ChatRequest, type ChatSummary, type ChatTurn, type PhoneChat,
+import { isHandoffMode, MODEL_CHOICES, parseReplyImageLinks, phoneChatText, sanitizeDirectivesForRemote, type ChatAttachment, type ChatRequest, type ChatSummary, type ChatTurn, type PhoneChat,
   type ChatAnswer, type PhoneChatRequest, type PhoneChatOptions, type PhoneChatPage, type ReplyImageRef } from '@agentvan/shared';
 import { ChatError, type ChatService } from '../chat/service.ts';
 import { ReplyImageError, type ReplyImageService } from '../chat/replyImages.ts';
@@ -36,7 +36,7 @@ function escapeLinkLabel(raw: string): string {
   return raw.replace(/([[\]\\])/g, '\\$1');
 }
 
-function sharedReply(text: string, refs?: ReplyImageRef[]) {
+function sharedReply(text: string, refs?: ReplyImageRef[], projectPath?: string) {
   const images: ReplyImageRef[] = [];
   const byHref = new Map(refs?.map(ref => [ref.href, ref]));
   const assignedHrefs = new Map<string, string>();
@@ -64,7 +64,10 @@ function sharedReply(text: string, refs?: ReplyImageRef[]) {
     }
     cursor = link.end;
   }
-  return { text: visible + text.slice(cursor, visibleEnd), images };
+  return {
+    text: sanitizeDirectivesForRemote(visible + text.slice(cursor, visibleEnd), projectPath),
+    images,
+  };
 }
 
 // Keep tool details on desktop. A phone sees answer history only for its own current grant.
@@ -73,6 +76,7 @@ function messagesFor(
   turn: ChatTurn,
   grant: string,
   imagesByItem?: Record<string, ReplyImageRef[]>,
+  projectPath?: string,
 ): PhoneChatPage['messages'] {
   const messages: PhoneChatPage['messages'] = [];
   const activity: string[] = [];
@@ -95,7 +99,7 @@ function messagesFor(
     } else {
       const raw = item.text.slice(0, 4000);
       const { text, images } = item.kind === 'assistant'
-        ? sharedReply(raw, imagesByItem?.[item.id])
+        ? sharedReply(raw, imagesByItem?.[item.id], projectPath)
         : { text: raw, images: [] };
       messages.push({
         kind: item.kind,
@@ -308,7 +312,7 @@ export function chatRoutes(api: FastifyInstance, chats: ChatService | undefined,
       // Apply the same visibility and truncation as history, excluding question answers and tools.
       const draft = chats.machineHandoff(
         current.chat.id,
-        turn => messagesFor({ ...turn, items: turn.items.filter(item => item.kind !== 'marker') }, grant),
+        turn => messagesFor({ ...turn, items: turn.items.filter(item => item.kind !== 'marker') }, grant, undefined, current.grant.path),
         { mode },
       );
       return { ...draft, grant };
@@ -327,7 +331,7 @@ export function chatRoutes(api: FastifyInstance, chats: ChatService | undefined,
       return reply.code(400).send({ error: 'Invalid cursor.' });
     const page = chats.page(chat.id, before ? +before : undefined);
     const imagesByItem = sharedImages(chat.id, current.grant.path, page.turns);
-    const messages = page.turns.flatMap(turn => messagesFor(turn, current.grant.id, imagesByItem));
+    const messages = page.turns.flatMap(turn => messagesFor(turn, current.grant.id, imagesByItem, current.grant.path));
     const pending = !before && control === 'decide' ? chats.pending(chat.id) : undefined;
     const visible = pending && inProject(chat.cwd, pending) ? { ...pending } : undefined;
     if (visible) delete visible.projectRule;
@@ -383,7 +387,7 @@ export function chatRoutes(api: FastifyInstance, chats: ChatService | undefined,
         }
         const done = latest.status !== 'working';
         const imagesByItem = sharedImages(chat.id, grant.path, [turn]);
-        stream.write('data: ' + JSON.stringify({ messages: messagesFor(turn, grant.id, imagesByItem), done }) + '\n\n');
+        stream.write('data: ' + JSON.stringify({ messages: messagesFor(turn, grant.id, imagesByItem, grant.path), done }) + '\n\n');
         if (done) stream.end();
       };
       if (latest.status !== 'working') {
