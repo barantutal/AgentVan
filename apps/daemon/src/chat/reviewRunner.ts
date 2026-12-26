@@ -147,6 +147,7 @@ function acpReviewCli(
         signal?.removeEventListener('abort', abort);
         if (failed || signal?.aborted) runtime?.interrupt();
         runtime?.close();
+        await runtime?.closed;
       }
     },
   };

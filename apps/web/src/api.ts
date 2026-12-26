@@ -273,6 +273,9 @@ export const api = {
   agents: () => request<AgentStatusDTO[]>('/api/agents'),
   agentModels: (agent: string) => request<AgentModelChoice[]>(`/api/agents/${encodeURIComponent(agent)}/models`),
   state: () => request<StateSnapshot>('/api/state'),
+  stopPreview: () => request<{ revision: string; items: import('@agentvan/shared').StopItem[] }>('/api/emergency-stop'),
+  emergencyStop: (revision: string) =>
+    request<import('@agentvan/shared').LaunchLockState>('/api/emergency-stop', { method: 'POST', body: { revision } }),
   changeLaunchLock: (locked: boolean, revision: string) =>
     request<import('@agentvan/shared').LaunchLockState>('/api/launch-lock', { method: 'POST', body: { locked, revision } }),
   agentEvents: (cursor?: AgentCursor) => request<AgentEventPage>(cursor

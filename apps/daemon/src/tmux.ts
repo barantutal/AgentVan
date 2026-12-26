@@ -199,6 +199,18 @@ export class Tmux {
     await this.exec(['send-keys', '-t', pane, key]);
   }
 
+  /** Compare the marker and exact session name inside the same tmux command queue.
+   * Never target a name supplied by a browser or fall back to a prefix match. */
+  async stopAgentSession(id: string): Promise<'unsupported' | 'stopped' | 'failed'> {
+    if (!/^t[a-f0-9]{8}$/.test(id)) return 'unsupported';
+    if (!(await this.listSessions())?.includes(id)) return 'stopped';
+    const condition = `#{&&:#{==:#{session_name},${id}},#{==:#{AGENTVAN_TERMINAL_ID},${id}}}`;
+    const { stdout } = await this.exec(['if-shell', '-F', '-t', '=' + id + ':', condition,
+      'kill-session -t =' + id, 'display-message -p unowned']);
+    if (stdout.trim() === 'unowned') return 'unsupported';
+    return (await this.listSessions())?.includes(id) ? 'failed' : 'stopped';
+  }
+
   async killSession(id: string): Promise<void> {
     try {
       await this.exec(['kill-session', '-t', `=${id}`]);

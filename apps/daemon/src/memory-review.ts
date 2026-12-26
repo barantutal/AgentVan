@@ -201,6 +201,7 @@ export class MemoryReviews {
         this.changed();
       }).catch(() => console.error('[memory] Failed to save review status.'));
     this.task = { id: run.id, controller, done };
+    this.gate?.track('memory', 'Memory review', controller, done);
     return run;
   }
 

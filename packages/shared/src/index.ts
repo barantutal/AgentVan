@@ -165,7 +165,24 @@ export * from './search.ts';
 export * from './textSelect.ts';
 import type { ChatAgent, ChatFileInfo, ChatGlobalDefaults, ChatGlobalDefaultsPatch, PhoneChatRequest, ChatSummary } from './chat.ts';
 
+export type StopKind = 'chat' | 'terminal' | 'run' | 'delivery' | 'summary' | 'review' | 'memory' | 'shell' | 'external';
+export type StopOutcome = 'pending' | 'stopped' | 'completed' | 'unsupported' | 'failed' | 'unverified' | 'inspect';
+export interface StopItem {
+  id: string;
+  kind: StopKind;
+  label: string;
+  outcome: StopOutcome;
+}
+export interface StopReport {
+  id: string;
+  startedAt: number;
+  stopping: boolean;
+  items: StopItem[];
+}
+
 export interface LaunchLockState {
+  emergencyEnabled?: boolean;
+  report?: StopReport;
   locked: boolean;
   revision: string;
   persisted: boolean;

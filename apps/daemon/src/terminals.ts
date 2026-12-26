@@ -47,6 +47,7 @@ function validLoad(raw: unknown): LoadSelection {
 /** Lifecycle of terminals (tmux sessions). */
 export class TerminalManager {
   private readonly starting = new Set<string>();
+  private readonly launching = new Map<string, Promise<void>>();
   private reconciling: Promise<Set<string>> | null = null;
   /** Consecutive listings that found no tmux server */
   private serverMissing = 0;
@@ -57,7 +58,27 @@ export class TerminalManager {
     private readonly sessions: SessionService,
     private readonly adapters: Map<string, AgentAdapter>,
     private readonly gate?: import('./launch-gate.ts').LaunchGate,
-  ) {}
+  ) {
+    gate?.register(() => this.store.listTerminals({ openOnly: true }).map(t => {
+      const id = 'terminal:' + t.id;
+      if (isShellTerminal(t)) return { id, kind: 'shell', label: t.id };
+      return {
+        id, kind: 'terminal', label: t.agentKind + ' · ' + t.id,
+        stop: async () => {
+          await this.launching.get(t.id);
+          const current = this.store.getTerminal(t.id);
+          if (!current || current.createdAt !== t.createdAt || current.agentKind !== t.agentKind) return 'unsupported';
+          const session = current.currentSessionId && this.store.getSession(current.currentSessionId);
+          if (session && (session.origin !== 'panel' || session.terminalId !== t.id || session.agentKind !== t.agentKind)) {
+            return 'unsupported';
+          }
+          const result = await this.tmux.stopAgentSession(t.id);
+          if (result === 'stopped' && !current.closedAt) this.sessions.terminalClosed(t.id);
+          return result;
+        },
+      };
+    }));
+  }
 
   async create(req: LaunchRequest, stillAllowed?: () => boolean): Promise<LaunchResponse> {
     const agentKind = req.agentKind ?? 'claude-code';
@@ -233,12 +254,15 @@ export class TerminalManager {
         sessionId, terminalId, agentKind: terminal.agentKind, cwd, resumed: Boolean(o.resume),
         restoreCreatedAt: o.restoring ? terminal.createdAt : undefined,
       });
-      await this.tmux.newSession({
+      const launching = this.tmux.newSession({
         id: terminalId,
         cwd,
         shellCommand,
         env: { ...spec.env, AGENTVAN_TERMINAL_ID: terminalId },
       });
+      this.launching.set(terminalId, launching);
+      try { await launching; }
+      finally { this.launching.delete(terminalId); }
     } catch (err) {
       this.sessions.terminalClosed(terminalId);
       throw err;

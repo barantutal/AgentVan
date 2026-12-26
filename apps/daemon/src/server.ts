@@ -280,6 +280,19 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
   });
 
   app.get('/api/state', async () => snapshot());
+  app.get('/api/emergency-stop', async (_req, reply) => {
+    reply.header('Cache-Control', 'no-store');
+    if (!gate?.emergencyEnabled) return reply.code(404).send({ error: 'Unavailable.' });
+    return { revision: gate.snapshot().revision, items: gate.preview() };
+  });
+  app.post<{ Body: { revision: string } }>('/api/emergency-stop', async (req, reply) => {
+    if (!gate?.emergencyEnabled) return reply.code(404).send({ error: 'Unavailable.' });
+    if (typeof req.body?.revision !== 'string' || Object.keys(req.body).length !== 1) {
+      return reply.code(400).send({ error: 'Expected only the current lock revision.' });
+    }
+    try { return gate.emergencyStop(req.body.revision); }
+    catch (error) { return reply.code(409).send({ error: (error as Error).message }); }
+  });
   app.post<{ Body: { locked: boolean; revision: string } }>('/api/launch-lock', async (req, reply) => {
     if (!gate) return reply.code(404).send({ error: 'Unavailable.' });
     if (typeof req.body?.locked !== 'boolean' || typeof req.body.revision !== 'string') {

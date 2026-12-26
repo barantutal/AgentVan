@@ -606,6 +606,7 @@ export function geminiChat(opts: GeminiChatOptions | string): ChatProvider {
     rpc.start();
 
     return {
+      closed: new Promise<void>(resolve => child.once('close', () => resolve())),
       interrupt: rpc.interrupt,
       close() {
         if (closed) return;

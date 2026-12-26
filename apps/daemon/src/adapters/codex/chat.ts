@@ -500,6 +500,7 @@ export function codexChat(bin: string): ChatProvider {
     });
     rpc.start();
     return {
+      closed: new Promise<void>(resolve => child.once('close', () => resolve())),
       interrupt: rpc.interrupt,
       steer: rpc.steer,
       close() {

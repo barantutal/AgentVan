@@ -978,6 +978,7 @@ export function antigravityChat(bin: string): ChatProvider {
     return {
       canSteer: rpc.canSteer,
       steer: (messageId, steerText) => rpc.steer(messageId, steerText),
+      closed: new Promise<void>(resolve => child.once('close', () => resolve())),
       interrupt: rpc.interrupt,
       close() {
         closed = true;

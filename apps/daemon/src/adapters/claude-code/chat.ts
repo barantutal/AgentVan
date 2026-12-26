@@ -700,6 +700,7 @@ export function claudeChat(bin: string): ChatProvider {
     });
     rpc.start();
     return {
+      closed: new Promise<void>(resolve => child.once('close', () => resolve())),
       interrupt: rpc.interrupt,
       close() {
         closed = true;

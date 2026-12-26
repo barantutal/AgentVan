@@ -319,7 +319,7 @@ export function SettingsDialog({ tab }: { tab: SettingsTab }) {
             <section aria-label="Agent launches" className="rounded-lg border border-border bg-bg/60 px-3 py-2.5">
               <div className="flex items-center justify-between gap-3">
                 <h3 className="text-[13px] font-semibold">{launchLock.locked ? 'Agent launches locked' : 'Agent launches'}</h3>
-                <button type="button" disabled={!connected || lockBusy} onClick={() => void toggleLaunchLock()}
+                <button type="button" disabled={!connected || lockBusy || launchLock.report?.stopping} onClick={() => void toggleLaunchLock()}
                   className="shrink-0 rounded-md border border-border bg-raised px-3 py-1.5 text-xs font-medium text-text hover:bg-hover disabled:opacity-50">
                   {launchLock.locked ? 'Unlock launches' : 'Lock launches'}
                 </button>

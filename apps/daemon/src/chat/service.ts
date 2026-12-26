@@ -34,6 +34,8 @@ import { expandHome } from '../util.ts';
 
 export class ChatError extends Error {}
 export interface ChatRuntime {
+  /** Resolves on the managed child's close event, not a protocol reply. */
+  closed?: Promise<void>;
   canSteer?(): boolean;
   steer?(messageId: string, text: string): Promise<void>;
   interrupt(): void;
@@ -240,6 +242,24 @@ export class ChatService {
     private gate?: import('../launch-gate.ts').LaunchGate,
   ) {
     if (agentEvents) this.onActivity(event => agentEvents.chat(event));
+    gate?.register(() => [...this.live.values()].map(live => {
+      const { id, agent, turnId } = live.chat;
+      const closed = live.runtime?.closed;
+      return {
+        id: 'chat:' + id + ':' + turnId, kind: 'chat', label: agent + ' · ' + id.slice(0, 8),
+        stop: async () => {
+          if (this.live.get(id) === live && live.chat.status !== 'stopping') {
+            this.command({ action: 'stop', id, turnId });
+          }
+          if (!closed) return 'unverified';
+          await closed;
+          const saved = this.get(id);
+          if (this.live.get(id) === live || saved.turnId !== turnId) return 'unverified';
+          if (saved.status === 'ready') return 'completed';
+          return saved.status === 'stopped' || saved.status === 'error' ? 'stopped' : 'unverified';
+        },
+      };
+    }));
     gate?.onLock(() => {
       for (const live of this.live.values()) {
         live.holdQueue = true;

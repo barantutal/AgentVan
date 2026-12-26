@@ -548,7 +548,8 @@ export class ChatReviewService implements ChatReviewHooks {
     }, job.source && this.timeoutMs === REVIEW_TIMEOUT_MS ? 300_000 : this.timeoutMs);
     timer.unref?.();
 
-    void this.executeJob(job, active, timer);
+    const done = this.executeJob(job, active, timer);
+    this.gate?.track('review', 'Chat review · ' + job.chatId.slice(0, 8), controller, done);
   }
 
   private async executeJob(

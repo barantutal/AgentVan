@@ -342,13 +342,14 @@ function runProcess(
       opts.signal?.removeEventListener('abort', onAbort);
       fn();
     };
+    let cancellation: SummarizerError | undefined;
     const timer = setTimeout(() => {
+      cancellation = new SummarizerError('The model call timed out.');
       child.kill('SIGKILL');
-      finish(() => reject(new SummarizerError('The model call timed out.')));
     }, opts.timeoutMs ?? TIMEOUT_MS);
     const onAbort = () => {
+      cancellation = new SummarizerError('The model call was cancelled.');
       child.kill('SIGKILL');
-      finish(() => reject(new SummarizerError('The model call was cancelled.')));
     };
     opts.signal?.addEventListener('abort', onAbort);
 
@@ -358,9 +359,9 @@ function runProcess(
     child.stderr.on('data', (d: Buffer) => {
       stderr += d.toString('utf8');
     });
-    child.on('error', (err) => finish(() => reject(new SummarizerError(`Could not run ${opts.label}: ${err.message}`))));
+    child.on('error', (err) => { cancellation ??= new SummarizerError(`Could not run ${opts.label}: ${err.message}`); });
     child.on('close', (code) => {
-      finish(() => resolve({ stdout, stderr, code }));
+      finish(() => cancellation ? reject(cancellation) : resolve({ stdout, stderr, code }));
     });
     child.stdin.on('error', () => {
       // If the process exited early, the write error is reported via `close`.
@@ -700,7 +701,10 @@ export class MultiCliRunner implements LlmRunner {
     });
     const effort = provider === 'claude-code' || provider === 'codex' ? request.effort : undefined;
     this.options.gate?.check();
-    const result = await runner.run({ ...request, model, effort });
+    const controller = new AbortController();
+    const signal = request.signal ? AbortSignal.any([request.signal, controller.signal]) : controller.signal;
+    const done = runner.run({ ...request, model, effort, signal });
+    const result = await (this.options.gate?.track('summary', provider, controller, done) ?? done);
     const actualModel = provider === 'claude-code' ? (model ?? this.options.claudeDefaultModel) : `${provider}:${model ?? 'default'}`;
     return { ...result, model: actualModel };
   }

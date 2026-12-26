@@ -199,7 +199,7 @@ export class Orchestrator {
   private steeredTasks = new Map<string, Set<string>>();
   private progressTimers = new Map<string, NodeJS.Timeout>();
   private liveRuns = new Map<string, InternalRun>();
-  private pending = new Set<Promise<void>>();
+  private pending = new Map<string, Promise<void>>();
   private delivering = new Set<string>();
 
   constructor(
@@ -217,6 +217,23 @@ export class Orchestrator {
         if (run.pendingDecision && !this.active.has(run.id)) this.save(this.get(run.id) as InternalRun);
       }
     });
+    gate?.register(() => [...this.active].map(([id, controller]) => {
+      const run = this.liveRuns.get(id)!;
+      const delivering = run.phase === 'applying';
+      const done = this.pending.get(id);
+      return {
+        id: 'run:' + id, label: run.leader + ' · ' + id.slice(0, 8), kind: delivering ? 'delivery' : 'run',
+        stop: async () => {
+          if (!delivering) controller.abort();
+          await done;
+          if (this.active.has(id) || this.taskControllers.has(id)) return 'unverified';
+          const saved = this.get(id);
+          if (saved.phase === 'done') return 'completed';
+          if (delivering || saved.deliveryPending) return 'inspect';
+          return saved.phase === 'paused' ? 'stopped' : 'unverified';
+        },
+      };
+    }));
   }
 
   private notify(r: InternalRun) {
@@ -527,10 +544,10 @@ export class Orchestrator {
         this.taskControllers.delete(r.id);
         this.steeredTasks.delete(r.id);
         this.liveRuns.delete(r.id);
-        this.pending.delete(job);
+        this.pending.delete(r.id);
         if (this.db.open) this.save(r);
       });
-    this.pending.add(job);
+    this.pending.set(r.id, job);
     return structuredClone(r);
   }
 
@@ -1457,6 +1474,6 @@ export class Orchestrator {
   async stop() {
     for (const id of this.progressTimers.keys()) this.clearProgressTimer(id);
     for (const controller of this.active.values()) controller.abort();
-    await Promise.allSettled(this.pending);
+    await Promise.allSettled(this.pending.values());
   }
 }

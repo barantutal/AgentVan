@@ -67,7 +67,11 @@ async function main() {
 
   const db = openDb(config.dbPath);
   const store = new Store(db);
-  const gate = new LaunchGate(db, state => store.emit('change', { type: 'launch-lock', state }));
+  const gate = new LaunchGate(db, state => store.emit('change', { type: 'launch-lock', state }),
+    process.env.AGENTVAN_EMERGENCY_STOP === '1');
+  gate.register(() => store.listSessions()
+    .filter(row => row.origin === 'external' && !row.terminalId && row.status !== 'ended')
+    .map(row => ({ kind: 'external', id: 'external:' + row.id, label: row.agentKind })));
   const settings = new Settings(db, process.env, undefined, {
     summaryModel: config.summaries.model === 'haiku' ? '' : config.summaries.model,
   });
