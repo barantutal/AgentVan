@@ -373,6 +373,10 @@ const MIGRATIONS: (string | ((db: DB) => void))[] = [
   CREATE INDEX IF NOT EXISTS reply_images_conv ON reply_images (scope, conversation_id);
   CREATE INDEX IF NOT EXISTS reply_images_blob ON reply_images (blob_digest);
   `,
+  `CREATE TABLE IF NOT EXISTS chat_upload_receipts (
+    turn_id TEXT PRIMARY KEY REFERENCES chat_turns(id) ON DELETE CASCADE,
+    digest TEXT NOT NULL
+  );`,
 ];
 
 // Only index fields visible on the summary card. A damaged cache entry must not prevent startup.
@@ -398,7 +402,11 @@ export function openDb(file: string): DB {
   // when upgrading that layout so session queries can rely on repo_root.
   const reviewPreview = current === 23 &&
     !db.prepare("SELECT 1 FROM pragma_table_info('sessions') WHERE name = 'repo_root'").get();
-  for (let v = reviewPreview ? 22 : current; v < MIGRATIONS.length; v += 1) {
+  // Early upload builds used v21 for receipts instead of session history.
+  const uploadPreview = current === 21 &&
+    !db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'chat_previous_sessions'").get();
+  const start = uploadPreview ? 20 : reviewPreview ? 22 : current;
+  for (let v = start; v < MIGRATIONS.length; v += 1) {
     const sql = MIGRATIONS[v];
     if (!sql) continue;
     db.transaction(() => {

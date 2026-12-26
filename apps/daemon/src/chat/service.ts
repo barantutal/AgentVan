@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -25,7 +25,7 @@ import { checkout, fileDiff } from './changes.ts';
 import { exportGit } from './handoffGit.ts';
 import { buildHandoffPackage, handoffPrompt, machinePrompt, workspaceStatus, type HandoffSummaryExtras } from '../handoff.ts';
 import { prepareAttachments, AttachmentError, type ChatImage } from './attachments.ts';
-import { ChatUploads, UploadError, type UploadTarget } from './uploads.ts';
+import { ChatUploads, formatClaimedUploadsPrompt, UploadError, type ClaimedUploads, type UploadTarget } from './uploads.ts';
 import type { ReplyImageService } from './replyImages.ts';
 import { ReviewEvidenceCollector, type FrozenReviewEvidence, type ReviewEvidenceResult } from './reviewEvidence.ts';
 import { expandHome } from '../util.ts';
@@ -68,8 +68,15 @@ export type ChatEvent =
   | { type: 'cancel'; id: string }
   | { type: 'end'; error?: string; errorKind?: HandoffTriggerKind; sessionMissing?: boolean };
 export interface ChatProviderOptions {
+  /** Trusted per-turn directory containing staged uploaded files for this turn only. */
+  addDir?: string;
   outputDir?: string;
 }
+function providerOptions(addDir?: string, outputDir?: string): ChatProviderOptions | undefined {
+  if (!addDir && !outputDir) return undefined;
+  return { ...(addDir && { addDir }), ...(outputDir && { outputDir }) };
+}
+
 export type ChatProvider = (
   chat: ChatSummary,
   resume: boolean,
@@ -128,11 +135,14 @@ interface Live {
   startedAt: number;
   restartingCodex?: boolean;
   hasProviderOutput?: boolean;
-  claudeRetry?: { prompt: string; images: ChatImage[] };
+  claudeRetry?: { prompt: string; images: ChatImage[]; addDir?: string };
   turn: ChatTurn;
   runtime?: ChatRuntime;
   project?: string;
   uploads: AnswerFiles;
+  claimedUploads?: ClaimedUploads;
+  pathFragments?: Map<{ text: string }, string>;
+  uploadDigest?: string;
   outputDir?: string;
   registeredOutputs: Set<string>;
   reviewCollector?: ReviewEvidenceCollector;
@@ -284,6 +294,44 @@ export class ChatService {
     return this.chatUploads.sweep();
   }
 
+  private uploadIdsDigest(ids: readonly string[]): string {
+    return createHash('sha256').update(ids.join('\0')).digest('hex');
+  }
+
+  private displayText(live: Live, text: string): string {
+    const afterAnswer = live.uploads.display(text);
+    return live.claimedUploads ? live.claimedUploads.display(afterAnswer) : afterAnswer;
+  }
+
+  // Keep incomplete paths out of streamed frames until the next chunk disambiguates them.
+  private appendAssistant(live: Live, item: { text: string }, chunk: string) {
+    const uploads = live.claimedUploads;
+    if (!uploads) {
+      item.text += chunk;
+      return;
+    }
+    const text = (live.pathFragments?.get(item) ?? '') + chunk;
+    live.pathFragments?.delete(item);
+    const paths = uploads.files.map(file => file.path);
+    const max = Math.max(...paths.map(file => file.length));
+    let end = text.length;
+    for (let i = Math.max(0, end - max); i < end; i++) {
+      if (text[i] !== uploads.dir[0]) continue;
+      const tail = text.slice(i);
+      if (paths.some(file => tail.length < file.length && file.startsWith(tail))) {
+        (live.pathFragments ??= new Map()).set(item, tail);
+        end = i;
+        break;
+      }
+    }
+    item.text += this.displayText(live, text.slice(0, end));
+  }
+
+  private displayFiles(live: Live, files?: string[]): string[] | undefined {
+    if (!files) return undefined;
+    return files.map(file => this.displayText(live, file));
+  }
+
   private cacheSubagent(chatId: string, subId: string, entry: { items: TranscriptItem[]; model?: string; tokens?: number }) {
     const key = `${chatId}:${subId}`;
     this.recentSubagents.delete(key);
@@ -368,6 +416,16 @@ export class ChatService {
       disk = await readAntigravitySubagentTranscript(diskId, this.antigravityBrainDir);
     } else if (chat.agent === 'claude-code') {
       disk = await readClaudeSubagentTranscript(chat.sessionId ?? chat.id, diskId, this.claudeProjectsDir);
+      if (disk) {
+        const redact = this.chatUploads.transcriptRedactor();
+        for (const item of disk.items) {
+          if (item.kind === 'tool') {
+            item.summary = redact(item.summary);
+            if (item.files) item.files = item.files.map(redact);
+          } else if (item.kind === 'marker') item.label = redact(item.label);
+          else item.text = redact(item.text);
+        }
+      }
     } else if (chat.agent === 'codex' && meta) {
       const metrics = this.codexMetrics(meta);
       if (metrics) disk = { childId: meta.id, ...metrics, items: indexedTranscript(this.db, meta.id, MAX_SUBAGENT_ITEMS) };
@@ -527,12 +585,16 @@ export class ChatService {
     return decode(raw);
   }
 
-  private save(chat: ChatSummary, turn: ChatTurn) {
+  private save(chat: ChatSummary, turn: ChatTurn, uploadDigest?: string) {
     this.db.transaction(() => {
       this.db.prepare('INSERT INTO chats VALUES (?, ?) ON CONFLICT(id) DO UPDATE SET summary = excluded.summary')
         .run(chat.id, JSON.stringify(chat));
       this.db.prepare('INSERT INTO chat_turns VALUES (?, ?, ?) ON CONFLICT(id) DO UPDATE SET data = excluded.data')
         .run(turn.id, chat.id, JSON.stringify(turn));
+      if (uploadDigest) {
+        this.db.prepare('INSERT INTO chat_upload_receipts (turn_id, digest) VALUES (?, ?) ON CONFLICT(turn_id) DO NOTHING')
+          .run(turn.id, uploadDigest);
+      }
     })();
     this.events.emit('saved', chat, turn);
   }
@@ -642,7 +704,7 @@ export class ChatService {
     if (status) {
       chat.status = status;
       chat.updatedAt = now();
-      this.save(chat, turn);
+      this.save(chat, turn, live.uploadDigest);
       const next = pending?.id === live.notified ? undefined : pending;
       this.changed(chat, next);
       if (next) this.events.emit('request', chat, next);
@@ -695,10 +757,15 @@ export class ChatService {
     this.live.delete(live.chat.id);
     clearTimeout(live.timeout);
     this.clearQueue(live);
+    live.claudeRetry = undefined;
+    for (const [item, tail] of live.pathFragments ?? []) item.text += this.displayText(live, tail);
+    live.pathFragments = undefined;
+    if (error) live.turn.error = this.displayText(live, error);
     live.uploads.close();
+    live.claimedUploads?.release();
+    live.claimedUploads = undefined;
     live.runtime?.close();
     this.captureImages(live, true);
-    if (error) live.turn.error = error;
     if (errorKind) live.turn.errorKind = errorKind;
     const stopped = live.chat.status === 'stopping';
     if (stopped) live.turn.items.push({ kind: 'marker', id: randomUUID(), label: 'Stopped', at: now() });
@@ -781,14 +848,16 @@ export class ChatService {
       }
     }
     const timestamp = now();
+    const safeDescription = event.description ? this.displayText(live, event.description) : undefined;
+    const safeActivity = event.activity ? this.displayText(live, event.activity) : undefined;
     if (!entry) {
       entry = {
         id: event.id,
         ...(live.chat.agent === 'codex' && { parentThreadId: live.chat.sessionId }),
         ...(event.childId ? { childId: event.childId } : {}),
         role: event.role?.trim() || 'subagent',
-        ...(event.description ? { description: event.description } : {}),
-        ...(event.activity ? { activity: event.activity } : {}),
+        ...(safeDescription ? { description: safeDescription } : {}),
+        ...(safeActivity ? { activity: safeActivity } : {}),
         status: event.status ?? 'running',
         startedAt: timestamp,
         ...(event.status && event.status !== 'running' ? { endedAt: timestamp } : {}),
@@ -816,8 +885,8 @@ export class ChatService {
       if (incomingRole && (genericRoles.has(entry.role) || !genericRoles.has(incomingRole))) {
         entry.role = incomingRole;
       }
-      if (event.description && !entry.description) entry.description = event.description;
-      if (event.activity) entry.activity = event.activity;
+      if (safeDescription && !entry.description) entry.description = safeDescription;
+      if (safeActivity) entry.activity = safeActivity;
       if (event.model) entry.model = event.model;
       if (event.tokens !== undefined && (entry.tokens === undefined || event.tokens > entry.tokens)) {
         entry.tokens = event.tokens;
@@ -837,21 +906,23 @@ export class ChatService {
       }
       const itemBase = { id: randomUUID(), at: timestamp };
       if (event.item.kind === 'user') {
-        buffer.items.push({ ...itemBase, kind: 'user', text: event.item.text });
+        buffer.items.push({ ...itemBase, kind: 'user', text: this.displayText(live, event.item.text) });
       } else if (event.item.kind === 'assistant') {
         const last = buffer.items.at(-1);
         if (!event.item.separate && last?.kind === 'assistant') {
-          last.text += event.item.text;
+          this.appendAssistant(live, last, event.item.text);
         } else {
-          buffer.items.push({ ...itemBase, kind: 'assistant', text: event.item.text });
+          const item = { ...itemBase, kind: 'assistant' as const, text: '' };
+          this.appendAssistant(live, item, event.item.text);
+          buffer.items.push(item);
         }
       } else if (event.item.kind === 'tool') {
         const toolItem: Extract<TranscriptItem, { kind: 'tool' }> = {
           ...itemBase,
           kind: 'tool',
           name: event.item.name,
-          summary: live.uploads.display(event.item.detail),
-          ...(event.item.files ? { files: event.item.files } : {}),
+          summary: this.displayText(live, event.item.detail),
+          ...(event.item.files ? { files: this.displayFiles(live, event.item.files) } : {}),
         };
         if (event.item.key) buffer.tools.set(event.item.key, toolItem);
         buffer.items.push(toolItem);
@@ -859,11 +930,11 @@ export class ChatService {
         const toolItem = buffer.tools.get(event.item.key);
         if (toolItem) {
           toolItem.status = event.item.status;
-          if (event.item.files) toolItem.files = event.item.files;
+          if (event.item.files) toolItem.files = this.displayFiles(live, event.item.files);
           buffer.tools.delete(event.item.key);
         }
       } else if (event.item.kind === 'marker') {
-        buffer.items.push({ ...itemBase, kind: 'marker', label: event.item.label });
+        buffer.items.push({ ...itemBase, kind: 'marker', label: this.displayText(live, event.item.label) });
       }
       if (buffer.items.length > MAX_SUBAGENT_ITEMS) {
         buffer.items.splice(0, buffer.items.length - MAX_SUBAGENT_ITEMS);
@@ -898,7 +969,7 @@ export class ChatService {
     live.timeout = setTimeout(() => this.finish(live, 'The request expired. Review the chat before continuing.'), ms);
   }
 
-  private recoverClaudeSession(live: Live, retry: { prompt: string; images: ChatImage[] }) {
+  private recoverClaudeSession(live: Live, retry: { prompt: string; images: ChatImage[]; addDir?: string }) {
     const provider = this.providers['claude-code'];
     if (!provider) return false;
     live.runtime?.close();
@@ -918,8 +989,8 @@ export class ChatService {
     try {
       const launch = { ...live.chat, source: undefined };
       const nextPrompt = context ? context + '\n\nCurrent request\n' + retry.prompt : retry.prompt;
-      live.runtime = provider(launch, false, nextPrompt, event => this.receive(live, event), retry.images,
-        live.outputDir ? { outputDir: live.outputDir } : undefined);
+      const options = providerOptions(retry.addDir, live.outputDir);
+      live.runtime = provider(launch, false, nextPrompt, event => this.receive(live, event), retry.images, options);
       if (this.live.get(live.chat.id) !== live) live.runtime.close();
       return true;
     } catch {
@@ -967,7 +1038,14 @@ export class ChatService {
     }
     if (event.type === 'edited') {
       live.hasProviderOutput = true;
-      this.recordFiles(live.chat, event.paths, false);
+      const stagedDir = live.claimedUploads?.dir;
+      const projectPaths = stagedDir
+        ? event.paths.filter(p => {
+          const resolved = path.resolve(live.chat.cwd, p);
+          return resolved !== stagedDir && !resolved.startsWith(stagedDir + path.sep);
+        })
+        : event.paths;
+      this.recordFiles(live.chat, projectPaths, false);
       if (live.reviewCollector) {
         if (event.invalidEvidence) live.reviewCollector.recordInvalidEvidence();
         else live.reviewCollector.record(event.itemId, event.changes);
@@ -1076,8 +1154,8 @@ export class ChatService {
         ...base,
         kind: 'tool' as const,
         name: event.name,
-        summary: live.uploads.display(event.detail),
-        files: event.files,
+        summary: this.displayText(live, event.detail),
+        files: this.displayFiles(live, event.files),
         ...(event.subagentId ? { subagentId: event.subagentId } : {}),
       };
       if (event.key) live.tools.set(event.key, item);
@@ -1086,15 +1164,16 @@ export class ChatService {
       const item = live.tools.get(event.key);
       if (item) {
         item.status = event.status;
-        if (event.files) item.files = event.files;
+        if (event.files) item.files = this.displayFiles(live, event.files);
         if (event.subagentId) item.subagentId = event.subagentId;
         live.tools.delete(event.key);
       }
     } else {
-      const item = !event.separate && last?.kind === 'assistant' ? last : undefined;
-      if (item) item.text += event.text;
-      else items.push({ ...base, kind: 'assistant', text: event.text });
-      if (this.replyImages && event.text.includes(')') && parseReplyImageLinks(item?.text ?? event.text).length) {
+      const previous = !event.separate && last?.kind === 'assistant' ? last : undefined;
+      const item = previous ?? { ...base, kind: 'assistant' as const, text: '' };
+      this.appendAssistant(live, item, event.text);
+      if (!previous) items.push(item);
+      if (this.replyImages && event.text.includes(')') && parseReplyImageLinks(item.text).length) {
         this.captureImages(live);
       }
     }
@@ -1479,10 +1558,13 @@ export class ChatService {
     }
     const uploads = cmd.uploads;
     if (uploads !== undefined && (!Array.isArray(uploads) || uploads.length > CHAT_FILE_LIMIT ||
-        uploads.some(id => typeof id !== 'string' || !id))) {
+        uploads.some(id => typeof id !== 'string' || !id) || new Set(uploads).size !== uploads.length)) {
       throw new ChatError('Invalid upload reference.');
     }
     const hasUploads = !!uploads?.length;
+    if (files.info.length + (uploads?.length ?? 0) > CHAT_FILE_LIMIT) {
+      throw new ChatError('Attach up to four files.');
+    }
     if (typeof cmd.text !== 'string' || (!cmd.text.trim() && !files.info.length && !hasUploads) || cmd.text.length > 64000) {
       throw new ChatError('Enter a message up to 64,000 characters or attach a file.');
     }
@@ -1496,8 +1578,6 @@ export class ChatService {
         throw new ChatError('External file uploads are not supported when continuing or handing off a chat.');
       }
       if (nativeChatCommand(agent, cmd.text)) throw new ChatError('Remove uploaded files before using this command.');
-      // Phase 1 keeps the send flow closed until the Claude adapter supports per-turn file grants.
-      throw new ChatError('External file uploads are not enabled for Claude Chat turns yet.');
     }
     if (cmd.claudeProfile !== undefined && (agent !== 'claude-code' ||
         !['files', 'core', 'lean', 'full'].includes(cmd.claudeProfile))) throw new ChatError('Invalid Claude tool profile.');
@@ -1560,8 +1640,20 @@ export class ChatService {
     if (owner) {
       if (cmd.action === 'send' && owner !== cmd.id) throw new ChatError(stale);
       const turn = this.readTurn(cmd.turnId);
+      const savedAttachments = turn.attachments ?? [];
+      const receipt = this.db.prepare<[string], string>('SELECT digest FROM chat_upload_receipts WHERE turn_id = ?')
+        .pluck().get(cmd.turnId);
+      let attachmentsMatch: boolean;
+      if (hasUploads) {
+        attachmentsMatch = receipt === this.uploadIdsDigest(uploads!) &&
+          savedAttachments.length === files.info.length + uploads!.length &&
+          JSON.stringify(savedAttachments.slice(0, files.info.length)) === JSON.stringify(files.info);
+      } else {
+        attachmentsMatch = !receipt &&
+          JSON.stringify(savedAttachments) === JSON.stringify(files.info);
+      }
       if (turn.claudeProfile !== claudeProfile || turn.codexProfile !== codexProfile || turn.antigravityProfile !== antigravityProfile ||
-          JSON.stringify(turn.attachments ?? []) !== JSON.stringify(files.info) ||
+          !attachmentsMatch ||
           (cmd.permission && cmd.permission !== (turn.permission ?? 'ask'))) throw new ChatError(stale);
       if (cmd.action === 'send' && (
           (cmd.model !== undefined && cmd.model !== (turn.model ?? '')) ||
@@ -1693,6 +1785,29 @@ export class ChatService {
       }
     }
     if (claudeSessionState === 'empty') chat.sessionId = randomUUID();
+    const inlineBytes = files.info.reduce((sum, f) => sum + f.bytes, 0);
+    let claimedUploads: ClaimedUploads | undefined;
+    if (hasUploads) {
+      try {
+        claimedUploads = this.chatUploads.claim({
+          ids: uploads!,
+          target: cmd.action === 'create'
+            ? { action: 'create', cwd: chat.cwd }
+            : { action: 'send', chatId: chat.id },
+          turnId: cmd.turnId,
+          inlineCount: files.info.length,
+          inlineBytes,
+        });
+      } catch (e) {
+        if (e instanceof UploadError) throw new ChatError(e.message);
+        throw e;
+      }
+    }
+    const allAttachments = [...files.info, ...(claimedUploads?.info ?? [])];
+    if (cmd.action === 'create' && !cmd.text.trim() && allAttachments.length) {
+      chat.title = (phoneGrant ? 'Review attached files' : allAttachments.map(f => f.name).join(', '))
+        .replace(/\s+/g, ' ').slice(0, 90);
+    }
     const context = restartingCodex || recoveringClaude ? this.excerpts(chat.id, '') : '';
     if (!restartingCodex) chat.codexProfile = codexProfile;
     chat.turnStartedAt = now();
@@ -1732,7 +1847,8 @@ export class ChatService {
         // Review setup errors must never fail the author turn.
       }
     }
-    const prompt = (cmd.text.trim() ? cmd.text : 'Review the attached files.') + files.context;
+    const uploadContext = claimedUploads ? formatClaimedUploadsPrompt(claimedUploads) : '';
+    const prompt = (cmd.text.trim() ? cmd.text : 'Review the attached files.') + files.context + uploadContext;
     let outputDir: string | undefined;
     try {
       outputDir = this.replyImages?.prepareTurnOutput(cmd.turnId);
@@ -1741,29 +1857,38 @@ export class ChatService {
     }
     const live: Live = { chat, startedAt: Date.now(), restartingCodex,
       ...(cmd.action === 'send' && agent === 'claude-code' && !recoveringClaude && native?.kind !== 'compact'
-        ? { claudeRetry: { prompt, images: files.images } } : {}),
+        ? { claudeRetry: { prompt, images: files.images, ...(claimedUploads ? { addDir: claimedUploads.dir } : {}) } } : {}),
       project: phoneGrant || portable ? undefined : projectIdentity(chat.cwd, agent), uploads: new AnswerFiles(this.uploadRoot),
       outputDir, registeredOutputs: new Set<string>(),
       reviewCollector,
+      claimedUploads,
+      uploadDigest: hasUploads ? this.uploadIdsDigest(uploads!) : undefined,
       queue: [], tools: new Map(), blocked: new Map(), subagents: new Map(), subagentItems: new Map(), subagentMetricChecks: new Map(),
       turn: { queued, id: cmd.turnId, items: initialItems, history, permission: chat.permission, claudeProfile, codexProfile, antigravityProfile,
       model: chat.model, effort: chat.effort, fast: chat.fast,
-      attachments: files.info.length ? files.info : undefined } };
-    this.publish(live, 'working');
-    if (reviewCollector && this.reviewHooks?.onTurnStarted) {
-      try { this.reviewHooks.onTurnStarted(live.chat, live.turn.id); }
-      catch { /* Review setup errors must never fail the author turn. */ }
+      attachments: allAttachments.length ? allAttachments : undefined } };
+    try {
+      this.publish(live, 'working');
+      if (reviewCollector && this.reviewHooks?.onTurnStarted) {
+        try { this.reviewHooks.onTurnStarted(live.chat, live.turn.id); }
+        catch { /* Review setup errors must never fail the author turn. */ }
+      }
+      this.events.emit('activity', { type: 'task_started', chat: live.chat, turnId: live.turn.id } satisfies ChatActivityEvent);
+      if (baseline) this.recordFiles(chat, baseline.files.map(f => path.join(baseline.root, f.path)), true);
+      this.live.set(chat.id, live);
+      this.deadline(live, TURN_TIMEOUT_MS);
+    } catch (err) {
+      live.claimedUploads?.release();
+      live.claimedUploads = undefined;
+      if (outputDir) this.replyImages?.releaseTurnOutput(cmd.turnId);
+      throw err;
     }
-    this.events.emit('activity', { type: 'task_started', chat: live.chat, turnId: live.turn.id } satisfies ChatActivityEvent);
-    if (baseline) this.recordFiles(chat, baseline.files.map(f => path.join(baseline.root, f.path)), true);
-    this.live.set(chat.id, live);
-    this.deadline(live, TURN_TIMEOUT_MS);
     try {
       const launch = restartingCodex ? { ...chat, codexProfile, sessionId: undefined, source: undefined }
         : recoveringClaude ? { ...chat, source: undefined } : chat;
+      const options = providerOptions(claimedUploads?.dir, outputDir);
       live.runtime = provider(launch, cmd.action === 'send' && !restartingCodex && !recoveringClaude,
-        context ? context + '\n\nCurrent request\n' + prompt : prompt, event => this.receive(live, event), files.images,
-        outputDir ? { outputDir } : undefined);
+        context ? context + '\n\nCurrent request\n' + prompt : prompt, event => this.receive(live, event), files.images, options);
       if (this.live.get(chat.id) !== live) live.runtime.close();
     } catch { this.finish(live, 'Could not start ' + label + '. Check the project and installation.'); }
     return chat;

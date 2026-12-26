@@ -1,11 +1,12 @@
 import { useState, useSyncExternalStore } from 'react';
 import type { PhoneChat } from '@agentvan/shared';
 import type { DraftFile } from './components/AnswerFiles.tsx';
+import type { StagedDraftUpload } from './chatExternalFiles.ts';
 import { PhoneDraftStorage } from './phoneDraftStorage.ts';
 
 // Only opted-in phone follow-ups can persist. Files and answer forms stay in memory.
-export type ChatDraft = { text: string; files: DraftFile[] };
-const empty: ChatDraft = { text: '', files: [] };
+export type ChatDraft = { text: string; files: DraftFile[]; uploads?: StagedDraftUpload[] };
+const empty: ChatDraft = { text: '', files: [], uploads: [] };
 const drafts = new Map<string, ChatDraft>();
 type AnswerDraft = { answers: (string | number[])[]; files: Record<number, DraftFile[]> };
 export const phoneAnswers = new Map<string, Map<string, AnswerDraft>>();
@@ -59,7 +60,7 @@ export function registerUnsavedForm() {
 export function countUnsavedDrafts(): number {
   let count = dirtyForms.size;
   for (const draft of drafts.values()) {
-    if (draft.text.trim().length > 0 || draft.files.length > 0) count += 1;
+    if (draft.text.trim().length > 0 || draft.files.length > 0 || (draft.uploads?.length ?? 0) > 0) count += 1;
   }
   for (const byKey of phoneAnswers.values()) {
     for (const answer of byKey.values()) {
@@ -78,11 +79,19 @@ export function useChatDraft(key?: string) {
     if (!key) return setLocal(next);
     // A late response from an unmounted composer must not erase a newer edit.
     if ((drafts.get(key) ?? empty) !== value) return;
-    if (!next.text && !next.files.length) drafts.delete(key);
+    if (!next.text && !next.files.length && !(next.uploads?.length ?? 0)) drafts.delete(key);
     else drafts.set(key, next);
     if (next.text !== value.text) void saved?.write(key, next.text);
     for (const listener of listeners) listener();
   }
-  return { ...value, setDraft: update, setText: (text: string) => update({ ...value, text }),
-    setFiles: (files: DraftFile[]) => update({ ...value, files }), clear: () => update(empty) };
+  const uploads = value.uploads ?? [];
+  return {
+    ...value,
+    uploads,
+    setDraft: update,
+    setText: (text: string) => update({ ...value, text }),
+    setFiles: (files: DraftFile[]) => update({ ...value, files }),
+    setUploads: (nextUploads: StagedDraftUpload[]) => update({ ...value, uploads: nextUploads }),
+    clear: () => update(empty),
+  };
 }

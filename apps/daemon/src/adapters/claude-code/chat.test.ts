@@ -437,3 +437,106 @@ test('claudeSessionTranscriptState distinguishes missing, empty and present sess
   fs.writeFileSync(file, '{"type":"user"}\n');
   assert.equal(claudeSessionTranscriptState(id, projectsDir), 'present');
 });
+
+test('claudeChatArgs appends --add-dir only when provided and keeps --restricted across all profiles and permissions', () => {
+  const base = { id: '00000000-0000-0000-0000-000000000010', cwd: '/project', model: 'sonnet', effort: 'high' };
+  const stagedDir = '/tmp/agentvan-home/chat-uploads/turn-abc123';
+
+  for (const claudeProfile of [undefined, 'files', 'core', 'lean', 'full'] as const) {
+    for (const permission of ['ask', 'deny-edits', 'plan', 'accept-edits', 'auto'] as const) {
+      for (const resume of [false, true]) {
+        const without = claudeChatArgs({ ...base, claudeProfile, permission }, resume, 'hello');
+        assert.ok(without.includes('--restricted'));
+        assert.ok(!without.includes('--add-dir'));
+
+        const withDir = claudeChatArgs({ ...base, claudeProfile, permission }, resume, 'hello', stagedDir);
+        assert.ok(withDir.includes('--restricted'));
+        const idx = withDir.indexOf('--add-dir');
+        assert.ok(idx > 0);
+        assert.equal(withDir[idx + 1], stagedDir);
+        assert.deepEqual(
+          [...withDir.slice(0, idx), ...withDir.slice(idx + 2)],
+          without,
+          'adding --add-dir must not alter any profile, permission or session flag',
+        );
+      }
+    }
+  }
+});
+
+test('claudeChat forwards --add-dir to spawned CLI, rejects unsafe paths, and classifies unsupported flag errors', async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'claude-adddir-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const staged = path.join(dir, 'turn-123456');
+  fs.mkdirSync(staged, { mode: 0o700 });
+
+  const chat = {
+    id: randomUUID(),
+    agent: 'claude-code' as const,
+    cwd: dir,
+    model: '',
+    title: 'Test',
+    updatedAt: new Date().toISOString(),
+    turnId: randomUUID(),
+    status: 'working' as const,
+  };
+
+  assert.throws(() => claudeChat('/bin/false')(chat, false, 'hi', () => {}, [], { addDir: 'relative/path' }));
+  assert.throws(() => claudeChat('/bin/false')(chat, false, 'hi', () => {}, [], { addDir: '--evil' }));
+
+  const argsFile = path.join(dir, 'argv.json');
+  const fakeOk = path.join(dir, 'fake-ok.mjs');
+  fs.writeFileSync(
+    fakeOk,
+    `#!/usr/bin/env node
+import fs from 'node:fs';
+import readline from 'node:readline';
+fs.writeFileSync(${JSON.stringify(argsFile)}, JSON.stringify(process.argv.slice(2)));
+const rl = readline.createInterface({ input: process.stdin });
+rl.on('line', line => {
+  const msg = JSON.parse(line);
+  if (msg.type === 'control_request' && msg.request?.subtype === 'initialize') {
+    process.stdout.write(JSON.stringify({ type: 'control_response', response: { subtype: 'success', request_id: msg.request_id, response: {} } }) + '\\n');
+  } else if (msg.type === 'user') {
+    process.stdout.write(JSON.stringify({ type: 'result', session_id: msg.session_id, subtype: 'success', result: 'ok' }) + '\\n');
+    rl.close();
+  }
+});
+`,
+    { mode: 0o755 },
+  );
+
+  await new Promise<void>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error('timed out')), 5000);
+    const runtime = claudeChat(fakeOk)(chat, false, 'check file', event => {
+      if (event.type === 'end') {
+        clearTimeout(timer);
+        runtime.close();
+        if (event.error) reject(new Error(event.error));
+        else resolve();
+      }
+    }, [], { addDir: staged });
+  });
+  const spawnedArgs = JSON.parse(fs.readFileSync(argsFile, 'utf8')) as string[];
+  assert.ok(spawnedArgs.includes('--restricted'));
+  assert.equal(spawnedArgs[spawnedArgs.indexOf('--add-dir') + 1], staged);
+
+  // If an older CLI rejects --add-dir, surface an actionable error without broadening access.
+  const fakeUnsupported = path.join(dir, 'fake-unsupported.mjs');
+  fs.writeFileSync(
+    fakeUnsupported,
+    `#!/usr/bin/env node\nprocess.stderr.write("error: unknown option '--add-dir'\\n");\nprocess.exit(1);\n`,
+    { mode: 0o755 },
+  );
+  const endEvent = await new Promise<Extract<ChatEvent, { type: 'end' }>>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error('timed out')), 5000);
+    const runtime = claudeChat(fakeUnsupported)(chat, false, 'check file', event => {
+      if (event.type === 'end') {
+        clearTimeout(timer);
+        runtime.close();
+        resolve(event);
+      }
+    }, [], { addDir: staged });
+  });
+  assert.match(endEvent.error!, /external file attachments in restricted mode/i);
+});

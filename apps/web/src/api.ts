@@ -1,4 +1,4 @@
-import type { SessionChatPreview, ChatPreferences, ChatPreferenceRequest, ChatCheckout, ChatChanges, ChatCommand, ChatReviewPreference, ChatReviewPreferenceMode, ChatReviewRecord, ChatReviewsResponse, ChatSlashCommand, ChatSubagentTranscript, ChatSummary } from '@agentvan/shared';
+import type { SessionChatPreview, ChatPreferences, ChatPreferenceRequest, ChatCheckout, ChatChanges, ChatCommand, ChatReviewPreference, ChatReviewPreferenceMode, ChatReviewRecord, ChatReviewsResponse, ChatSlashCommand, ChatSubagentTranscript, ChatSummary, ChatUploadResponse } from '@agentvan/shared';
 import type { ReviewAction, MemoryReview, ReviewSummary, ReviewRequest } from '@agentvan/shared';
 import type {
   AntigravityUsageReport,
@@ -123,6 +123,84 @@ export const api = {
     return (await response.json()) as ReplyImageRef;
   },
   chat: (body: ChatCommand) => request<ChatSummary>('/api/chats', { method: 'POST', body }),
+  uploadChatFile: (params: {
+    file: File;
+    name: string;
+    turnId: string;
+    target: { action: 'create'; cwd: string } | { action: 'send'; chatId: string };
+    signal?: AbortSignal;
+    onProgress?: (loaded: number, total: number) => void;
+  }): Promise<ChatUploadResponse> => {
+    const qs = new URLSearchParams({
+      name: params.name,
+      turnId: params.turnId,
+      action: params.target.action,
+    });
+    if (params.target.action === 'send') qs.set('chatId', params.target.chatId);
+    else qs.set('cwd', params.target.cwd);
+    const url = '/api/chat-uploads?' + qs.toString();
+
+    if (typeof XMLHttpRequest !== 'undefined') {
+      return new Promise<ChatUploadResponse>((resolve, reject) => {
+        const xhr = new XMLHttpRequest();
+        const onAbort = () => xhr.abort();
+        if (params.signal) {
+          if (params.signal.aborted) {
+            reject(new DOMException('Upload cancelled.', 'AbortError'));
+            return;
+          }
+          params.signal.addEventListener('abort', onAbort, { once: true });
+        }
+        const cleanup = () => params.signal?.removeEventListener('abort', onAbort);
+        xhr.open('POST', url, true);
+        xhr.withCredentials = true;
+        xhr.setRequestHeader('content-type', 'application/octet-stream');
+        xhr.upload.onprogress = event => {
+          params.onProgress?.(event.loaded, event.lengthComputable ? event.total : params.file.size);
+        };
+        xhr.onload = () => {
+          cleanup();
+          const body = (() => {
+            try { return JSON.parse(xhr.responseText) as ChatUploadResponse & { error?: string }; }
+            catch { return null; }
+          })();
+          if (xhr.status >= 200 && xhr.status < 300 && body?.id) {
+            params.onProgress?.(params.file.size, params.file.size);
+            resolve(body);
+          } else {
+            reject(new ApiError(xhr.status, body?.error ?? `Upload failed (${xhr.status})`));
+          }
+        };
+        xhr.onerror = () => {
+          cleanup();
+          reject(new Error('Upload failed due to a connection error.'));
+        };
+        xhr.onabort = () => {
+          cleanup();
+          reject(new DOMException('Upload cancelled.', 'AbortError'));
+        };
+        xhr.send(params.file);
+      });
+    }
+
+    return (async () => {
+      const response = await fetch(url, {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { 'content-type': 'application/octet-stream' },
+        body: params.file,
+        signal: params.signal,
+      });
+      if (!response.ok) {
+        const detail = (await response.json().catch(() => null)) as { error?: string } | null;
+        throw new ApiError(response.status, detail?.error ?? `Upload failed (${response.status})`);
+      }
+      params.onProgress?.(params.file.size, params.file.size);
+      return (await response.json()) as ChatUploadResponse;
+    })();
+  },
+  cancelChatUpload: (id: string) =>
+    request<{ ok: true; cancelled: boolean }>('/api/chat-uploads/' + encodeURIComponent(id), { method: 'DELETE' }),
   chatReviewConfig: () => request<{ reviewer: ChatAgent; available: boolean; unavailableReason?: string; defaultModel: string }>('/api/chat-review-config'),
   chatReviews: (id: string) => request<ChatReviewsResponse>('/api/chats/' + encodeURIComponent(id) + '/reviews'),
   setChatReviewPreference: (id: string, body: { mode: ChatReviewPreferenceMode; model?: string; reviewer?: ChatAgent } | { mode: 'update-model'; model: string }) =>

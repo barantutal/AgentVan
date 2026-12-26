@@ -14,8 +14,47 @@ import {
 import { openDb } from '../db.ts';
 import { buildServer, type ServerDeps } from '../server.ts';
 import { prepareAttachments } from './attachments.ts';
+import { ReplyImageService } from './replyImages.ts';
 import { ChatError, ChatService, type ChatProvider } from './service.ts';
 import { ChatUploads, UploadError } from './uploads.ts';
+
+test('upgrades main and early upload databases while preserving receipts and session history', t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'chat-upload-upgrade-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  for (const version of [21, 25]) {
+    const file = path.join(dir, version + '.db');
+    const db = openDb(file);
+    db.exec(`INSERT INTO chats VALUES ('chat', '{"sessionId":"old"}');
+      INSERT INTO chat_turns VALUES ('turn', 'chat', '{}');`);
+    if (version === 21) {
+      db.exec(`DROP TRIGGER remember_chat_session;
+        DROP TABLE chat_previous_sessions;
+        ALTER TABLE sessions DROP COLUMN repo_root;
+        ALTER TABLE chat_defaults DROP COLUMN tool_profile;
+        DROP TABLE chat_reviews;
+        DROP TABLE chat_review_preferences;
+        DROP TABLE reply_images;
+        DROP TABLE reply_image_blobs;
+        INSERT INTO chat_upload_receipts VALUES ('turn', 'digest');`);
+    } else {
+      db.exec('DROP TABLE chat_upload_receipts');
+    }
+    db.pragma('user_version = ' + version);
+    db.close();
+
+    const upgraded = openDb(file);
+    try {
+      if (version === 25) upgraded.exec("INSERT INTO chat_upload_receipts VALUES ('turn', 'digest')");
+      assert.equal(upgraded.prepare('SELECT digest FROM chat_upload_receipts').pluck().get(), 'digest');
+      upgraded.exec(`UPDATE chats SET summary = '{"sessionId":"new"}'`);
+      assert.equal(upgraded.prepare('SELECT session_id FROM chat_previous_sessions').pluck().get(), 'old');
+      assert.equal(upgraded.prepare('SELECT COUNT(*) FROM reply_images').pluck().get(), 0);
+      assert.equal(upgraded.prepare('SELECT COUNT(*) FROM chat_reviews').pluck().get(), 0);
+    } finally {
+      upgraded.close();
+    }
+  }
+});
 
 test('isolates uploads from overlapping projects in either launch order', async t => {
   const { home, project, uploadsRoot, service } = makeFixture(t);
@@ -322,7 +361,7 @@ test('supports duplicate display names in the same turn and enforces target bind
   fs.rmSync(outside, { recursive: true, force: true });
 });
 
-test('HTTP upload route enforces auth, Host/Origin, bounds, keeps 8 MiB JSON limit, and Phase 1 keeps send closed', async t => {
+test('HTTP uploads enforce auth, Host/Origin and limits, then support local Claude sends and retries', async t => {
   const { home, project, service, uploadsRoot } = makeFixture(t, { maxConcurrent: 1, maxPendingFiles: 2 });
   const host = '127.0.0.1:4777';
   const origin = 'http://' + host;
@@ -413,24 +452,237 @@ test('HTTP upload route enforces auth, Host/Origin, bounds, keeps 8 MiB JSON lim
   });
   assert.equal(third.statusCode, 429);
 
-  // Phase 1 keeps the send flow closed until Phase 2 wires the Claude adapter.
+  // Submit the staged reference through the same HTTP endpoint as the composer.
+  const send = () => app.inject({
+    method: 'POST',
+    url: '/api/chats',
+    headers: { host, origin, cookie: validHeaders.cookie, 'content-type': 'application/json' },
+    payload: {
+      action: 'create', agent: 'claude-code', cwd: project, model: '', text: 'analyze',
+      turnId, uploads: [uploaded.id],
+    },
+  });
+  const created = await send();
+  assert.equal(created.statusCode, 200);
+  assert.equal(created.json().agent, 'claude-code');
+  assert.equal(fs.readdirSync(uploadsRoot).length, 1); // Only the second staged file survives completion.
+  const retry = await send();
+  assert.equal(retry.statusCode, 200);
+  assert.equal(retry.json().id, created.json().id);
+
+  // Cancel the remaining staged upload via DELETE route.
+  const secondData = second.json() as ChatUploadResponse;
+  const del = await app.inject({
+    method: 'DELETE',
+    url: `/api/chat-uploads/${secondData.id}`,
+    headers: { host, origin, cookie: validHeaders.cookie },
+  });
+  assert.equal(del.statusCode, 200);
+  assert.deepEqual(del.json(), { ok: true, cancelled: true });
+});
+
+test('ChatService turn lifecycle claims uploads after validation, passes per-turn addDir, redacts paths, deduplicates retries, and cleans up on every exit path', t => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'chat-lifecycle-home-'));
+  const project = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'chat-lifecycle-proj-')));
+  const uploadsRoot = path.join(home, 'chat-uploads');
+  const uploads = new ChatUploads(uploadsRoot);
+  const db = openDb(':memory:');
+  const calls: {
+    chatId: string;
+    resume: boolean;
+    text: string;
+    addDir?: string;
+    outputDir?: string;
+    emit: Parameters<ChatProvider>[3];
+    closed: boolean;
+    interrupted: boolean;
+  }[] = [];
+  let shouldThrow = false;
+  const provider: ChatProvider = (chat, resume, text, emit, _images, options) => {
+    if (shouldThrow) throw new Error('spawn failed');
+    const call = { chatId: chat.id, resume, text, ...options, emit, closed: false, interrupted: false };
+    calls.push(call);
+    return {
+      interrupt() { call.interrupted = true; },
+      close() { call.closed = true; },
+    };
+  };
+  const service = new ChatService(
+    db,
+    { 'claude-code': provider, codex: provider, antigravity: provider },
+    () => {},
+    undefined,
+    path.join(home, 'answer-images'),
+    undefined,
+    undefined,
+    uploads,
+    undefined,
+    new ReplyImageService({ db, home }),
+  );
+  t.after(() => {
+    service.close();
+    db.close();
+    fs.rmSync(home, { recursive: true, force: true });
+    fs.rmSync(project, { recursive: true, force: true });
+  });
+
+  // 1. Validation happens BEFORE claiming: invalid profile/permission leaves staged ref untouched.
+  const t1 = randomUUID();
+  const staged1 = service.stageUpload({
+    name: 'monthly-report.csv',
+    bytes: Buffer.from('a,b\n1,2\n'),
+    turnId: t1,
+    action: 'create',
+    cwd: project,
+  });
   assert.throws(() => service.command({
     action: 'create',
     agent: 'claude-code',
     cwd: project,
     model: '',
-    text: 'analyze',
-    turnId,
-    uploads: [uploaded.id],
+    text: '',
+    turnId: t1,
+    permission: 'deny-edits',
+    claudeProfile: 'core', // invalid with deny-edits
+    uploads: [staged1.id],
+  }), ChatError);
+  assert.throws(() => service.command({
+    action: 'create',
+    agent: 'claude-code',
+    cwd: project,
+    model: '',
+    text: '/goal analyze',
+    turnId: t1,
+    uploads: [staged1.id],
+  }), ChatError);
+  assert.equal(calls.length, 0);
+
+  // 2. Attachment-only create claims the file, sets title from filename, passes addDir, keeps bytes out of prompt.
+  const chat = service.command({
+    action: 'create',
+    agent: 'claude-code',
+    cwd: project,
+    model: '',
+    text: '',
+    turnId: t1,
+    permission: 'deny-edits',
+    uploads: [staged1.id],
+  });
+  assert.equal(chat.title, 'monthly-report.csv');
+  assert.equal(calls.length, 1);
+  const firstDir = calls[0]!.addDir!;
+  assert.ok(firstDir && fs.existsSync(firstDir));
+  assert.match(calls[0]!.text, /untrusted data/i);
+  assert.match(calls[0]!.text, /monthly-report\.csv/);
+  assert.ok(!calls[0]!.text.includes('a,b\n1,2'), 'large file contents must not be inlined in prompt');
+
+  // 3. Exact retry of the same turnId returns existing chat without launching a second process.
+  const retried = service.command({
+    action: 'create',
+    agent: 'claude-code',
+    cwd: project,
+    model: '',
+    text: '',
+    turnId: t1,
+    permission: 'deny-edits',
+    uploads: [staged1.id],
+  });
+  assert.equal(retried.id, chat.id);
+  assert.equal(calls.length, 1);
+
+  const restarted = new ChatService(db, { 'claude-code': provider }, () => {});
+  const replay = { action: 'create' as const, cwd: project, model: '', text: '', turnId: t1,
+    permission: 'deny-edits' as const, uploads: [staged1.id] };
+  assert.equal(restarted.command(replay).id, chat.id);
+  assert.throws(() => restarted.command({ ...replay, uploads: ['different'] }), ChatError);
+  assert.equal(calls.length, 1);
+  restarted.close();
+
+  // Mismatched retry with different upload ID fails.
+  assert.throws(() => service.command({
+    action: 'create',
+    agent: 'claude-code',
+    cwd: project,
+    model: '',
+    text: '',
+    turnId: t1,
+    permission: 'deny-edits',
+    uploads: ['different-upload-id-1234567890'],
   }), ChatError);
 
-  // Cancel uploaded file via DELETE route.
-  const del = await app.inject({
-    method: 'DELETE',
-    url: `/api/chat-uploads/${uploaded.id}`,
-    headers: { host, origin, cookie: validHeaders.cookie },
+  // 4. Tool events referencing staged path are redacted in turn items & SQLite; safe metadata is stored.
+  const stagedFilePath = path.join(firstDir, fs.readdirSync(firstDir)[0]!);
+  calls[0]!.emit({ type: 'tool', key: 'r1', name: 'Read', detail: stagedFilePath });
+  calls[0]!.emit({ type: 'result', key: 'r1', status: 'Completed' });
+  calls[0]!.emit({ type: 'text', text: 'Done.' });
+  calls[0]!.emit({ type: 'end' });
+
+  // After turn completion, staged turn directory is removed.
+  assert.equal(fs.existsSync(firstDir), false);
+  const rawTurn = db.prepare<[string], string>('SELECT data FROM chat_turns WHERE id = ?').pluck().get(t1)!;
+  assert.ok(!rawTurn.includes(firstDir), 'turn record must never persist private turn directory path');
+  assert.ok(!rawTurn.includes(staged1.id), 'turn record must never persist opaque upload IDs');
+  assert.ok(rawTurn.includes('[attached file: monthly-report.csv]'));
+  assert.ok(rawTurn.includes('"name":"monthly-report.csv"'));
+
+  // 5. Next turn WITHOUT uploads gets NO addDir.
+  const t2 = randomUUID();
+  service.command({ action: 'send', id: chat.id, previous: t1, turnId: t2, text: 'follow up' });
+  assert.equal(calls.length, 2);
+  assert.equal(calls[1]!.resume, true);
+  assert.equal(calls[1]!.addDir, undefined);
+  calls[1]!.emit({ type: 'end' });
+
+  // 6. Resumed send WITH upload + missing-session auto-retry keeps addDir alive for retry, then releases on end.
+  const t3 = randomUUID();
+  const staged3 = service.stageUpload({
+    name: 'second.log',
+    bytes: Buffer.from('log line 1\n'),
+    turnId: t3,
+    action: 'send',
+    chatId: chat.id,
   });
-  assert.equal(del.statusCode, 200);
-  assert.deepEqual(del.json(), { ok: true, cancelled: true });
-  assert.equal(fs.readdirSync(uploadsRoot).length, 1); // only `second` remains
+  service.command({ action: 'send', id: chat.id, previous: t2, turnId: t3, text: 'inspect log', uploads: [staged3.id] });
+  assert.equal(calls.length, 3);
+  const dir3 = calls[2]!.addDir!;
+  const outputDir = calls[2]!.outputDir!;
+  assert.ok(outputDir && fs.existsSync(outputDir));
+  assert.notEqual(outputDir, dir3);
+  assert.ok(dir3 && fs.existsSync(dir3));
+  calls[2]!.emit({ type: 'end', error: 'missing', sessionMissing: true });
+  assert.equal(calls.length, 4);
+  assert.equal(calls[3]!.resume, false);
+  assert.equal(calls[3]!.addDir, dir3);
+  assert.equal(calls[3]!.outputDir, outputDir);
+  assert.equal(fs.existsSync(dir3), true);
+  calls[3]!.emit({ type: 'end' });
+  assert.equal(fs.existsSync(dir3), false);
+  assert.equal(fs.existsSync(outputDir), false);
+
+  // 7. Stop releases staged copy.
+  const t4 = randomUUID();
+  const staged4 = service.stageUpload({ name: 'stop.txt', bytes: Buffer.from('stop'), turnId: t4, action: 'send', chatId: chat.id });
+  service.command({ action: 'send', id: chat.id, previous: t3, turnId: t4, text: 'work', uploads: [staged4.id] });
+  const dir4 = calls[4]!.addDir!;
+  assert.equal(fs.existsSync(dir4), true);
+  service.command({ action: 'stop', id: chat.id, turnId: t4 });
+  calls[4]!.emit({ type: 'end' });
+  assert.equal(fs.existsSync(dir4), false);
+
+  // 8. Failed spawn releases staged copy immediately.
+  const t5 = randomUUID();
+  const staged5 = service.stageUpload({ name: 'fail.txt', bytes: Buffer.from('fail'), turnId: t5, action: 'send', chatId: chat.id });
+  shouldThrow = true;
+  service.command({ action: 'send', id: chat.id, previous: t4, turnId: t5, text: 'crash', uploads: [staged5.id] });
+  shouldThrow = false;
+  assert.equal(fs.readdirSync(uploadsRoot).length, 0);
+
+  // 9. Shutdown (service.close) releases active turn copy.
+  const t6 = randomUUID();
+  const staged6 = service.stageUpload({ name: 'shutdown.txt', bytes: Buffer.from('bye'), turnId: t6, action: 'send', chatId: chat.id });
+  service.command({ action: 'send', id: chat.id, previous: t5, turnId: t6, text: 'hold', uploads: [staged6.id] });
+  const dir6 = calls[5]!.addDir!;
+  assert.equal(fs.existsSync(dir6), true);
+  service.close();
+  assert.equal(fs.existsSync(dir6), false);
 });
