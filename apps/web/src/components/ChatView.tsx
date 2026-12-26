@@ -16,6 +16,7 @@ import { ChatReviewCard } from './ChatReviewCard.tsx';
 import { SecondOpinionControl } from './SecondOpinionControl.tsx';
 import { appendFindingsToDraft, expireReviewExcerpts, hasActiveReviews } from '../chatReview.ts';
 import { ChatSubagentBar, SubagentContextView } from './ChatSubagents.tsx';
+import { ChatScroller } from './ChatScroller.tsx';
 import { ChatPanel, ChatShell, type ChatTab } from './ChatWorkspace.tsx';
 import { FindBar, useConversationFind } from './FindBar.tsx';
 import { HighlightTerms } from './Highlight.tsx';
@@ -1209,10 +1210,7 @@ export function ChatView({
               scrollSeq={contextScrollSeq}
             />
           ) : (
-          <div ref={scroller} onScroll={e => {
-            const el = e.currentTarget;
-            pinned.current = el.scrollHeight - el.scrollTop - el.clientHeight < 56;
-          }} className="min-h-0 flex-1 overflow-y-auto">
+          <ChatScroller scroller={scroller} pinned={pinned}>
             {activeFind && !chatFind.open && (
               <div className="sticky top-0 z-10 flex items-center justify-between gap-2 border-b border-border bg-raised/95 px-4 py-1.5 text-xs backdrop-blur">
                 <span className="truncate text-muted">
@@ -1269,7 +1267,7 @@ export function ChatView({
                 {missing ? 'Chat unavailable. Start a new chat.' : !online ? 'Connecting…' : chat?.archived ? 'Sending a message will restore this chat.' : chat && chatStatusLabel[chat.status]}
               </div>}
             </div>
-          </div>
+          </ChatScroller>
           )}
             </div>
           </TranscriptProject>

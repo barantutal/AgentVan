@@ -197,6 +197,8 @@ Optional **Connected accounts** (**Settings → Integrations → Connected accou
 
 ## Chat
 
+In a long chat or subagent conversation, click the top arrow to jump to the beginning or the bottom arrow to return to the latest reply and follow new messages. Click anywhere on the scrollbar or drag its handle to move quickly through the conversation. With the scrollbar focused, use **↑** and **↓** for small steps, **Page Up** and **Page Down** for larger steps, or **Home** and **End** to jump to either end.
+
 Click a file link in an agent reply to preview the file at the referenced line. Relative links use the conversation folder. Absolute links can also open files in other known AgentVan projects. If no project matches, the path appears beside the link so you can copy it. Choose **Back** to return to the conversation.
 
 Run `npm run desktop:preview` to try this checkout alongside a running installation. It opens Electron on local port 4787 with a separate `~/.agentvan-chat-preview` profile and tmux socket. Both installations still use the same local CLI accounts, native transcripts and project files.
