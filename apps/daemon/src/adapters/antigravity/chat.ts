@@ -899,7 +899,7 @@ export function antigravityProtocol(
 }
 
 export function antigravityChat(bin: string): ChatProvider {
-  return (chat, _resume, text, emit, images) => {
+  return (chat, _resume, text, emit, images, options) => {
     const env = { ...process.env };
     for (const key of Object.keys(env)) {
       if (/^(AGENTVAN_|GEMINI_API_KEY|GOOGLE_API_KEY|GOOGLE_GENAI_USE_|GOOGLE_APPLICATION_CREDENTIALS)/.test(key)) {
@@ -907,6 +907,7 @@ export function antigravityChat(bin: string): ChatProvider {
       }
     }
     env.AGENTVAN_MANAGED = '1';
+    if (options?.outputDir) env.AGENTVAN_TURN_OUTPUT_DIR = options.outputDir;
     const child = spawn(bin, antigravityChatArgs(chat), {
       cwd: chat.cwd,
       env,

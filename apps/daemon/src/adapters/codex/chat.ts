@@ -471,12 +471,13 @@ export function codexProtocol(chat: ChatSummary, text: string, send: Send, emit:
 }
 
 export function codexChat(bin: string): ChatProvider {
-  return (chat, _resume, text, emit, images) => {
+  return (chat, _resume, text, emit, images, options) => {
     const env = { ...process.env };
     for (const key of Object.keys(env)) {
       if (/^(AGENTVAN_|CODEX_(THREAD|SESSION|TOOL_CALL)_ID|OPENAI_API_KEY)/.test(key)) delete env[key];
     }
     env.AGENTVAN_MANAGED = '1';
+    if (options?.outputDir) env.AGENTVAN_TURN_OUTPUT_DIR = options.outputDir;
     const child = spawn(bin, codexChatArgs(chat), { cwd: chat.cwd, env, stdio: ['pipe', 'pipe', 'ignore'] });
     let closed = false;
     const lost = () => {

@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { EventEmitter } from 'node:events';
 import {
-  canArchiveChat, CHAT_FILE_LIMIT, codexAgentsEnabled, defaultChatPermission, HANDOFF_BUDGETS, nativeChatCommand, phoneChatRestriction, phoneChatText, type ChatArchiveRequest,
+  canArchiveChat, CHAT_FILE_LIMIT, codexAgentsEnabled, defaultChatPermission, HANDOFF_BUDGETS, nativeChatCommand, parseReplyImageLinks, phoneChatRestriction, phoneChatText, type ChatArchiveRequest,
   EFFORT_CHOICES, MODEL_CHOICES, type ChatAgent, type ChatChanges, type ChatFileChange, type ChatFileInfo, type ChatPreferenceRequest, type ChatCommand, type ChatFrame, type ChatRequest,
   type ChatSlashCommand, type ChatStatus, type ChatSubagent, type ChatSubagentStatus, type ChatSubagentTranscript, type ChatSummary, type ChatTurn, type ChatTurnReviewIntent, type ChatUploadResponse, type EpisodeDTO, type HandoffDestination, type HandoffMode, type HandoffTriggerKind, type TranscriptItem,
 } from '@agentvan/shared';
@@ -26,6 +26,7 @@ import { exportGit } from './handoffGit.ts';
 import { buildHandoffPackage, handoffPrompt, machinePrompt, workspaceStatus, type HandoffSummaryExtras } from '../handoff.ts';
 import { prepareAttachments, AttachmentError, type ChatImage } from './attachments.ts';
 import { ChatUploads, UploadError, type UploadTarget } from './uploads.ts';
+import type { ReplyImageService } from './replyImages.ts';
 import { ReviewEvidenceCollector, type FrozenReviewEvidence, type ReviewEvidenceResult } from './reviewEvidence.ts';
 import { expandHome } from '../util.ts';
 
@@ -62,10 +63,21 @@ export type ChatEvent =
         | { kind: 'marker'; label: string };
     }
   | { type: 'commands'; commands: ChatSlashCommand[] }
+  | { type: 'artifact'; path: string }
   | { type: 'request'; request: ChatRequest; answer: (allow: boolean, answers?: string[][], automatic?: boolean, ownsImage?: (file: string) => boolean) => void }
   | { type: 'cancel'; id: string }
   | { type: 'end'; error?: string; errorKind?: HandoffTriggerKind; sessionMissing?: boolean };
-export type ChatProvider = (chat: ChatSummary, resume: boolean, text: string, emit: (event: ChatEvent) => void, images: ChatImage[]) => ChatRuntime;
+export interface ChatProviderOptions {
+  outputDir?: string;
+}
+export type ChatProvider = (
+  chat: ChatSummary,
+  resume: boolean,
+  text: string,
+  emit: (event: ChatEvent) => void,
+  images: ChatImage[],
+  options?: ChatProviderOptions,
+) => ChatRuntime;
 
 type Pending = Extract<ChatEvent, { type: 'request' }> & { timer: NodeJS.Timeout };
 type PhoneInput = { grant: string; authorized: () => boolean };
@@ -121,6 +133,8 @@ interface Live {
   runtime?: ChatRuntime;
   project?: string;
   uploads: AnswerFiles;
+  outputDir?: string;
+  registeredOutputs: Set<string>;
   reviewCollector?: ReviewEvidenceCollector;
   queue: Pending[];
   blocked: Map<string, { item: Extract<TranscriptItem, { kind: 'marker' }>; count: number }>;
@@ -207,6 +221,7 @@ export class ChatService {
     private claudeProjectsDir?: string,
     chatUploads?: ChatUploads,
     reviewHooks?: ChatReviewHooks,
+    private replyImages?: ReplyImageService,
   ) {
     this.chatUploads = chatUploads ?? new ChatUploads(
       uploadRoot ? path.join(path.dirname(uploadRoot), 'chat-uploads') : path.join(os.tmpdir(), 'agentvan-chat-uploads'),
@@ -411,6 +426,11 @@ export class ChatService {
     for (const chat of this.list()) {
       if (['working', 'approval', 'stopping'].includes(chat.status)) {
         const turn = this.readTurn(chat.turnId);
+        try {
+          this.replyImages?.reconcileInterruptedTurn(chat, turn);
+        } catch {
+          console.warn('Could not reconcile interrupted turn images.');
+        }
         if (turn.subagents?.length) {
           const endedAt = now();
           for (const sub of turn.subagents) {
@@ -425,6 +445,12 @@ export class ChatService {
         this.events.emit('activity', { type: 'request_resolved', chat: recovered, turnId: chat.turnId } satisfies ChatActivityEvent);
         this.events.emit('activity', { type: 'task_failed', chat: recovered, turnId: chat.turnId } satisfies ChatActivityEvent);
       }
+    }
+    try {
+      this.replyImages?.recover();
+    } catch {
+      // A storage failure during the optional sweep must not abort daemon startup.
+      console.warn('Could not clean up reply image storage.');
     }
   }
 
@@ -469,6 +495,26 @@ export class ChatService {
     }
   }
 
+  /**
+   * Permanently deletes an idle chat, its stored turns, and any unreferenced managed image blobs.
+   * Never modifies or deletes source files in the project directory.
+   */
+  deleteChat(id: string): { removedRefs: number; removedBlobs: number } {
+    const chat = this.get(id);
+    if (this.live.has(id) || !canArchiveChat(chat.status)) {
+      throw new ChatError('Wait for the active turn to finish before deleting this chat.');
+    }
+    this.db.transaction(() => {
+      this.db
+        .prepare('DELETE FROM chat_messages_fts WHERE rowid IN (SELECT id FROM chat_messages WHERE chat_id = ?)')
+        .run(id);
+      this.db.prepare('DELETE FROM chat_messages WHERE chat_id = ?').run(id);
+      this.db.prepare('DELETE FROM chat_turns WHERE chat_id = ?').run(id);
+      this.db.prepare('DELETE FROM chats WHERE id = ?').run(id);
+    })();
+    return this.replyImages?.deleteConversation('chat', id) ?? { removedRefs: 0, removedBlobs: 0 };
+  }
+
   private readTurn(id: string): ChatTurn {
     const raw = this.db.prepare<[string], string>('SELECT data FROM chat_turns WHERE id = ?').pluck().get(id);
     if (!raw) throw new ChatError(stale);
@@ -494,6 +540,15 @@ export class ChatService {
   onSaved(listener: (chat: ChatSummary, turn: ChatTurn) => void) {
     this.events.on('saved', listener);
     return () => { this.events.off('saved', listener); };
+  }
+
+  turns(id: string): ChatTurn[] {
+    this.get(id);
+    const live = this.live.get(id);
+    const rows = this.db.prepare<[string], string>('SELECT data FROM chat_turns WHERE chat_id = ? ORDER BY rowid')
+      .pluck().all(id).map(raw => JSON.parse(raw) as ChatTurn);
+    if (live && rows.length) rows[rows.length - 1] = live.turn;
+    return rows;
   }
 
   subscribe(id: string, send: (frame: ChatFrame) => void) {
@@ -622,6 +677,19 @@ export class ChatService {
     this.publish(live, live.queue.length ? 'approval' : 'working');
   }
 
+  private captureImages(live: Live, final = false) {
+    if (!this.replyImages) return;
+    try {
+      if (final) this.replyImages.captureTurn(live.chat, live.turn, live.outputDir, live.registeredOutputs);
+      else this.replyImages.captureTurnIncremental(live.chat, live.turn, live.outputDir, live.registeredOutputs);
+    } catch {
+      // Image I/O is best effort. Always publish the text and final turn state.
+      console.warn('Could not capture reply images.');
+    } finally {
+      if (final && live.outputDir) this.replyImages.releaseTurnOutput(live.turn.id);
+    }
+  }
+
   private finish(live: Live, error?: string, errorKind?: HandoffTriggerKind) {
     if (this.live.get(live.chat.id) !== live) return;
     this.live.delete(live.chat.id);
@@ -629,6 +697,7 @@ export class ChatService {
     this.clearQueue(live);
     live.uploads.close();
     live.runtime?.close();
+    this.captureImages(live, true);
     if (error) live.turn.error = error;
     if (errorKind) live.turn.errorKind = errorKind;
     const stopped = live.chat.status === 'stopping';
@@ -849,7 +918,8 @@ export class ChatService {
     try {
       const launch = { ...live.chat, source: undefined };
       const nextPrompt = context ? context + '\n\nCurrent request\n' + retry.prompt : retry.prompt;
-      live.runtime = provider(launch, false, nextPrompt, event => this.receive(live, event), retry.images);
+      live.runtime = provider(launch, false, nextPrompt, event => this.receive(live, event), retry.images,
+        live.outputDir ? { outputDir: live.outputDir } : undefined);
       if (this.live.get(live.chat.id) !== live) live.runtime.close();
       return true;
     } catch {
@@ -984,6 +1054,15 @@ export class ChatService {
       this.publish(live);
       return;
     }
+    if (event.type === 'artifact') {
+      if (typeof event.path === 'string' && path.isAbsolute(event.path)) {
+        const resolved = path.resolve(event.path);
+        live.registeredOutputs.add(resolved);
+        this.replyImages?.registerTurnOutput(live.turn.id, resolved);
+        this.captureImages(live);
+      }
+      return;
+    }
     if (event.type === 'subagent') {
       live.hasProviderOutput = true;
       this.applySubagentEvent(live, event);
@@ -1011,10 +1090,13 @@ export class ChatService {
         if (event.subagentId) item.subagentId = event.subagentId;
         live.tools.delete(event.key);
       }
-    } else if (!event.separate && last?.kind === 'assistant') {
-      last.text += event.text;
     } else {
-      items.push({ ...base, kind: 'assistant', text: event.text });
+      const item = !event.separate && last?.kind === 'assistant' ? last : undefined;
+      if (item) item.text += event.text;
+      else items.push({ ...base, kind: 'assistant', text: event.text });
+      if (this.replyImages && event.text.includes(')') && parseReplyImageLinks(item?.text ?? event.text).length) {
+        this.captureImages(live);
+      }
     }
     if (!live.queue.length) this.deadline(live, TURN_TIMEOUT_MS);
     live.flush ??= setTimeout(() => this.publish(live), 50);
@@ -1651,10 +1733,17 @@ export class ChatService {
       }
     }
     const prompt = (cmd.text.trim() ? cmd.text : 'Review the attached files.') + files.context;
+    let outputDir: string | undefined;
+    try {
+      outputDir = this.replyImages?.prepareTurnOutput(cmd.turnId);
+    } catch {
+      console.warn('Turn image output directory unavailable.');
+    }
     const live: Live = { chat, startedAt: Date.now(), restartingCodex,
       ...(cmd.action === 'send' && agent === 'claude-code' && !recoveringClaude && native?.kind !== 'compact'
         ? { claudeRetry: { prompt, images: files.images } } : {}),
       project: phoneGrant || portable ? undefined : projectIdentity(chat.cwd, agent), uploads: new AnswerFiles(this.uploadRoot),
+      outputDir, registeredOutputs: new Set<string>(),
       reviewCollector,
       queue: [], tools: new Map(), blocked: new Map(), subagents: new Map(), subagentItems: new Map(), subagentMetricChecks: new Map(),
       turn: { queued, id: cmd.turnId, items: initialItems, history, permission: chat.permission, claudeProfile, codexProfile, antigravityProfile,
@@ -1673,7 +1762,8 @@ export class ChatService {
       const launch = restartingCodex ? { ...chat, codexProfile, sessionId: undefined, source: undefined }
         : recoveringClaude ? { ...chat, source: undefined } : chat;
       live.runtime = provider(launch, cmd.action === 'send' && !restartingCodex && !recoveringClaude,
-        context ? context + '\n\nCurrent request\n' + prompt : prompt, event => this.receive(live, event), files.images);
+        context ? context + '\n\nCurrent request\n' + prompt : prompt, event => this.receive(live, event), files.images,
+        outputDir ? { outputDir } : undefined);
       if (this.live.get(chat.id) !== live) live.runtime.close();
     } catch { this.finish(live, 'Could not start ' + label + '. Check the project and installation.'); }
     return chat;

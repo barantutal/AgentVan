@@ -63,6 +63,8 @@ import {
   type StateSnapshot,
   type TermClientMessage,
   type TranscriptResponse,
+  REPLY_IMAGE_LIMITS,
+  type ReplyImageMapResponse,
   type UnifiedSearchDomain,
   type UnifiedSearchResponse,
 } from '@agentvan/shared';
@@ -71,6 +73,7 @@ import fastifyStatic from '@fastify/static';
 import websocket from '@fastify/websocket';
 import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from 'fastify';
 import type { AgentAdapter } from './adapters/types.ts';
+import { ReplyImageError, type ReplyImageService } from './chat/replyImages.ts';
 import { CodePreviewError, readCodePreview } from './code-preview.ts';
 import { CodeSearchService } from './code-search.ts';
 import type { Config } from './config.ts';
@@ -100,6 +103,7 @@ export interface ServerDeps {
   chatBins?: Partial<Record<InfoAgent, string>>;
   activity?: ActivityService;
   chats?: ChatService;
+  replyImages?: ReplyImageService;
   chatReviews?: ChatReviewService;
   accounts: IntegrationAccounts;
   orchestration: Orchestrator;
@@ -277,7 +281,11 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
   app.delete('/api/history', async (req: FastifyRequest<{ Querystring: { cwd?: string } }>, reply) => {
     const { cwd } = req.query;
     if (typeof cwd !== 'string') return reply.code(400).send({ error: 'Choose a project to remove from history.' });
-    return { sessionIds: store.removeProjectHistory(cwd) };
+    const sessionIds = store.removeProjectHistory(cwd);
+    if (deps.replyImages) {
+      for (const sid of sessionIds) deps.replyImages.deleteConversation('session', sid);
+    }
+    return { sessionIds };
   });
 
   app.post<{ Body: { cwd: string } }>('/api/chat-files', async (req, reply) => {
@@ -370,6 +378,82 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
         return await deps.chats.subagentTranscript(req.params.id, req.params.childId);
       } catch (err) {
         if (err instanceof ChatError) return reply.code(404).send({ error: err.message });
+        throw err;
+      }
+    },
+  );
+
+  const sendReplyImage = (
+    reply: FastifyReply,
+    served: ReturnType<ReplyImageService['readImage']>,
+    download: boolean,
+  ) => {
+    reply
+      .header('content-type', served.mime)
+      .header('x-content-type-options', 'nosniff')
+      .header('content-security-policy', "default-src 'none'; sandbox")
+      .header('cache-control', 'private, no-store');
+    if (download) {
+      reply.header('content-disposition', `attachment; filename="${served.downloadName}"`);
+    }
+    return reply.send(served.bytes);
+  };
+
+  app.get<{ Params: { id: string } }>(
+    '/api/chats/:id/images',
+    async (req, reply): Promise<ReplyImageMapResponse | undefined> => {
+      reply.header('cache-control', 'no-store');
+      if (!deps.replyImages) return { items: {} };
+      try {
+        return { items: deps.replyImages.listForChat(req.params.id, { includeLocalPaths: true }) };
+      } catch (err) {
+        if (err instanceof ReplyImageError) return reply.code(err.status).send({ error: err.message });
+        if (err instanceof ChatError) return reply.code(404).send({ error: err.message });
+        throw err;
+      }
+    },
+  );
+
+  app.get<{ Params: { id: string; imageId: string }; Querystring: { variant?: string; download?: string } }>(
+    '/api/chats/:id/images/:imageId',
+    async (req, reply) => {
+      if (!deps.replyImages) return reply.code(503).send({ error: 'Image previews are unavailable.' });
+      try {
+        const served = deps.replyImages.readImage({
+          scope: 'chat',
+          conversationId: req.params.id,
+          imageId: req.params.imageId,
+        });
+        return sendReplyImage(reply, served, req.query.download === '1' || req.query.download === 'true');
+      } catch (err) {
+        if (err instanceof ReplyImageError) return reply.code(err.status).send({ error: err.message });
+        throw err;
+      }
+    },
+  );
+
+  app.post<{ Params: { id: string; imageId: string } }>(
+    '/api/chats/:id/images/:imageId/import',
+    { bodyLimit: REPLY_IMAGE_LIMITS.maxBytes + 64 * 1024 },
+    async (req, reply) => {
+      reply.header('cache-control', 'no-store');
+      if (!deps.replyImages) return reply.code(503).send({ error: 'Image previews are unavailable.' });
+      const ct = String(req.headers['content-type'] ?? '').split(';')[0]?.trim().toLowerCase();
+      if (ct !== 'application/octet-stream') {
+        return reply.code(415).send({ error: 'Upload raw image bytes with application/octet-stream.' });
+      }
+      if (!Buffer.isBuffer(req.body) || req.body.length === 0) {
+        return reply.code(400).send({ error: 'Empty image upload.' });
+      }
+      try {
+        return deps.replyImages.importImage({
+          scope: 'chat',
+          conversationId: req.params.id,
+          imageId: req.params.imageId,
+          bytes: req.body,
+        });
+      } catch (err) {
+        if (err instanceof ReplyImageError) return reply.code(err.status).send({ error: err.message });
         throw err;
       }
     },
@@ -957,6 +1041,71 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
         return { sessionId: row.id, ...window };
       } catch {
         return reply.code(404).send({ error: 'Could not read the transcript.' });
+      }
+    },
+  );
+
+  app.get<{ Params: { id: string }; Querystring: { limit?: string; around?: string } }>(
+    '/api/sessions/:id/images',
+    async (req, reply): Promise<ReplyImageMapResponse | undefined> => {
+      reply.header('cache-control', 'no-store');
+      if (!deps.replyImages) return { items: {} };
+      const row = store.getSession(req.params.id);
+      if (!row?.transcriptPath) return reply.code(404).send({ error: 'No transcript.' });
+      const adapter = adapters.get(row.agentKind);
+      if (!adapter) return reply.code(404).send({ error: 'No adapter.' });
+      const limit = Math.min(10_000, Math.max(1, Number(req.query.limit ?? 400) || 400));
+      try {
+        const window = await adapter.readItems(row.transcriptPath, { limit, around: req.query.around || undefined });
+        return { items: deps.replyImages.listForSession(row.id, window.items) };
+      } catch (err) {
+        if (err instanceof ReplyImageError) return reply.code(err.status).send({ error: err.message });
+        return reply.code(404).send({ error: 'Could not read session images.' });
+      }
+    },
+  );
+
+  app.get<{ Params: { id: string; imageId: string }; Querystring: { variant?: string; download?: string } }>(
+    '/api/sessions/:id/images/:imageId',
+    async (req, reply) => {
+      if (!deps.replyImages) return reply.code(503).send({ error: 'Image previews are unavailable.' });
+      try {
+        const served = deps.replyImages.readImage({
+          scope: 'session',
+          conversationId: req.params.id,
+          imageId: req.params.imageId,
+        });
+        return sendReplyImage(reply, served, req.query.download === '1' || req.query.download === 'true');
+      } catch (err) {
+        if (err instanceof ReplyImageError) return reply.code(err.status).send({ error: err.message });
+        throw err;
+      }
+    },
+  );
+
+  app.post<{ Params: { id: string; imageId: string } }>(
+    '/api/sessions/:id/images/:imageId/import',
+    { bodyLimit: REPLY_IMAGE_LIMITS.maxBytes + 64 * 1024 },
+    async (req, reply) => {
+      reply.header('cache-control', 'no-store');
+      if (!deps.replyImages) return reply.code(503).send({ error: 'Image previews are unavailable.' });
+      const ct = String(req.headers['content-type'] ?? '').split(';')[0]?.trim().toLowerCase();
+      if (ct !== 'application/octet-stream') {
+        return reply.code(415).send({ error: 'Upload raw image bytes with application/octet-stream.' });
+      }
+      if (!Buffer.isBuffer(req.body) || req.body.length === 0) {
+        return reply.code(400).send({ error: 'Empty image upload.' });
+      }
+      try {
+        return deps.replyImages.importImage({
+          scope: 'session',
+          conversationId: req.params.id,
+          imageId: req.params.imageId,
+          bytes: req.body,
+        });
+      } catch (err) {
+        if (err instanceof ReplyImageError) return reply.code(err.status).send({ error: err.message });
+        throw err;
       }
     },
   );

@@ -1405,7 +1405,16 @@ export interface PhoneChat extends Pick<ChatSummary, 'id' | 'agent' | 'model' | 
 }
 
 export interface PhoneChatPage {
-  messages: { kind: 'user' | 'assistant'; text: string; truncated: boolean; turnStart?: boolean; turnKey?: string; activity?: string[] }[];
+  messages: {
+    kind: 'user' | 'assistant';
+    text: string;
+    truncated: boolean;
+    turnStart?: boolean;
+    turnKey?: string;
+    itemId?: string;
+    images?: import('./replyImages.ts').ReplyImageRef[];
+    activity?: string[];
+  }[];
   before?: number;
   turnId: string;
   pending?: PhoneChatRequest;
@@ -1621,3 +1630,5 @@ export function classifyLimitError(message: string | null | undefined): HandoffT
   if (USAGE_LIMIT_RE.test(message)) return 'usage_limit';
   return undefined;
 }
+
+export * from './replyImages.ts';

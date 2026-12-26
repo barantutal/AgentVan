@@ -5,8 +5,29 @@ import path from 'node:path';
 const cookie = '__Host-agentvan_phone';
 const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
 const secret = /^[a-f0-9]{64}$/;
+const imageIdRe = /^[A-Za-z0-9_-]{16,64}$/;
+const imageMimes = ['image/png', 'image/jpeg', 'image/webp'];
+const imageStatuses = ['ready', 'missing', 'unsupported', 'denied', 'oversized', 'invalid'];
+const MAX_REMOTE_IMAGE_BYTES = 16 * 1024 * 1024;
 const text = value => typeof value === 'string';
 const policies = ['send', 'send-safe', 'stop', 'decide', 'queue', 'steer'];
+
+function sanitizeRemoteImage(img) {
+  if (!img || !text(img.id) || !imageIdRe.test(img.id) || !text(img.href) || !text(img.caption) ||
+      !text(img.filename) || !imageStatuses.includes(img.status)) return null;
+  const out = { id: img.id, href: img.href, caption: img.caption, filename: img.filename, status: img.status };
+  if (img.status === 'ready') {
+    if (!imageMimes.includes(img.mime) || !Number.isInteger(img.width) || img.width < 1 ||
+        !Number.isInteger(img.height) || img.height < 1) return null;
+    out.mime = img.mime;
+    out.width = img.width;
+    out.height = img.height;
+    if (Number.isInteger(img.bytes) && img.bytes > 0) out.bytes = img.bytes;
+  } else if (text(img.reason)) {
+    out.reason = img.reason;
+  }
+  return out;
+}
 
 export function machineOrigin(value) {
   if (!text(value) || !/^https:\/\/[a-z0-9-]+\.[a-z0-9-]+\.ts\.net(:[0-9]{1,5})?\/?$/i.test(value)) return;
@@ -63,8 +84,18 @@ function result(op, data) {
   }
   if (op === 'history' && text(data.turnId) && Array.isArray(data.messages) &&
       data.messages.every(m => ['user', 'assistant'].includes(m.kind) && text(m.text) &&
-        (m.turnKey == null || text(m.turnKey)) && (!m.activity || (Array.isArray(m.activity) && m.activity.every(text)))) &&
-      (data.before == null || Number.isSafeInteger(data.before)) && validRequest(data.pending)) return data;
+        (m.turnKey == null || text(m.turnKey)) &&
+        (m.itemId == null || text(m.itemId)) &&
+        (m.images == null || (Array.isArray(m.images) && m.images.every(img => sanitizeRemoteImage(img) !== null))) &&
+        (!m.activity || (Array.isArray(m.activity) && m.activity.every(text)))) &&
+      (data.before == null || Number.isSafeInteger(data.before)) && validRequest(data.pending)) {
+    return {
+      ...data,
+      messages: data.messages.map(m => m.images
+        ? { ...m, images: m.images.map(sanitizeRemoteImage) }
+        : m),
+    };
+  }
   if (op === 'options' && text(data.ticket) && Array.isArray(data.projects) && Array.isArray(data.agents) &&
       data.projects.every(p => text(p.id) && text(p.name)) && data.agents.every(a =>
         text(a.agent) && Array.isArray(a.models) && a.models.every(m => text(m.label) && text(m.value)))) return data;
@@ -73,7 +104,7 @@ function result(op, data) {
   throw new Error('Unexpected response');
 }
 
-function route(op, chat, before, body) {
+function route(op, chat, before, body, imageId, variant) {
   if (op === 'summary') return '/api/state';
   if (op === 'options') return '/api/chats/options';
   if (op === 'receiveGit' && text(body?.ticket) && text(body.project) && text(body.base)) return '/api/handoff-git';
@@ -81,12 +112,27 @@ function route(op, chat, before, body) {
   if (!text(chat) || !uuid.test(chat)) return;
   if (op === 'handoff') return '/api/chat/' + chat + '/handoff';
   if (op === 'machinePatch') return '/api/chat/' + chat + '/machine-patch';
+  if (op === 'chatImage' && text(imageId) && imageIdRe.test(imageId)) {
+    const v = variant === 'thumb' || variant === 'original' ? '?variant=' + variant : '';
+    return '/api/chat/' + chat + '/images/' + imageId + v;
+  }
   if (op === 'history') {
     if (before == null) return '/api/chat/' + chat;
     if (Number.isSafeInteger(before) && before > 0) return '/api/chat/' + chat + '?before=' + before;
   }
   if (op === 'act' && policies.includes(body?.action) && text(body.grant) && text(body.turnId))
     return '/api/chat/' + chat;
+}
+
+async function readBinary(response, limit) {
+  const chunks = [];
+  let bytes = 0;
+  for await (const part of response.body) {
+    bytes += part.length;
+    if (bytes > limit) throw new Error('Response too large');
+    chunks.push(part);
+  }
+  return Buffer.concat(chunks, bytes);
 }
 
 async function json(response) {
@@ -176,7 +222,7 @@ export function machineClient(home, storage, request = fetch) {
   }
   return async function handle(input) {
     try { load(); } catch { return { error: 'storage' }; }
-    const { op, id, chat, before, body } = input ?? {};
+    const { op, id, chat, before, body, imageId, variant } = input ?? {};
     try {
       if (op === 'list') return { data: list() };
       if (op === 'pair') return await pair(input);
@@ -188,7 +234,7 @@ export function machineClient(home, storage, request = fetch) {
         hosts.delete(id);
         return { data: list() };
       }
-      const endpoint = route(op, chat, before, body);
+      const endpoint = route(op, chat, before, body, imageId, variant);
       if (!endpoint) return { error: 'invalid' };
       let token;
       try { token = tokenFor(host); } catch { return { error: 'storage' }; }
@@ -205,6 +251,15 @@ export function machineClient(home, storage, request = fetch) {
           if (response.status === 422) return { error: op === 'machinePatch' ? 'gitSource' : 'gitDestination' };
         }
         return { error: ({ 401: 'unpaired', 403: 'denied', 404: 'missing', 409: 'changed', 400: 'invalid' })[response.status] ?? 'offline' };
+      }
+      if (op === 'chatImage') {
+        const mime = String(response.headers.get('content-type') ?? '').split(';')[0].trim().toLowerCase();
+        if (!imageMimes.includes(mime)) {
+          await response.body?.cancel();
+          return { error: 'invalid' };
+        }
+        const buf = await readBinary(response, MAX_REMOTE_IMAGE_BYTES);
+        return hosts.get(id) === host ? { data: { mime, data: buf.toString('base64') } } : { error: 'removed' };
       }
       const data = result(op, await json(response));
       return hosts.get(id) === host ? { data } : { error: 'removed' };

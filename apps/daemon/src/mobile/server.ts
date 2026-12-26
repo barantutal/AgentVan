@@ -25,7 +25,7 @@ import { iosChannel } from './iosPush.ts';
 import { available, Devices, LIFETIME, projectNames, subscription, validOrigin } from './devices.ts';
 
 const COOKIE = '__Host-agentvan_phone';
-type Deps = Pick<ServerDeps, 'store' | 'sessions' | 'search' | 'config' | 'chats' | 'activity'> &
+type Deps = Pick<ServerDeps, 'store' | 'sessions' | 'search' | 'config' | 'chats' | 'replyImages' | 'activity'> &
   TaskDeps &
   ReviewDeps & {
     devices?: Devices;
@@ -118,7 +118,7 @@ export async function phoneServer(
       });
       const identify = (req: FastifyRequest) =>
         devices.origin === origin ? devices.identify(req.cookies[COOKIE]) : undefined;
-      const phoneChats = chatRoutes(api, deps.chats, devices, identify, deps.adapters);
+      const phoneChats = chatRoutes(api, deps.chats, devices, identify, deps.adapters, deps.replyImages);
       taskRoutes(api, deps, identify);
       reviewRoutes(api, deps, identify);
 

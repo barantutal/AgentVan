@@ -12,6 +12,7 @@ import { useStore } from '../store.ts';
 import { useFreshStart } from './ContextNotice.tsx';
 import { HandoffDraftEditor } from './HandoffDraftEditor.tsx';
 import { Icon } from './Icon.tsx';
+import { ReplyImagesContext } from './ReplyImageCard.tsx';
 import { Item } from './TranscriptView.tsx';
 
 export interface SessionDraft {
@@ -22,14 +23,14 @@ export interface SessionDraft {
 
 export function EarlierMessages({ messages, terms = [] }: { messages: SessionChatPreview['messages']; terms?: string[] }) {
   if (!messages.length) return null;
-  return <div className="space-y-3">
+  return <ReplyImagesContext.Provider value={null}><div className="space-y-3">
     <p className="text-center text-xs text-faint">Recent messages from Sessions</p>
     {messages.map(m => <Item key={m.id} terms={terms} target={false}
       item={{ kind: m.kind, text: m.text + (m.truncated ? '…' : ''), at: null, id: 'source-' + m.id }} />)}
     <div className="flex items-center gap-2 text-xs text-faint">
       <span className="h-px flex-1 bg-border" />Continued in Chat<span className="h-px flex-1 bg-border" />
     </div>
-  </div>;
+  </div></ReplyImagesContext.Provider>;
 }
 
 export function SourceEditor({ origin, fork, toggle, text, change, disabled, target, onBusy, extraChars = 0 }: {

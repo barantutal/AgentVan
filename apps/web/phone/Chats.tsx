@@ -1,7 +1,8 @@
-import { Fragment, memo, useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react';
-import { phoneChatText, type ChatAnswer, type PhoneChatRequest, type PhoneChat, type PhoneChatPage } from '@agentvan/shared';
+import { Fragment, memo, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react';
+import { phoneChatText, type ChatAnswer, type PhoneChatRequest, type PhoneChat, type PhoneChatPage, type ReplyImageRef } from '@agentvan/shared';
 import { agents, api, isDemo, PhoneError, Unpaired } from './api.ts';
 import { Markdown } from '../src/components/Markdown.tsx';
+import { ReplyImagesContext, ReplyImagesProvider, type ReplyImageAdapter } from '../src/components/ReplyImageCard.tsx';
 import { mergeChatPage, messageKeys, quoteText, selectionOrMessage } from '../src/chatTools.ts';
 import { FileInput, payload } from '../src/components/AnswerFiles.tsx';
 import { phoneAnswers, phoneDraftKey, phoneQuestionKey, useChatDraft } from '../src/chatDrafts.ts';
@@ -122,6 +123,7 @@ const Transcript = memo(function Transcript({ messages, agent, canInsert, disabl
   disabled: boolean;
   insert: RefObject<(text: string, quote: boolean) => void>;
 }) {
+  const replyImages = useContext(ReplyImagesContext);
   const keys = messageKeys(messages);
   const previousTail = useRef<string | null | undefined>(undefined);
   const outgoing = useRef<HTMLElement>(null);
@@ -145,7 +147,14 @@ const Transcript = memo(function Transcript({ messages, agent, canInsert, disabl
         <small>{m.kind === 'user' ? 'You' : agents[agent]}</small>
         {m.kind === 'assistant' ? (
           <div className="markdown">
-            <MessageMarkdown text={m.text} />
+            <MessageMarkdown
+              text={m.text}
+              replyImages={
+                replyImages && m.images?.length
+                  ? { itemId: m.itemId ?? String(index), refs: m.images, loading: false, adapter: replyImages }
+                  : undefined
+              }
+            />
           </div>
         ) : (
           <div>{m.text}</div>
@@ -341,8 +350,26 @@ export function ChatDetail({
   useLayoutEffect(() => {
     if (pending) decision.current?.scrollIntoView({ block: 'start' });
   }, [pending?.id]);
+  const phoneImageAdapter = useMemo<ReplyImageAdapter>(() => {
+    const byItem: Record<string, ReplyImageRef[]> = {};
+    for (const m of page?.messages ?? []) {
+      if (m.itemId && m.images?.length) byItem[m.itemId] = m.images;
+    }
+    return {
+      byItem,
+      loading: false,
+      imageUrl: (imageId, opts) => {
+        const qs = new URLSearchParams();
+        if (opts?.variant) qs.set('variant', opts.variant);
+        if (opts?.download) qs.set('download', '1');
+        const suffix = qs.toString();
+        return `/api/chat/${encodeURIComponent(chat.id)}/images/${encodeURIComponent(imageId)}${suffix ? `?${suffix}` : ''}`;
+      },
+    };
+  }, [chat.id, page?.messages]);
+
   return (
-    <>
+    <ReplyImagesProvider adapter={phoneImageAdapter}>
       <div className="thread-title">
         <h1>{chat.title || chat.project}</h1>
         <span>
@@ -457,7 +484,7 @@ export function ChatDetail({
             : 'Read only · Enable Allow Continue for this phone on desktop to reply.'}
         </p>
       )}
-    </>
+    </ReplyImagesProvider>
   );
 }
 

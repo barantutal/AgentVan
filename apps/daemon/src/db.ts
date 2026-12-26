@@ -334,6 +334,45 @@ const MIGRATIONS: (string | ((db: DB) => void))[] = [
   );
   CREATE INDEX IF NOT EXISTS chat_reviews_chat ON chat_reviews (chat_id, created_at ASC);
   `,
+  `
+  -- Content-addressed managed image artifacts (kept separate from transcript text).
+  CREATE TABLE IF NOT EXISTS reply_image_blobs (
+    digest     TEXT PRIMARY KEY,
+    mime       TEXT NOT NULL,
+    width      INTEGER NOT NULL,
+    height     INTEGER NOT NULL,
+    bytes      INTEGER NOT NULL,
+    ext        TEXT NOT NULL,
+    created_at TEXT NOT NULL
+  );
+
+  -- Conversation-bound opaque references for images appearing in assistant replies.
+  CREATE TABLE IF NOT EXISTS reply_images (
+    id              TEXT PRIMARY KEY,
+    scope           TEXT NOT NULL,              -- chat | session
+    conversation_id TEXT NOT NULL,
+    turn_id         TEXT NOT NULL,
+    item_id         TEXT NOT NULL,
+    href            TEXT NOT NULL,
+    caption         TEXT NOT NULL,
+    filename        TEXT NOT NULL,
+    source_kind     TEXT NOT NULL,              -- project | turn-output | imported | external
+    source_path     TEXT,
+    blob_digest     TEXT REFERENCES reply_image_blobs(digest),
+    mime            TEXT,
+    width           INTEGER,
+    height          INTEGER,
+    bytes           INTEGER,
+    status          TEXT NOT NULL,              -- ready | missing | unsupported | denied | oversized | invalid
+    reason          TEXT,
+    can_import      INTEGER NOT NULL DEFAULT 0,
+    created_at      TEXT NOT NULL,
+    updated_at      TEXT NOT NULL,
+    UNIQUE (scope, conversation_id, item_id, href)
+  );
+  CREATE INDEX IF NOT EXISTS reply_images_conv ON reply_images (scope, conversation_id);
+  CREATE INDEX IF NOT EXISTS reply_images_blob ON reply_images (blob_digest);
+  `,
 ];
 
 // Only index fields visible on the summary card. A damaged cache entry must not prevent startup.

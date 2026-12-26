@@ -1011,7 +1011,7 @@ export function App() {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (!(e.metaKey || e.ctrlKey) || e.altKey) return;
-      if (document.querySelector('dialog[data-session-switcher][open]')) return;
+      if (document.querySelector('dialog[data-session-switcher][open]') || document.querySelector('[data-reply-image-lightbox]')) return;
       const key = e.key.toLowerCase();
       if (key === 'k' && !e.shiftKey) {
         e.preventDefault();

@@ -56,6 +56,15 @@ The phone polls the dedicated listener for status and streams the open working t
 
 Use **Load earlier messages** at the top of a chat to read older turns. New replies follow the bottom while you are there. Scroll up to pause following, then tap **↓ Latest** to return to the latest reply and follow live output again.
 
+### Reply image previews on phones and paired desktops
+
+Shared chats render authorized PNG, JPEG and WebP screenshots inline with a touch-friendly pinch/pan lightbox and download action. Paired remote desktops (**Machines**) fetch image bytes through the desktop IPC client (`chatImage`) using the saved pairing credential with `redirect: 'error'` and revoke temporary object URLs automatically.
+
+- Every thumbnail, full-size and download request (`/api/chat/:id/images/:imageId`) rechecks device authentication, active pairing, pinned folder grant and conversation ownership on the host daemon with `Cache-Control: private, no-store`.
+- Removing a folder grant or revoking a device immediately blocks subsequent image reads.
+- Mobile and remote image metadata omits local host paths (`displayPath`) and local file-import actions; push notifications and relay traffic never include host paths, secrets or image bytes.
+- Read-only terminal session views (`/api/messages/:id`) do not expose local filesystem image routes and keep links as plain text rather than broadening permissions.
+
 ### Activity Timeline
 
 Open the **Activity** tab on the phone to review a reverse-chronological timeline of verified Chat and terminal Session lifecycle events across Claude Code, Codex, Gemini CLI and Antigravity: task starts, completions, failures, stops, approval requests/decisions and questions/answers. Streaming deltas and individual tool calls are excluded.

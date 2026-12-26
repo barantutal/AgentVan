@@ -1,8 +1,10 @@
-import { codexAgentsEnabled, continuationPrompt, nativeChatCommand, phoneChatRestriction, searchTerms, type AgentModelChoice, type ChatReviewFinding, type ChatReviewMode, type ChatReviewRecord, type ChatReviewsResponse, type ChatSlashCommand, type ChatSubagentTranscript, type ChatToolProfile, type SessionChatPreview, type ChatAgent, type ChatAnswer, type ChatCommand, type ChatPermission, type ChatFrame, type ChatRequest, type ChatSummary, type ChatTurn } from '@agentvan/shared';
+import { codexAgentsEnabled, continuationPrompt, nativeChatCommand, phoneChatRestriction, searchTerms, type AgentModelChoice, type ChatReviewFinding, type ChatReviewMode, type ChatReviewRecord, type ChatReviewsResponse, type ChatSlashCommand, type ChatSubagentTranscript, type ChatToolProfile, type ReplyImageRef, type SessionChatPreview, type ChatAgent, type ChatAnswer, type ChatCommand, type ChatPermission, type ChatFrame, type ChatRequest, type ChatSummary, type ChatTurn } from '@agentvan/shared';
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useStore as useComposer } from 'zustand';
 import { desktopComposer, questionDraftsFor, pruneQuestions } from '../desktopDrafts.ts';
 import { api, ApiError, wsUrl } from '../api.ts';
+import { chatImageUrl, hasReplyImageCandidates, NO_REPLY_IMAGES } from '../replyImages.ts';
+import { ReplyImagesProvider, type ReplyImageAdapter } from './ReplyImageCard.tsx';
 import { activityLabel, chatStatusLabel, groupActivity, toolTitle } from '../chatActivity.ts';
 import { collectChatSubagents } from '../chatSubagents.ts';
 import { chatDefaults, chatToolProfile, needsNewChat, projectPermissionKey, resolvedNewChatPermission, resolvedNewChatToolProfile, switchedPermission } from '../newSession.ts';
@@ -488,12 +490,19 @@ export function ChatView({
   const activeSubagent = activeSubagentId
     ? subagents.find(s => s.id === activeSubagentId || s.childId === activeSubagentId)
     : undefined;
+  const [replyImageState, setReplyImageState] = useState<{
+    chatId: string;
+    settledSig: string;
+    items: Record<string, ReplyImageRef[]>;
+  }>({ chatId: '', settledSig: '', items: {} });
+  const replyImageMap = replyImageState.chatId === id ? replyImageState.items : NO_REPLY_IMAGES;
+
   const chatFind = useConversationFind({
     enabled: Boolean(id || origin),
     containerRef: findScopeRef,
     resetKey: id || (origin ? 'origin:' + origin.session.id : 'new'),
     initialQuery: activeFind?.query,
-    contentDeps: [data?.turns, origin?.preview.messages, activeSubagent?.id, subagentRev],
+    contentDeps: [data?.turns, origin?.preview.messages, activeSubagent?.id, subagentRev, replyImageMap],
     onBeforeScroll: () => { pinned.current = false; },
     onClose: () => { setActiveFind(undefined); },
   });
@@ -505,7 +514,7 @@ export function ChatView({
   useEffect(() => {
     if (!activeSubagent) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape' || chatFind.open) return;
+      if (e.key !== 'Escape' || chatFind.open || document.querySelector('[data-reply-image-lightbox]')) return;
       const target = e.target as HTMLElement | null;
       if (target && (target.tagName === 'TEXTAREA' || target.tagName === 'INPUT' || target.isContentEditable)) return;
       selectSubagent(null);
@@ -879,6 +888,76 @@ export function ChatView({
     handoff: !chat ? 'Start a chat before handing off' : waiting,
     new: undefined,
   };
+  const replyImageSignature = useMemo(() => {
+    if (!id || !data?.turns.length) return '';
+    const parts: string[] = [];
+    for (const turn of data.turns) {
+      for (const item of turn.items) {
+        if (item.kind === 'assistant' && hasReplyImageCandidates(item.text)) {
+          parts.push(`${item.id}:${item.text.length}`);
+        }
+      }
+    }
+    return parts.length ? `${id}|${data.chat.status}|${parts.join(',')}` : '';
+  }, [id, data]);
+
+  const replyImagesLoading =
+    Boolean(id && replyImageSignature) &&
+    (replyImageState.chatId !== id || replyImageState.settledSig !== replyImageSignature);
+
+  useEffect(() => {
+    if (!id || !replyImageSignature) return;
+    let cancelled = false;
+    const delay = data?.chat.status === 'working' ? 250 : 0;
+    const timer = window.setTimeout(() => {
+      api.chatImages(id).then(
+        (res) => {
+          if (cancelled) return;
+          setReplyImageState({ chatId: id, settledSig: replyImageSignature, items: res.items });
+        },
+        () => {
+          if (cancelled) return;
+          setReplyImageState((prev) => ({
+            chatId: id,
+            settledSig: replyImageSignature,
+            items: prev.chatId === id ? prev.items : {},
+          }));
+        },
+      );
+    }, delay);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [id, replyImageSignature]);
+
+  const importChatImage = useCallback(async (itemId: string, imageId: string, file: File) => {
+    if (!id) return;
+    const bytes = await file.arrayBuffer();
+    const updated = await api.importChatImage(id, imageId, bytes);
+    setReplyImageState((prev) => {
+      const currentItems = prev.chatId === id ? prev.items : {};
+      return {
+        ...prev,
+        chatId: id,
+        items: {
+          ...currentItems,
+          [itemId]: (currentItems[itemId] ?? []).map((r) => (r.id === imageId ? updated : r)),
+        },
+      };
+    });
+  }, [id]);
+
+  const replyImagesAdapter = useMemo<ReplyImageAdapter>(
+    () => ({
+      byItem: replyImageMap,
+      loading: replyImagesLoading,
+      imageUrl: (imageId, opts) => (id ? chatImageUrl(id, imageId, opts) : ''),
+      importImage: id ? importChatImage : undefined,
+    }),
+    [replyImageMap, replyImagesLoading, id, importChatImage],
+  );
+
   const shortcuts = useChatShortcuts(chat?.cwd ?? cwd.trim(), data?.turns, input, text, setText, locked, {
     live: data?.commands, agent, profile: toolProfile, unavailable, run: runAppCommand, limits: showLimits,
   });
@@ -1198,6 +1277,7 @@ export function ChatView({
         )}
         {id || origin ? (
           <TranscriptProject value={chat?.cwd ?? origin?.preview.cwd}>
+            <ReplyImagesProvider adapter={replyImagesAdapter}>
             <div ref={findScopeRef} className="flex min-h-0 flex-1 flex-col">
           {activeSubagent && chat ? (
             <SubagentContextView
@@ -1270,6 +1350,7 @@ export function ChatView({
           </ChatScroller>
           )}
             </div>
+            </ReplyImagesProvider>
           </TranscriptProject>
         ) : (
           <div className={column + ' flex flex-1 flex-col justify-end pb-5 pt-8'}>

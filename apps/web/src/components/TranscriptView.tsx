@@ -1,7 +1,8 @@
-import { isLiveExternalSession, type SessionDTO, searchTerms, type TranscriptItem } from '@agentvan/shared';
-import { createContext, useContext, useEffect, useMemo, useRef, useState } from 'react';
+import { isLiveExternalSession, type ReplyImageRef, type SessionDTO, searchTerms, type TranscriptItem } from '@agentvan/shared';
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { api } from '../api.ts';
 import { filePreview, type FileReference } from '../markdownFileLink.ts';
+import { hasReplyImageCandidates, NO_REPLY_IMAGES, sessionImageUrl } from '../replyImages.ts';
 import { clockTime, effortText, formatContext, formatCost, IS_MAC, relativeTime, sessionTitle, shortModel, statusLabel, statusTone } from '../format.ts';
 import { type Find, useStore } from '../store.ts';
 import { EpisodeCard } from './EpisodeCard.tsx';
@@ -9,6 +10,7 @@ import { FindBar, useConversationFind } from './FindBar.tsx';
 import { HighlightTerms } from './Highlight.tsx';
 import { Icon } from './Icon.tsx';
 import { Markdown } from './Markdown.tsx';
+import { ReplyImagesContext, ReplyImagesProvider, type ReplyImageAdapter } from './ReplyImageCard.tsx';
 import { StatusDot, TONE_BADGE } from './StatusDot.tsx';
 import { ContinueInChat, SwitchAgent } from './SwitchAgent.tsx';
 
@@ -30,6 +32,7 @@ async function openReplyFile(file: FileReference, cwd: string | null | undefined
 
 export function Item({ item, terms, target }: { item: TranscriptItem; terms: string[]; target: boolean }) {
   const projectPath = useContext(TranscriptProject);
+  const replyImages = useContext(ReplyImagesContext);
   const ring = target ? 'ring-2 ring-attention/70 rounded-lg' : '';
   switch (item.kind) {
     case 'user':
@@ -50,7 +53,17 @@ export function Item({ item, terms, target }: { item: TranscriptItem; terms: str
           data-item-id={item.id}
           className={`px-3.5 text-[13px] leading-relaxed @min-[560px]/chat:text-sm @min-[1200px]/chat:text-[15px] ${target ? `py-2 ${ring}` : ''}`}
         >
-          <Markdown text={item.text} terms={terms} openFile={file => openReplyFile(file, projectPath)} />
+          <Markdown
+            text={item.text}
+            terms={terms}
+            openFile={file => openReplyFile(file, projectPath)}
+            replyImages={replyImages ? {
+              itemId: item.id,
+              refs: replyImages.byItem[item.id],
+              loading: replyImages.loading,
+              adapter: replyImages,
+            } : undefined}
+          />
         </div>
       );
     case 'tool':
@@ -91,6 +104,12 @@ export function TranscriptView({ session, find }: { session: SessionDTO; find?: 
   const [latest, setLatest] = useState(false);
   const [loadingMore, setLoadingMore] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [replyImageState, setReplyImageState] = useState<{
+    sessionId: string;
+    settledSig: string;
+    items: Record<string, ReplyImageRef[]>;
+  }>({ sessionId: '', settledSig: '', items: {} });
+  const replyImageMap = replyImageState.sessionId === session.id ? replyImageState.items : NO_REPLY_IMAGES;
   const scrollRef = useRef<HTMLDivElement>(null);
   const endRef = useRef<HTMLDivElement>(null);
   const shouldAutoScroll = useRef(true);
@@ -109,7 +128,7 @@ export function TranscriptView({ session, find }: { session: SessionDTO; find?: 
     containerRef: scrollRef,
     resetKey: session.id,
     initialQuery: find?.query,
-    contentDeps: [items],
+    contentDeps: [items, replyImageMap],
   });
   const episodeTerms = transcriptFind.open ? transcriptFind.terms : find?.summary ? globalTerms : undefined;
   const itemTerms = transcriptFind.open ? transcriptFind.terms : find?.summary ? [] : globalTerms;
@@ -204,6 +223,69 @@ export function TranscriptView({ session, find }: { session: SessionDTO; find?: 
     setLatest(true);
     setLimit(INITIAL_LIMIT);
   };
+
+  const sessionImageSignature = useMemo(() => {
+    if (!items?.length) return '';
+    const parts: string[] = [];
+    for (const item of items) {
+      if (item.kind === 'assistant' && hasReplyImageCandidates(item.text)) {
+        parts.push(`${item.id}:${item.text.length}`);
+      }
+    }
+    return parts.length ? `${session.id}|${targetId ?? ''}|${limit}|${parts.join(',')}` : '';
+  }, [session.id, targetId, limit, items]);
+
+  const replyImagesLoading =
+    Boolean(sessionImageSignature) &&
+    (replyImageState.sessionId !== session.id || replyImageState.settledSig !== sessionImageSignature);
+
+  useEffect(() => {
+    if (!sessionImageSignature) return;
+    let cancelled = false;
+    api.sessionImages(session.id, { around: targetId, limit }).then(
+      (res) => {
+        if (cancelled) return;
+        setReplyImageState({ sessionId: session.id, settledSig: sessionImageSignature, items: res.items });
+      },
+      () => {
+        if (cancelled) return;
+        setReplyImageState((prev) => ({
+          sessionId: session.id,
+          settledSig: sessionImageSignature,
+          items: prev.sessionId === session.id ? prev.items : {},
+        }));
+      },
+    );
+    return () => {
+      cancelled = true;
+    };
+  }, [session.id, targetId, limit, sessionImageSignature]);
+
+  const importSessionImage = useCallback(async (itemId: string, imageId: string, file: File) => {
+    const bytes = await file.arrayBuffer();
+    const updated = await api.importSessionImage(session.id, imageId, bytes);
+    setReplyImageState((prev) => {
+      const currentItems = prev.sessionId === session.id ? prev.items : {};
+      return {
+        ...prev,
+        sessionId: session.id,
+        items: {
+          ...currentItems,
+          [itemId]: (currentItems[itemId] ?? []).map((r) => (r.id === imageId ? updated : r)),
+        },
+      };
+    });
+  }, [session.id]);
+
+  const replyImagesAdapter = useMemo<ReplyImageAdapter>(
+    () => ({
+      byItem: replyImageMap,
+      loading: replyImagesLoading,
+      imageUrl: (imageId, opts) => sessionImageUrl(session.id, imageId, opts),
+      importImage: importSessionImage,
+    }),
+    [replyImageMap, replyImagesLoading, session.id, importSessionImage],
+  );
 
   const maybeLive = session.status !== 'ended';
 
@@ -368,9 +450,11 @@ export function TranscriptView({ session, find }: { session: SessionDTO; find?: 
           )}
           {items?.length === 0 && <p className="text-sm text-muted">No messages to show in this session.</p>}
           <TranscriptProject value={session.projectCwd ?? session.cwd}>
-            {items?.map((item) => (
-              <Item key={`${item.kind}-${item.id}`} item={item} terms={itemTerms} target={!transcriptFind.open && item.id === targetId} />
-            ))}
+            <ReplyImagesProvider adapter={replyImagesAdapter}>
+              {items?.map((item) => (
+                <Item key={`${item.kind}-${item.id}`} item={item} terms={itemTerms} target={!transcriptFind.open && item.id === targetId} />
+              ))}
+            </ReplyImagesProvider>
           </TranscriptProject>
           {items && window_.hasAfter && (
             <div className="flex items-center justify-center gap-2">
