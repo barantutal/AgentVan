@@ -506,7 +506,7 @@ export function geminiProtocol(
           fs: { readTextFile: false, writeTextFile: false },
           terminal: false,
         },
-        clientInfo: { name: 'AgentVan', version: '1.7.2' },
+        clientInfo: { name: 'AgentVan', version: '1.8.0' },
       });
     },
     interrupt() {
