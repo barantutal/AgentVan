@@ -283,7 +283,7 @@ const MIGRATIONS: string[] = [
   `
   -- Independent second-opinion reviews for local Chat turns (docs/24-agent-review-agent.md).
   -- Raw patch text is never persisted; only metadata and validated findings are stored.
-  CREATE TABLE chat_review_preferences (
+  CREATE TABLE IF NOT EXISTS chat_review_preferences (
     chat_id    TEXT PRIMARY KEY REFERENCES chats(id) ON DELETE CASCADE,
     mode       TEXT NOT NULL,
     reviewer   TEXT NOT NULL,
@@ -291,7 +291,7 @@ const MIGRATIONS: string[] = [
     updated_at TEXT NOT NULL
   );
 
-  CREATE TABLE chat_reviews (
+  CREATE TABLE IF NOT EXISTS chat_reviews (
     id           TEXT PRIMARY KEY,
     chat_id      TEXT NOT NULL REFERENCES chats(id) ON DELETE CASCADE,
     turn_id      TEXT NOT NULL,
@@ -311,7 +311,7 @@ const MIGRATIONS: string[] = [
     completed_at TEXT,
     UNIQUE (chat_id, turn_id, reviewer)
   );
-  CREATE INDEX chat_reviews_chat ON chat_reviews (chat_id, created_at ASC);
+  CREATE INDEX IF NOT EXISTS chat_reviews_chat ON chat_reviews (chat_id, created_at ASC);
   `,
 ];
 
