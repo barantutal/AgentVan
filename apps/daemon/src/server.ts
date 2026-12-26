@@ -14,6 +14,7 @@ import { setupMobile } from './mobile/server.ts';
 import { resourceMonitor } from './resources.ts';
 import type { MemoryReviews } from './memory-review.ts';
 import type { ReviewRequest, ReviewAction } from '@agentvan/shared';
+import { availableIsolation } from './orchestration/isolation.ts';
 import { git as orchestrationGit } from './orchestration/workspace.ts';
 import type { Orchestrator } from './orchestration/service.ts';
 import { routeRun } from './orchestration/routes.ts';
@@ -380,7 +381,7 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
       const cwd = req.query.cwd;
       if (!cwd || !path.isAbsolute(cwd)) throw new Error('Choose a Git repository.');
       const changes = await orchestrationGit(cwd, ['status', '--short', '--untracked-files=normal']);
-      return { changes };
+      return { changes, isolation: await availableIsolation() };
     } catch (err) { return reply.code(400).send({ error: (err as Error).message }); }
   });
   app.get('/api/orchestration/resources', async (req: FastifyRequest<{ Querystring: { cwd?: string } }>) =>

@@ -330,6 +330,8 @@ export function OrchestrationPanel(props: {
   const [cwd, setCwd] = useState(() => props.initialCwd ?? props.cwd ?? localStorage.getItem('agentvan.lastCwd') ?? '');
   const [projects, setProjects] = useState<ProjectDTO[]>([]);
   const [picking, setPicking] = useState(false);
+  const [isolation, setIsolation] = useState<string | null>();
+  const [isolated, setIsolated] = useState(false);
   const [changes, setChanges] = useState('');
   const [projectError, setProjectError] = useState('');
   const [resources, setResources] = useState<OrchestrationResource[]>([]);
@@ -449,12 +451,13 @@ export function OrchestrationPanel(props: {
   useEffect(() => {
     let live = true;
     setChanges('');
+    setIsolation(undefined);
     setProjectError('');
     if (targetCwd && !run) {
       api
         .runProject(targetCwd)
         .then((v) => {
-          if (live) setChanges(v.changes);
+          if (live) { setChanges(v.changes); setIsolation(v.isolation ?? null); }
         })
         .catch((e) => {
           if (live) setProjectError(e.message);
@@ -870,6 +873,30 @@ export function OrchestrationPanel(props: {
                 </p>
               )}
 
+              <fieldset className="space-y-1.5 rounded-lg border border-border p-3">
+                <legend className="font-medium">Acceptance checks</legend>
+                <label className="flex items-center gap-2">
+                  <input type="checkbox" checked={isolated} disabled={!isolation && !isolated} onChange={e => setIsolated(e.target.checked)} />
+                  Require isolation · {isolation ? 'Verified with ' + isolation : isolation === null ? 'Unavailable' : 'Checking support…'}
+                </label>
+                <p className="text-muted">Local checks use your environment. Isolated checks use a temporary home, restrict writes and block network connections.
+                  If verification fails the run pauses.</p>
+                <details>
+                  <summary className="cursor-pointer">Which stages are restricted?</summary>
+                  <p className="mt-2 text-muted">Chat tool permissions depend on the provider. Terminals have local access.
+                    The check profile only covers acceptance commands.</p>
+                  <table className="mt-2 w-full text-left">
+                    <thead><tr><th>CLI</th><th>Leader</th><th>Writable worker</th></tr></thead>
+                    <tbody>
+                      <tr><td>Codex</td><td>Read-only</td><td>Workspace write</td></tr>
+                      <tr><td>Claude Code</td><td>Read tools</td><td>Edit and shell tools</td></tr>
+                      <tr><td>Gemini</td><td>Plan</td><td>Sandbox requested</td></tr>
+                      <tr><td>Antigravity</td><td>Plan</td><td>Sandbox requested</td></tr>
+                    </tbody>
+                  </table>
+                  <p className="mt-1 text-muted">These are CLI settings. File access, network and environment isolation for model turns are unverified.</p>
+                </details>
+              </fieldset>
               <p className="text-xs text-muted">Optional account access can be requested per task after planning.</p>
             </div>
           </details>
@@ -905,6 +932,7 @@ export function OrchestrationPanel(props: {
                     allowed: eligibleAgents,
                     parallel,
                     includeLocal: local,
+                    checkProfile: isolated ? 'isolated' : 'local',
                     leader: leader.kind,
                     model: selectedModel,
 
@@ -931,7 +959,7 @@ export function OrchestrationPanel(props: {
                   Leader: <strong>{names[run.leader] ?? run.leader}</strong> ({run.model || 'CLI default'}) · Repo:{' '}
                   <span className="font-mono">{run.cwd}</span> on <span className="font-mono">{run.branch}</span> · Limits:{' '}
                   {run.parallel} parallel, {Math.round((run.maxTaskDurationSec ?? DEFAULT_MAX_TASK_DURATION_SEC) / 60)}m/task,{' '}
-                  {run.maxRetries ?? DEFAULT_MAX_RETRIES} retries
+                  {run.maxRetries ?? DEFAULT_MAX_RETRIES} retries · Checks {run.checkProfile ?? 'local'}
                   {run.maxPaidUsd != null ? `, $${run.maxPaidUsd.toFixed(2)} paid cap` : ''}
                   {run.maxTokens != null ? `, ${run.maxTokens.toLocaleString()} token cap` : ''}
                 </p>

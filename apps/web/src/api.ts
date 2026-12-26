@@ -251,7 +251,7 @@ export const api = {
   review: (id: string) => request<MemoryReview>(reviews + '/' + id),
   startReview: (body: ReviewRequest) => request<MemoryReview>(reviews, { method: 'POST', body }),
   reviewAction: (id: string, body: ReviewAction) => request<MemoryReview>(reviews + '/' + id, { method: 'POST', body }),
-  runProject: (cwd: string) => request<{ changes: string }>('/api/orchestration/project?cwd=' + encodeURIComponent(cwd)),
+  runProject: (cwd: string) => request<{ changes: string; isolation?: string | null }>('/api/orchestration/project?cwd=' + encodeURIComponent(cwd)),
   resources: (cwd: string) => request<OrchestrationResource[]>('/api/orchestration/resources?cwd=' + encodeURIComponent(cwd)),
   permissions: (runId?: string) => request<import('@agentvan/shared').PermissionSnapshot>(
     '/api/permissions' + (runId ? '?runId=' + encodeURIComponent(runId) : '')),

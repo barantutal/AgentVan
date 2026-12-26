@@ -719,3 +719,17 @@ test('resource limits enforce transient retries, task timeouts, and paid USD spe
   const review = await wait(service, id, 'review');
   assert.equal(review.phase, 'review');
 });
+
+test('required isolated checks stop the run before delivery on a denied write or missing backend', async t => {
+  const attempted = { tasks: [item('isolated')], checks: [['node', '-e', 'process.exit(0)']] };
+  const { service, cwd } = await fixture(t, attempted);
+  const target = path.join(cwd, 'outside');
+  attempted.checks = [['node', '-e', 'require("node:fs").writeFileSync(process.argv[1], "bad")', target]];
+  const { id } = await service.create({ ...options, cwd, checkProfile: 'isolated' });
+  const planned = await wait(service, id, 'plan');
+  await service.action(id, { action: 'approve', revision: planned.revision });
+  const paused = await wait(service, id, 'paused');
+  assert.match(paused.error ?? '', /Isolated check stopped/);
+  assert.equal(paused.verification?.results[0], 'failed');
+  await assert.rejects(fs.access(target));
+});

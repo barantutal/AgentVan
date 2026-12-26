@@ -26,7 +26,7 @@ import type { DB } from '../db.ts';
 import { addUsage } from '../daily-usage.ts';
 import type { IntegrationAccounts } from '../integrations/accounts.ts';
 import { withAccountReads } from '../integrations/agent-read.ts';
-import { command } from './process.ts';
+import { acceptanceCheck, IsolationUnavailable } from './isolation.ts';
 import { failure, signature, warning, type FailureWindow } from '../loop-warning.ts';
 import { dataRule, handoff, InvalidHandoff, safeTask, safeText, sanitizeStoredOutput } from './handoff.ts';
 import {
@@ -577,6 +577,7 @@ export class Orchestrator {
     ) {
       throw new Error('Invalid run options.');
     }
+    if (input.checkProfile !== undefined && !['local', 'isolated'].includes(input.checkProfile)) throw new IsolationUnavailable();
     validateLimits(input);
     const cwd = (await git(input.cwd, ['rev-parse', '--show-toplevel'])).trim();
     const storage = path.relative(cwd, path.resolve(this.home, 'runs'));
@@ -1420,7 +1421,7 @@ export class Orchestrator {
         const key = signature([index, args]);
         this.updateActivity(r, 'leader', { step: `Running check [${index + 1}/${total}]: ${args.join(' ').slice(0, 80)}` });
         try {
-          const { stdout, stderr } = await command(args[0]!, args.slice(1), {
+          const { stdout, stderr } = await acceptanceCheck(r.checkProfile, args, {
             cwd,
             signal,
             timeout: Math.max(60_000, (r.maxTaskDurationSec ?? DEFAULT_MAX_TASK_DURATION_SEC) * 1000),
@@ -1439,6 +1440,9 @@ export class Orchestrator {
           }
           const message = safeText((err as Error).message, 4000);
           r.evidence.push(label + ' ✗\n' + message);
+          if (err instanceof IsolationUnavailable || r.checkProfile === 'isolated') {
+            throw new Error('Isolated check stopped. ' + message);
+          }
           checkFailure = { args, message };
           break;
         }

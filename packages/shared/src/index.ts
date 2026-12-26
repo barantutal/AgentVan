@@ -1086,6 +1086,7 @@ export interface OrchestrationResource {
 }
 
 export interface RunOptions {
+  checkProfile?: 'local' | 'isolated';
   cwd: string;
   goal: string;
   leader: string;
