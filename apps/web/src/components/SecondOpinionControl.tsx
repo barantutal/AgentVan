@@ -10,6 +10,7 @@ export function SecondOpinionControl({
   unavailableReason,
   claudeModels,
   disabled,
+  onOpen,
   onSelectMode,
   onSelectModel,
 }: {
@@ -19,6 +20,7 @@ export function SecondOpinionControl({
   unavailableReason?: string;
   claudeModels?: readonly AgentModelChoice[];
   disabled?: boolean;
+  onOpen?: () => void;
   onSelectMode: (mode: ChatReviewMode) => void;
   onSelectModel: (model: string) => void;
 }) {
@@ -88,8 +90,10 @@ export function SecondOpinionControl({
         aria-haspopup="dialog"
         title="Ask Claude Code for an independent second opinion on applied Codex patches"
         onClick={() => {
-          setOpen(v => !v);
+          const next = !open;
+          setOpen(next);
           setPendingMode(null);
+          if (next) onOpen?.();
         }}
         className={
           'flex items-center gap-1.5 rounded-md px-2 py-1.5 text-xs transition-colors disabled:opacity-50 ' +

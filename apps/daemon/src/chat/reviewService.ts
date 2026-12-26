@@ -718,6 +718,9 @@ export class ChatReviewService implements ChatReviewHooks {
 
   cancelOutstandingForChat(chatId: string, reasonCode: ChatReviewReasonCode = 'cancelled', reason = 'Review cancelled.'): number {
     let count = 0;
+    for (const [key, sel] of this.pendingTurns) {
+      if (sel.chatId === chatId) this.pendingTurns.delete(key);
+    }
     for (let i = this.queue.length - 1; i >= 0; i -= 1) {
       const job = this.queue[i]!;
       if (job.chatId === chatId) {

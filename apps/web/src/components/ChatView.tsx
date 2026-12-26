@@ -603,6 +603,17 @@ export function ChatView({
     void refreshReviews(id);
   }, [id, chat?.agent, chat?.turnId, chat?.status, refreshReviews]);
 
+  useEffect(() => {
+    if (!id || chat?.agent !== 'codex') return;
+    const onFocus = () => { if (!document.hidden) void refreshReviews(id); };
+    window.addEventListener('focus', onFocus);
+    document.addEventListener('visibilitychange', onFocus);
+    return () => {
+      window.removeEventListener('focus', onFocus);
+      document.removeEventListener('visibilitychange', onFocus);
+    };
+  }, [id, chat?.agent, refreshReviews]);
+
   const reviewsActive = Boolean(reviewData && hasActiveReviews(reviewData.reviews));
   useEffect(() => {
     if (!id || chat?.agent !== 'codex' || !reviewsActive) return;
@@ -1520,6 +1531,7 @@ export function ChatView({
                   unavailableReason={reviewUnavailableReason}
                   claudeModels={claudeReviewModels}
                   disabled={locked || reviewBusy || (!!id && !online)}
+                  onOpen={() => { if (id) void refreshReviews(id); }}
                   onSelectMode={m => void handleSelectReviewMode(m)}
                   onSelectModel={m => void handleSelectReviewModel(m)}
                 />
