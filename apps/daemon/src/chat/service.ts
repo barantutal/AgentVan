@@ -677,8 +677,14 @@ export class ChatService {
     const live = this.live.get(chat.id);
     const canQueue = chat.status === 'working' &&
       !!live && live.turn.id === chat.turnId && !live.queue.length;
-    return { canQueue, canSteer: canQueue && this.canSteer(live),
+    return { canQueue, canSteer: canQueue && !this.fullAccessTurn(chat) && this.canSteer(live),
       queuedCount: live?.turn.queued?.length };
+  }
+
+  // Full access is confirmed on desktop for a single prompt. A phone may stop that turn or queue
+  // the next one, which starts after Full access expires, but never adds input to the turn itself.
+  fullAccessTurn(chat: ChatSummary) {
+    return (this.live.get(chat.id)?.chat.permission ?? chat.permission) === 'full';
   }
 
   page(id: string, before = Number.MAX_SAFE_INTEGER) {
@@ -1502,7 +1508,7 @@ export class ChatService {
         // Older clients must never be able to approve new rights with a generic "allow".
         const tool = pending.request.tool;
         const toolApproval = tool === 'ClaudeTool' || tool === 'CodexTool' || tool === 'AntigravityTool';
-        if (phoneGrant && toolApproval) throw new ChatError(stale);
+        if (phoneGrant && (toolApproval || this.fullAccessTurn(live.chat))) throw new ChatError(stale);
         const scope = tool === 'Permissions' ? 'turn' : tool === 'Command' || toolApproval ? 'once' : undefined;
         const saveRule = cmd.grant === 'project';
         if (saveRule) {

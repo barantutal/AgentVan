@@ -135,7 +135,7 @@ export function chatRoutes(api: FastifyInstance, chats: ChatService | undefined,
     devices.notifyChatResult(chat.id, chat.cwd, chat.status === 'error' ? 'failed' : chat.status === 'stopped' ? 'stopped' : 'done');
   });
   const unsubscribe = chats?.onRequest((chat, request) => {
-    if (chat.agent === 'gemini') return;
+    if (chat.agent === 'gemini' || chats?.fullAccessTurn(chat)) return;
     if (inProject(chat.cwd, request)) devices.notifyChat(chat.id, chat.cwd, request.tool === 'AskUserQuestion');
   });
   api.addHook('preClose', async () => {
@@ -244,6 +244,8 @@ export function chatRoutes(api: FastifyInstance, chats: ChatService | undefined,
   function action(device: Device, chat: ChatSummary): PhoneChat['action'] {
     if (!device.canContinue || !chats || chat.agent === 'gemini') return;
     if (chat.status === 'approval') {
+      // Requests in a one-turn Full access turn stay on desktop.
+      if (chats.fullAccessTurn(chat)) return;
       const pending = chats.pending(chat.id);
       if (devices.routing && pending && inProject(chat.cwd, pending)) return 'decide';
     } else if (chat.status === 'working') return 'stop';
