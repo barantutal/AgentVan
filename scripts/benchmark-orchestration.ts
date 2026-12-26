@@ -152,13 +152,12 @@ function createProviders(tempHome: string): { providers: CliProviders; cleanup: 
   const claude = createClaudeCodeAdapter({
     projectsDir: path.join(os.homedir(), '.claude', 'projects'),
     pluginDir: path.join(tempHome, 'plugin'),
-    mcpConfigPath: path.join(tempHome, 'mcp.json'),
     backupDir: path.join(tempHome, 'backups'),
   });
   const codex = createCodexAdapter({ port: 4777 });
   const gemini = createGeminiAdapter({ port: 4777, settingsDir: tempHome, getApiKey: realGeminiKey });
   const antigravity = createAntigravityAdapter({ port: 4777, pluginDir: path.join(tempHome, 'agy-plugin') });
-  void gemini.install({ port: 4777, pluginDir: path.join(tempHome, 'plugin'), mcpConfigPath: path.join(tempHome, 'mcp.json') });
+  void gemini.install({ port: 4777, pluginDir: path.join(tempHome, 'plugin') });
   const adapters = new Map<string, AgentAdapter>([
     ['codex', codex],
     ['claude-code', claude],
