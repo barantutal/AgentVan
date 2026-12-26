@@ -11,6 +11,7 @@ import { Launcher } from './components/Launcher.tsx';
 import { OrchestrationPanel } from './components/OrchestrationPanel.tsx';
 import { MobilePending } from './components/MobilePanel.tsx';
 import { SettingsDialog } from './components/SettingsDialog.tsx';
+import { EmergencyBar } from './components/EmergencyBar.tsx';
 import { ShortcutsDialog } from './components/ShortcutsDialog.tsx';
 import { InstallUpdateDialog, ReleaseNotesDialog, UpdateNotification } from './components/UpdateNotification.tsx';
 import { useUpdateStore } from './updates.ts';
@@ -1097,7 +1098,10 @@ export function App() {
   return (
     <div className="flex h-full">
       <Sidebar />
-      <Workspace />
+      <div className="flex min-w-0 flex-1 flex-col">
+        <EmergencyBar />
+        <div className="flex min-h-0 flex-1"><Workspace /></div>
+      </div>
       {waiting > 0 && <MobilePending />}
       {launcher && <Launcher key={launcher.kind ?? launcher.resumeSessionId ?? `new:${launcher.note ?? ''}`} preset={launcher} />}
       {settingsTab && <SettingsDialog tab={settingsTab} />}

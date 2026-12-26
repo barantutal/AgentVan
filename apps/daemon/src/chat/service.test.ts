@@ -33,6 +33,26 @@ function fixture(t: TestContext) {
   return { db, calls, provider, create, service, subscribe };
 }
 
+test('Live Routes counts matched calls only and clears a warning after real edits', t => {
+  const { calls, create, service } = fixture(t);
+  const chat = service.command(create);
+  const { emit } = calls[0]!;
+  for (let i = 0; i < 6; i++) {
+    const key = String(i);
+    emit({ type: 'tool', name: 'Read', detail: 'private tool details', key, callSignature: 'same' });
+    emit({ type: 'result', key, status: 'Failed' });
+    emit({ type: 'result', key, status: 'Failed' });
+    if (i < 4) assert.equal(chat.loopWarning, undefined);
+  }
+  const alert = service.get(chat.id).loopWarning;
+  assert.equal(alert?.samples.length, 6);
+  assert.doesNotMatch(JSON.stringify(alert), /private tool details/);
+  assert.equal(calls[0]!.stopped, false);
+  emit({ type: 'edited', paths: ['progress.ts'] });
+  assert.equal(service.get(chat.id).loopWarning, undefined);
+  emit({ type: 'end' });
+});
+
 test('quoted PDF paths reach all providers as ordinary text on create and follow-up without a directory grant', t => {
   const db = openDb(':memory:');
   const calls: { agent: string; text: string; addDir?: string; images: number; emit: (event: ChatEvent) => void }[] = [];

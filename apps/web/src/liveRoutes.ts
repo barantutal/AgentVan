@@ -1,4 +1,9 @@
 import {
+  agentCapabilities,
+  chatIdentity,
+  runIdentity,
+  sessionIdentity,
+  type AgentIdentity,
   isLiveExternalSession,
   isShellTerminal,
   needsAttention,
@@ -6,6 +11,7 @@ import {
   type ChatSummary,
   type ChatTurn,
   type LaunchAgent,
+  type LoopWarning,
   type OrchestrationRunSummary,
   type SessionDTO,
   type TerminalDTO,
@@ -30,6 +36,9 @@ export interface RouteHandoffLink {
 }
 
 export interface RouteItem {
+  /** A terminal can exist before it has a verified agent session. */
+  identity: AgentIdentity | null;
+  capabilities: ReturnType<typeof agentCapabilities>;
   /** Stable identifier across refreshes (e.g. `chat:<id>`, `terminal:<id>`). */
   id: string;
   source: RouteSource;
@@ -59,6 +68,7 @@ export interface RouteItem {
   session?: SessionDTO;
   orchestration?: OrchestrationRunSummary;
   handoffLink?: RouteHandoffLink;
+  warning?: LoopWarning;
   /** Number of verified milestone dots to render on the track (0 means plain track with no fabricated dots). */
   eventCount: number;
 }
@@ -69,6 +79,7 @@ export interface RouteProjectGroup {
   total: number;
   pendingCount: number;
   workingCount: number;
+  warningCount: number;
   latestAt: string;
 }
 
@@ -80,6 +91,7 @@ export interface RouteSnapshotInput {
   removedHistory: ReadonlySet<string>;
   orchestrationRuns: Record<string, OrchestrationRunSummary>;
   machineLabel?: string;
+  dismissed?: ReadonlySet<string>;
 }
 
 export const ALL_PROJECTS_KEY = '__all__';
@@ -102,6 +114,7 @@ const ACTIVE_ORCH_PHASES = new Set([
   'repair',
   'review',
   'applying',
+  'paused',
 ]);
 
 export function normalizeProjectKey(cwd: string | null | undefined): string {
@@ -267,6 +280,7 @@ export function collectLiveRoutes(input: RouteSnapshotInput): {
   }
 
   const routes: RouteItem[] = [];
+  const visibleWarning = (value?: LoopWarning) => value && !input.dismissed?.has(value.id) ? value : undefined;
 
   for (const chat of chats) {
     const projectKey = normalizeProjectKey(chat.repoRoot ?? chat.checkoutRoot ?? chat.cwd);
@@ -285,6 +299,9 @@ export function collectLiveRoutes(input: RouteSnapshotInput): {
 
     routes.push({
       id: `chat:${chat.id}`,
+      identity: chatIdentity(chat.id),
+      warning: visibleWarning(chat.loopWarning),
+      capabilities: agentCapabilities({ source: 'chat', chat }),
       source: 'chat',
       sourceId: chat.id,
       agent: chat.agent,
@@ -330,6 +347,8 @@ export function collectLiveRoutes(input: RouteSnapshotInput): {
 
     routes.push({
       id: `terminal:${terminal.id}`,
+      identity: session ? sessionIdentity(session) : null,
+      capabilities: agentCapabilities({ source: 'terminal', session, terminal }),
       source: 'terminal',
       sourceId: terminal.id,
       agent,
@@ -374,6 +393,8 @@ export function collectLiveRoutes(input: RouteSnapshotInput): {
 
     routes.push({
       id: `external:${session.id}`,
+      identity: sessionIdentity(session),
+      capabilities: agentCapabilities({ source: 'external' }),
       source: 'external',
       sourceId: session.id,
       agent,
@@ -406,15 +427,18 @@ export function collectLiveRoutes(input: RouteSnapshotInput): {
   for (const run of activeRuns) {
     const projectKey = normalizeProjectKey(run.cwd);
     const pending = run.pendingDecision !== null;
-    const status: RouteStatus = pending ? 'approval' : 'working';
+    const status: RouteStatus = pending ? 'approval' : run.phase === 'paused' ? 'idle' : 'working';
     const updatedAt = run.updatedAt || run.createdAt;
 
     routes.push({
       id: `orchestration:${run.id}`,
+      identity: runIdentity(run.id),
+      warning: visibleWarning(run.loopWarning),
+      capabilities: agentCapabilities({ source: 'orchestration', phase: run.phase }),
       source: 'orchestration',
       sourceId: run.id,
       agent: null,
-      agentLabel: 'Orchestrator',
+      agentLabel: AGENT_LABELS[run.leader as LaunchAgent] ?? run.leader ?? 'Leader',
       title: run.goal,
       status,
       statusLabel: pending ? run.pendingDecision?.title ?? 'Decision needed' : `Phase: ${run.phase}`,
@@ -431,7 +455,7 @@ export function collectLiveRoutes(input: RouteSnapshotInput): {
         ? run.pendingDecision?.detail || 'Open the orchestrator run to review and approve the next step.'
         : `Orchestration run is currently in ${run.phase}.`,
       orchestration: run,
-      eventCount: 2,
+      eventCount: 0,
     });
   }
 
@@ -449,10 +473,12 @@ export function collectLiveRoutes(input: RouteSnapshotInput): {
         total: 1,
         pendingCount: route.pending ? 1 : 0,
         workingCount: route.status === 'working' ? 1 : 0,
+        warningCount: route.warning ? 1 : 0,
         latestAt: route.updatedAt,
       });
     } else {
       existing.total += 1;
+      if (route.warning) existing.warningCount++;
       if (route.pending) existing.pendingCount += 1;
       if (route.status === 'working') existing.workingCount += 1;
       if (route.updatedAt > existing.latestAt) existing.latestAt = route.updatedAt;
@@ -524,7 +550,7 @@ export function partitionVisibleRoutes(
   }
   const mustShow = new Set<string>();
   for (const r of routes) {
-    if (r.pending || r.id === selectedId) mustShow.add(r.id);
+    if (r.pending || r.warning || r.id === selectedId) mustShow.add(r.id);
   }
   const visible: RouteItem[] = [];
   const collapsed: RouteItem[] = [];

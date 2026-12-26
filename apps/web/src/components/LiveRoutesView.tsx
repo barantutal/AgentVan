@@ -24,6 +24,7 @@ import { ChatDiff } from './ChatDiff.tsx';
 import { ChatQuestions, type QuestionDraft } from './ChatQuestions.tsx';
 import { Icon } from './Icon.tsx';
 import { Logo } from './Logo.tsx';
+import { dismissWarning, LoopNotice, readDismissed, RouteTasks } from './RouteTasks.tsx';
 import './LiveRoutes.css';
 
 interface LiveChatStream {
@@ -410,6 +411,8 @@ export function LiveRoutesView({
   const connected = useStore((s) => s.connected);
   const activate = useStore((s) => s.activate);
   const openLauncher = useStore((s) => s.openLauncher);
+  const [dismissed, setDismissed] = useState(readDismissed);
+  const [selectedId, setSelectedId] = useState<string | null>(null);
 
   const { routes: allRoutes, projects } = useMemo(
     () =>
@@ -420,14 +423,15 @@ export function LiveRoutesView({
         sessions,
         removedHistory,
         orchestrationRuns,
+        dismissed,
       }),
-    [chats, terminals, tabOrder, sessions, removedHistory, orchestrationRuns],
+    [chats, terminals, tabOrder, sessions, removedHistory, orchestrationRuns, dismissed],
   );
 
   // Choose an active project key cleanly: preferredProject if valid (or ALL_PROJECTS_KEY), else top project.
   const activeProjectKey = useMemo(
-    () => resolveActiveRoutesProject(preferredProject, projects),
-    [preferredProject, projects],
+    () => resolveActiveRoutesProject(preferredProject ?? allRoutes.find(r => r.id === selectedId)?.projectKey, projects),
+    [preferredProject, projects, allRoutes, selectedId],
   );
 
   const projectRoutes = useMemo(
@@ -435,7 +439,6 @@ export function LiveRoutesView({
     [allRoutes, activeProjectKey],
   );
 
-  const [selectedId, setSelectedId] = useState<string | null>(null);
   const [visibleLimit, setVisibleLimit] = useState(MAX_VISIBLE_ROUTES);
   const [detailTab, setDetailTab] = useState<'request' | 'diff'>('request');
   const [traceSeq, setTraceSeq] = useState(0);
@@ -573,6 +576,10 @@ export function LiveRoutesView({
       setChanges(undefined);
       return;
     }
+    if (!connected) {
+      setDiffLoading(false);
+      return;
+    }
     let live = true;
     setDiffLoading(true);
     setDiffError('');
@@ -602,7 +609,7 @@ export function LiveRoutesView({
     return () => {
       live = false;
     };
-  }, [selectedChatId, selectedChatUpdatedAt, detailTab, selectedDiffFile, diffRefresh]);
+  }, [selectedChatId, selectedChatUpdatedAt, detailTab, selectedDiffFile, diffRefresh, connected]);
 
   const chatDiffCount = changes?.chatId === selectedChatId ? changes.files.length : undefined;
 
@@ -691,6 +698,9 @@ export function LiveRoutesView({
     submitting && selectedChatId === submitting.chatId && livePending?.id === submitting.requestId,
   );
   const decisionDisabled = !connected || !chatOnline || isSubmittingThis;
+  const warningCount = projectRoutes.filter(r => r.warning).length;
+  const children = stream?.chat.id === selectedChatId
+    ? stream.turns.find(t => t.id === stream.chat.turnId)?.subagents : undefined;
 
   return (
     <section className="av-routes" aria-label="Live Routes workspace">
@@ -709,8 +719,9 @@ export function LiveRoutesView({
 
           <div className="av-routes-summary">
             <span className="tabular-nums text-muted">
-              {projectRoutes.length} {projectRoutes.length === 1 ? 'agent' : 'agents'}
+              {projectRoutes.length} {projectRoutes.length === 1 ? 'route' : 'routes'}
             </span>
+            {warningCount > 0 && <span className="text-attention">{warningCount} {warningCount === 1 ? 'warning' : 'warnings'}</span>}
             {projectRoutes.length > 0 && (
               <span className="av-routes-count-badge" data-pending={queue.total > 0}>
                 {queue.total > 0
@@ -754,6 +765,7 @@ export function LiveRoutesView({
                 onClick={() => onSelectProject(project.key)}
               >
                 <span>{project.label}</span>
+                {project.warningCount > 0 && <span className="text-attention">{project.warningCount} ⚠</span>}
                 {project.pendingCount > 0 ? (
                   <span className="rounded-full bg-attention-soft px-1.5 py-px font-mono text-[10.5px] font-bold text-attention">
                     {project.pendingCount}
@@ -788,6 +800,7 @@ export function LiveRoutesView({
               <button
                 type="button"
                 className="av-routes-btn av-routes-btn-primary"
+                disabled={!connected}
                 onClick={() => activate(newChatPane(activeProjectCwd))}
               >
                 <Icon name="chat" size={15} />
@@ -796,6 +809,7 @@ export function LiveRoutesView({
               <button
                 type="button"
                 className="av-routes-btn"
+                disabled={!connected}
                 onClick={() => openLauncher({ cwd: activeProjectCwd })}
               >
                 <Icon name="terminal" size={15} />
@@ -819,6 +833,7 @@ export function LiveRoutesView({
                   <div className="min-w-0 flex-1">
                     <span className="av-routes-task">{selectedRoute.title}</span>
                     <span className="av-routes-agent">
+                      {selectedRoute.warning && <strong className="text-attention">Warning · </strong>}
                       {selectedRoute.agentLabel} · {sourceLabel(selectedRoute.source)}
                       {selectedRoute.updatedAt ? ` · ${relativeTime(selectedRoute.updatedAt)}` : ''}
                     </span>
@@ -923,6 +938,7 @@ export function LiveRoutesView({
                             <span className="min-w-0 flex-1">
                               <span className="av-routes-task">{route.title}</span>
                               <span className="av-routes-agent">
+                                {route.warning && <strong className="text-attention">Warning · </strong>}
                                 {route.agentLabel} · {sourceLabel(route.source)}
                                 {activeProjectKey === ALL_PROJECTS_KEY && projects.length > 1
                                   ? ` · ${route.projectName}`
@@ -948,7 +964,7 @@ export function LiveRoutesView({
                           onClick={() => setVisibleLimit((n) => n + 8)}
                         >
                           {collapsedRoutes.length <= 8
-                            ? `Show ${collapsedRoutes.length} more ${collapsedRoutes.length === 1 ? 'agent' : 'agents'}`
+                            ? `Show ${collapsedRoutes.length} more ${collapsedRoutes.length === 1 ? 'route' : 'routes'}`
                             : `Show 8 more (${collapsedRoutes.length} hidden)`}
                         </button>
                       )}
@@ -1028,16 +1044,33 @@ export function LiveRoutesView({
                   </p>
                 )}
 
-                {selectedRoute.source === 'chat' && detailTab === 'diff' && selectedRoute.chat ? (
-                  <RouteDiffPanel
-                    chat={selectedRoute.chat}
-                    tree={changes?.chatId === selectedChatId ? changes : undefined}
-                    selectedFile={selectedDiffFile}
-                    loading={diffLoading}
-                    error={diffError}
-                    onSelectFile={setSelectedDiffFile}
-                    onRefresh={() => setDiffRefresh((n) => n + 1)}
-                  />
+                {selectedRoute.warning && <LoopNotice key={selectedRoute.warning.id} warning={selectedRoute.warning}
+                  dismiss={() => setDismissed(dismissWarning(dismissed, selectedRoute.warning!.id))} />}
+                {children?.length && detailTab !== 'diff' ? (
+                  <details className="text-xs">
+                    <summary className="cursor-pointer font-semibold">Subagents of this chat ({children.length})</summary>
+                    <ul className="mt-2 grid gap-1">
+                      {children.map(child => <li key={child.id}>{child.role} · {child.status}
+                        {child.model && ' · ' + child.model}
+                        {child.tokens != null && ' · ' + child.tokens.toLocaleString() + ' tokens'}
+                      </li>)}
+                    </ul>
+                  </details>
+                ) : null}
+                {selectedRoute.orchestration ? (
+                  <RouteTasks key={selectedRoute.id} run={selectedRoute.orchestration} connected={connected} />
+                ) : selectedRoute.source === 'chat' && detailTab === 'diff' && selectedRoute.chat ? (
+                  <fieldset disabled={!connected} className="min-w-0">
+                    <RouteDiffPanel
+                      chat={selectedRoute.chat}
+                      tree={changes?.chatId === selectedChatId ? changes : undefined}
+                      selectedFile={selectedDiffFile}
+                      loading={diffLoading}
+                      error={diffError}
+                      onSelectFile={setSelectedDiffFile}
+                      onRefresh={() => setDiffRefresh((n) => n + 1)}
+                    />
+                  </fieldset>
                 ) : selectedRoute.source === 'chat' && livePending ? (
                   livePending.tool === 'AskUserQuestion' ? (
                     <ChatQuestions
@@ -1093,6 +1126,7 @@ export function LiveRoutesView({
                         <button
                           type="button"
                           onClick={() => onOpenChat(selectedRoute.handoffLink!.chatId)}
+                          disabled={!connected}
                           className="inline-flex items-center gap-1 text-accent hover:underline"
                         >
                           <Icon name="switch" size={12} />
@@ -1103,7 +1137,7 @@ export function LiveRoutesView({
                     )}
                   </div>
 
-                  <div className="av-routes-btn-row">
+                  <fieldset className="av-routes-btn-row min-w-0" disabled={!connected}>
                     {selectedRoute.source === 'chat' && detailTab === 'diff' ? (
                       <>
                         <button type="button" className="av-routes-btn" onClick={() => setDetailTab('request')}>
@@ -1214,7 +1248,7 @@ export function LiveRoutesView({
                         Open chat
                       </button>
                     )}
-                  </div>
+                  </fieldset>
                 </div>
               </div>
             )}

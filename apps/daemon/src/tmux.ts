@@ -76,11 +76,17 @@ export class Tmux {
    */
   async listSessions(failed?: Set<string>): Promise<string[] | null> {
     try {
-      const { stdout } = await this.exec(['list-sessions', '-F', '#{session_name}\t#{@agentvan_exit}']);
+      // tmux 3.3a replaces literal tabs in format strings with underscores.
+      // Read names without formatting when verifying a stop.
+      const format = failed ? '#{session_name}|#{@agentvan_exit}' : '#{session_name}';
+      const { stdout } = await this.exec(['list-sessions', '-F', format]);
       return stdout.split('\n').filter(Boolean).map((line) => {
-        const [name, code] = line.split('\t');
-        if (Number(code) > 0) failed?.add(name!);
-        return name!;
+        if (!failed) return line;
+        const split = line.lastIndexOf('|');
+        if (split < 0) throw new Error('Unexpected tmux session listing.');
+        const name = line.slice(0, split);
+        if (Number(line.slice(split + 1)) > 0) failed.add(name);
+        return name;
       });
     } catch (err) {
       if (isNoServer(err)) return null;
@@ -91,16 +97,16 @@ export class Tmux {
   /** Active pane working directory per session; empty map if unavailable. */
   async listSessionPaths(): Promise<Map<string, string>> {
     try {
-      const { stdout } = await this.exec(['list-panes', '-a', '-F', '#{session_name}\t#{pane_active}\t#{pane_current_path}']);
+      const { stdout } = await this.exec(['list-panes', '-a', '-F', '#{session_name}|#{pane_active}|#{pane_current_path}']);
       const paths = new Map<string, string>();
       for (const line of stdout.split('\n')) {
         if (!line) continue;
-        const firstTab = line.indexOf('\t');
-        const secondTab = firstTab === -1 ? -1 : line.indexOf('\t', firstTab + 1);
-        if (firstTab === -1 || secondTab === -1) continue;
-        const session = line.slice(0, firstTab);
-        const active = line.slice(firstTab + 1, secondTab);
-        const cwd = line.slice(secondTab + 1);
+        const first = line.indexOf('|');
+        const second = first === -1 ? -1 : line.indexOf('|', first + 1);
+        if (first === -1 || second === -1) continue;
+        const session = line.slice(0, first);
+        const active = line.slice(first + 1, second);
+        const cwd = line.slice(second + 1);
         if (!session || !cwd) continue;
         if (active === '1' || !paths.has(session)) paths.set(session, cwd);
       }
@@ -199,6 +205,18 @@ export class Tmux {
     await this.exec(['send-keys', '-t', pane, key]);
   }
 
+  /** Compare the marker and exact session name inside the same tmux command queue.
+   * Never target a name supplied by a browser or fall back to a prefix match. */
+  async stopAgentSession(id: string): Promise<'unsupported' | 'stopped' | 'failed'> {
+    if (!/^t[a-f0-9]{8}$/.test(id)) return 'unsupported';
+    if (!(await this.listSessions())?.includes(id)) return 'stopped';
+    const condition = `#{&&:#{==:#{session_name},${id}},#{==:#{AGENTVAN_TERMINAL_ID},${id}}}`;
+    const { stdout } = await this.exec(['if-shell', '-F', '-t', '=' + id + ':', condition,
+      'kill-session -t =' + id, 'display-message -p unowned']);
+    if (stdout.trim() === 'unowned') return 'unsupported';
+    return (await this.listSessions())?.includes(id) ? 'failed' : 'stopped';
+  }
+
   async killSession(id: string): Promise<void> {
     try {
       await this.exec(['kill-session', '-t', `=${id}`]);
@@ -216,5 +234,5 @@ export class Tmux {
 /** tmux exits with these when there is no server on the socket. */
 export function isNoServer(err: unknown): boolean {
   const stderr = String((err as { stderr?: unknown })?.stderr ?? '');
-  return /no server running|error connecting to/i.test(stderr);
+  return /no server running|error connecting to .*\((?:No such file or directory|Connection refused)\)/i.test(stderr);
 }

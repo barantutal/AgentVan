@@ -158,13 +158,39 @@ export interface ProjectDTO {
 }
 
 export * from './chat.ts';
+export * from './agentEvents.ts';
 export * from './handoffPolicy.ts';
 export * from './markdown.ts';
 export * from './search.ts';
 export * from './textSelect.ts';
 import type { ChatAgent, ChatFileInfo, ChatGlobalDefaults, ChatGlobalDefaultsPatch, PhoneChatRequest, ChatSummary } from './chat.ts';
 
+export type StopKind = 'chat' | 'terminal' | 'run' | 'delivery' | 'summary' | 'review' | 'memory' | 'shell' | 'external';
+export type StopOutcome = 'pending' | 'stopped' | 'completed' | 'unsupported' | 'failed' | 'unverified' | 'inspect';
+export interface StopItem {
+  id: string;
+  kind: StopKind;
+  label: string;
+  outcome: StopOutcome;
+}
+export interface StopReport {
+  id: string;
+  startedAt: number;
+  stopping: boolean;
+  items: StopItem[];
+}
+
+export interface LaunchLockState {
+  emergencyEnabled?: boolean;
+  report?: StopReport;
+  locked: boolean;
+  revision: string;
+  persisted: boolean;
+}
+
 export interface StateSnapshot {
+  launchLock?: LaunchLockState;
+  agentCursor?: import('./agentEvents.ts').AgentCursor;
   settings?: SettingsDTO;
   chats?: ChatSummary[];
   chatAgents?: ChatAgent[];
@@ -397,6 +423,8 @@ export interface IndexingState {
 
 /** Messages from the server over /ws/events */
 export type ServerMessage =
+  | { type: 'launch-lock'; state: LaunchLockState }
+  | { type: 'agent-events'; cursor: import('./agentEvents.ts').AgentCursor }
   | ({ type: 'snapshot' } & StateSnapshot)
   | { type: 'chat'; chat: ChatSummary }
   | { type: 'session'; session: SessionDTO }
@@ -1093,6 +1121,9 @@ export interface AgentStepLog {
 }
 
 export interface AgentActivity {
+  attemptId?: string;
+  /** Dependencies whose results were included in this attempt's prompt. */
+  receivedFrom?: string[];
   role: 'leader' | 'worker';
   taskId: string;
   agent: string;
@@ -1184,7 +1215,39 @@ export type OrchestrationPhase =
   | 'paused'
   | 'cancelled';
 
+export interface LoopWarning {
+  id: string;
+  kind: 'check' | 'tool';
+  label: string;
+  samples: { at: number; commit?: string }[];
+}
+
+export interface RouteTask {
+  id: string;
+  role: AgentActivity['role'];
+  provider: string;
+  model: string;
+  status: AgentActivity['status'];
+  dependsOn: string[];
+  receivedFrom: string[];
+  waiting: string | null;
+  step: string;
+  history: AgentStepLog[];
+  elapsedMs: number | null;
+  startedAt: string | null;
+  attempts: number;
+  tokens: number | null;
+  usd: number | null;
+}
+
+export interface RouteRun {
+  id: string;
+  tasks: RouteTask[];
+  checks: ('passed' | 'failed' | 'unknown')[];
+}
+
 export interface OrchestrationRunSummary {
+  loopWarning?: LoopWarning;
   dailyUsage?: DailyUsage;
   waitingSince?: number | null;
   workspaces?: string[];
@@ -1212,7 +1275,8 @@ export interface OrchestrationRun extends RunOptions {
   tip: string;
   head: string;
   plan: WorkPlan | null;
-  work: Record<string, { status: 'running' | 'prepared' | 'done'; commit?: string; summary?: string; workspace: string }>;
+  work: Record<string, { status: 'running' | 'prepared' | 'done'; commit?: string; attemptId?: string; summary?: string; workspace: string }>;
+  verification?: { tip: string; results: ('passed' | 'failed' | 'unknown')[] };
   activities?: Record<string, AgentActivity>;
   directives?: AgentDirective[];
   repairProposal?: RepairProposal | null;

@@ -16,6 +16,26 @@ import {
   writeProjectMode,
 } from '../src/liveRoutes.ts';
 
+test('paused and summary-only runs stay separate across projects and warnings preserve the selected route', () => {
+  const orchestrationRuns = Object.fromEntries(Array.from({ length: 9 }, (_, i) => [
+    String(i), { id: String(i), goal: 'Same task', cwd: i % 2 ? '/repo/a' : '/repo/b',
+      phase: i === 0 ? 'paused' : 'running', pendingDecision: null, updatedAt: String(i) },
+  ]));
+  const input = { orchestrationRuns, chats: {}, terminals: {}, sessions: {}, tabOrder: [], removedHistory: new Set() };
+  const selected = 'orchestration:0';
+  orchestrationRuns[1].loopWarning = { id: 'one' };
+  const { routes, projects } = collectLiveRoutes(input);
+  assert.equal(routes.length, 9);
+  assert.equal(routes.find(r => r.id === selected).status, 'idle');
+  assert.equal(projects.find(p => p.key === '/repo/a').warningCount, 1);
+  assert.equal(projects.find(p => p.key === '/repo/b').warningCount, 0);
+  assert.equal(reconcileRouteSelection(selected, routes), selected);
+  const { visible } = partitionVisibleRoutes(routes, false, selected);
+  assert.ok(visible.some(r => r.id === selected));
+  assert.ok(visible.some(r => r.id === 'orchestration:1' && r.warning.id === 'one'));
+  assert.equal(collectLiveRoutes({ ...input, dismissed: new Set(['one']) }).routes.some(r => r.warning), false);
+});
+
 function makeChat(overrides = {}) {
   return {
     id: 'c1',
@@ -71,11 +91,14 @@ test('collectLiveRoutes combines chats, open agent terminals, external sessions 
   const termShell = makeTerminal({ id: 'term-shell', agentKind: 'shell', currentSessionId: null });
   const sess1 = makeSession({
     id: 'sess-1',
+    terminalId: 'term-1',
+    origin: 'panel',
     status: 'needs_permission',
     attention: { reason: 'permission', tool: 'Bash', message: 'npm test', since: '2026-12-24T10:01:30.000Z' },
   });
   const sessExt = makeSession({
     id: 'sess-ext',
+    origin: 'external',
     agentKind: 'gemini',
     title: 'Refund tests',
     status: 'working',
@@ -117,9 +140,16 @@ test('collectLiveRoutes combines chats, open agent terminals, external sessions 
   const termRoute = routes.find((r) => r.id === 'terminal:term-1');
   assert.equal(termRoute.requestKind, 'terminal-attention');
   assert.equal(termRoute.pending, true);
+  assert.equal(termRoute.identity.agentInstanceId, 'session:sess-1');
+  assert.ok(termRoute.capabilities.canTerminate);
+  assert.equal(routes.find(r => r.source === 'external').capabilities.reason, 'observe_only');
+  assert.equal(routes.find(r => r.source === 'orchestration').identity.agentInstanceId, 'run:run1');
 
   // Handoff link is exposed in detail metadata without merging tracks.
   const c2Route = routes.find((r) => r.id === 'chat:c2');
+  assert.ok(c2Route.capabilities.canInterrupt);
+  assert.equal(c2Route.identity.agentInstanceId, 'chat:c2');
+  assert.equal(c2Route.identity.parentAgentId, undefined);
   assert.deepEqual(c2Route.handoffLink, { direction: 'from', chatId: 'c1', title: 'Prevent double charge' });
 
   // Project group aggregates counts accurately.

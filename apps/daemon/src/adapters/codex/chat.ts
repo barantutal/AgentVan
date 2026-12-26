@@ -1,4 +1,5 @@
 import type { ChatImage } from '../../chat/attachments.ts';
+import { toolSignature } from '../../loop-warning.ts';
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { createInterface } from 'node:readline';
@@ -382,14 +383,16 @@ export function codexProtocol(chat: ChatSummary, text: string, send: Send, emit:
           }
           const name = item.type === 'webSearch' ? 'WebSearch' : 'MCP';
           const detail = name === 'MCP' ? item.server + ' / ' + item.tool : item.query;
-          emit({ type: 'tool', key: item.id, name, detail: String(detail ?? '').slice(0, 2000) });
+          emit({ type: 'tool', key: item.id, name, detail: String(detail ?? '').slice(0, 2000),
+            ...(name === 'MCP' && item.server && item.tool ? toolSignature(detail, item.arguments) : {}) });
         } else {
           mcpCalls.delete(item.id);
           emit({ type: 'result', key: item.id, status: item.status === 'failed' || item.error ? 'Failed' :
             item.status === 'interrupted' ? 'Stopped' : 'Completed' });
         }
       } else if (method === 'item/started' && item.type === 'commandExecution') {
-        emit({ type: 'tool', key: item.id, ...commandTool(item) });
+        emit({ type: 'tool', key: item.id, ...commandTool(item),
+          ...toolSignature('command', typeof item.command === 'string' && item.command ? [item.command, item.cwd] : null) });
       } else if (method === 'item/completed' && item.type === 'commandExecution') {
         const status = item.status === 'declined' ? 'Blocked' : item.status === 'failed' || item.exitCode > 0
           ? 'Failed' : item.status === 'completed' ? 'Completed' : 'Stopped';
@@ -497,6 +500,7 @@ export function codexChat(bin: string): ChatProvider {
     });
     rpc.start();
     return {
+      closed: new Promise<void>(resolve => child.once('close', () => resolve())),
       interrupt: rpc.interrupt,
       steer: rpc.steer,
       close() {

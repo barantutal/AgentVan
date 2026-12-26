@@ -1,5 +1,7 @@
 import { antigravityChat } from './adapters/antigravity/chat.ts';
 import { ActivityService } from './activity.ts';
+import { LaunchGate } from './launch-gate.ts';
+import { AgentEvents } from './agent-events.ts';
 import { codexChat } from './adapters/codex/chat.ts';
 import { claudeChat } from './adapters/claude-code/chat.ts';
 import { geminiChat } from './adapters/gemini/chat.ts';
@@ -65,6 +67,11 @@ async function main() {
 
   const db = openDb(config.dbPath);
   const store = new Store(db);
+  const gate = new LaunchGate(db, state => store.emit('change', { type: 'launch-lock', state }),
+    process.env.AGENTVAN_EMERGENCY_STOP !== '0' && (process.platform === 'darwin' || process.platform === 'linux'));
+  gate.register(() => store.listSessions()
+    .filter(row => row.origin === 'external' && !row.terminalId && row.status !== 'ended')
+    .map(row => ({ kind: 'external', id: 'external:' + row.id, label: row.agentKind })));
   const settings = new Settings(db, process.env, undefined, {
     summaryModel: config.summaries.model === 'haiku' ? '' : config.summaries.model,
   });
@@ -72,7 +79,13 @@ async function main() {
     externalMonitoringEnabled: () => settings.get().monitorExternalSessions,
     internalDataDir: config.home,
   });
-  const activity = new ActivityService(db);
+  const agentEvents = new AgentEvents(db, cursor => store.emit('change', { type: 'agent-events', cursor }));
+  agentEvents.prune();
+  store.on('change', message => {
+    if (message.type === 'history-removed') agentEvents.changed();
+    if (message.type === 'terminal' && message.terminal.closedAt) agentEvents.terminal(message.terminal, 'terminal_closed');
+  });
+  const activity = new ActivityService(db, agentEvents);
   activity.prune();
   activity.bindSessions(sessions);
 
@@ -147,7 +160,7 @@ async function main() {
   if (detectedCodex.installed) void codex.listModels?.().catch(() => {});
 
   const tmux = new Tmux(tmuxBin, config.tmuxSocket, config.tmuxConfPath);
-  const terminals = new TerminalManager(tmux, store, sessions, adapters);
+  const terminals = new TerminalManager(tmux, store, sessions, adapters, gate);
 
   // Adopt terminals left from the previous run, mark the ones that have closed. After a
   // reboot the tmux server is gone; the terminals that were open are started again.
@@ -180,28 +193,33 @@ async function main() {
   if (detectedAntigravity.bin) summarizerRunners.antigravity = new AntigravityCliRunner(detectedAntigravity.bin, '', summarizerCwd);
 
   const summarizer = new MultiCliRunner(summarizerRunners, {
+    gate,
     getProvider: () => settings.get().summaryProvider,
     getModel: () => settings.get().summaryModel,
     claudeDefaultModel: config.summaries.model,
   });
   const memory = new MemoryStore(config.memoryDir);
   const memoryApprovalMode = () => settings.get().memoryApprovalMode;
-  const episodes = new EpisodeService(db, store, search, adapters, memory, summarizer);
+  const episodes = new EpisodeService(db, store, search, adapters, memory, summarizer, gate);
   const memoryChanged = () => store.emit('change', { type: 'memory' });
   const mcp = new McpServer(memory, db, '1.8.0', memoryChanged, memoryApprovalMode);
 
   const notifier = new Notifier(store, settings);
-  sessions.onEvent = (prev, row, event) => notifier.sessionEvent(prev, row, event);
+  sessions.onEvent = (prev, row, event) => {
+    if (event.kind === 'subagent.started' || event.kind === 'subagent.ended') agentEvents.terminalChild(row, event);
+    notifier.sessionEvent(prev, row, event);
+  };
   const accounts = new IntegrationAccounts(db, config.token, config.port);
   const orchestration = new Orchestrator(
     db,
     config.home,
-    new CliProviders(adapters, cwd => settings.resolveGeminiApiKey(cwd).key),
+    new CliProviders(adapters, cwd => settings.resolveGeminiApiKey(cwd).key, gate),
     accounts,
     (summary, run) => store.emit('change', { type: 'orchestration', summary, run }),
+    agentEvents, gate,
   );
   const reviews = new MemoryReviews(path.join(config.home, 'memory-reviews'), memory,
-    orchestration.providers, readUserTurns(store, adapters, memory, search), memoryChanged);
+    orchestration.providers, readUserTurns(store, adapters, memory, search), memoryChanged, gate);
   const reviewDir = path.join(config.home, 'tmp', 'chat-review');
   const registerSession = (id: string) => store.registerReviewSession(id);
   const chatReviews = new ChatReviewService(db, [
@@ -218,7 +236,7 @@ async function main() {
       }) : undefined,
       cwd: path.join(reviewDir, 'gemini'), registerSession,
     }),
-  ]);
+  ], {}, gate);
   let chats!: ChatService;
   const projectCatalog = new ProjectCatalog({
     store,
@@ -247,7 +265,7 @@ async function main() {
     store.emit('change', { type: 'chat', chat });
     if (request) notifier.chatRequest(chat, request);
   }, id => sessionSource(store, search, id), path.join(config.home, 'answer-images'), undefined, config.claudeProjectsDir,
-    new ChatUploads(path.join(config.home, 'chat-uploads')), chatReviews, replyImages);
+    new ChatUploads(path.join(config.home, 'chat-uploads')), chatReviews, replyImages, agentEvents, gate);
   replyImages.bindChats(chats);
   const offChatActivity = activity.bindChats(chats);
   const offChatSearch = chats.onSaved((chat, turn) => search.upsertChatTurn(chat.id, turn));
@@ -257,6 +275,8 @@ async function main() {
     }
   });
   const app = await buildServer({
+    gate,
+    agentEvents,
     chatBins: { codex: detectedCodex.bin, 'claude-code': detected.bin, antigravity: detectedAntigravity.bin },
     activity,
     chats,
@@ -336,6 +356,7 @@ async function main() {
   }, RECONCILE_MS);
   const sweepTimer = setInterval(() => {
     sessions.sweepExternal();
+    agentEvents.prune();
     activity.prune();
     chats.sweepUploads();
   }, SWEEP_MS);

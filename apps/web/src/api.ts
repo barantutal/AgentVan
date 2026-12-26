@@ -1,6 +1,8 @@
 import type { ManualReviewRequest, SessionChatPreview, ChatPreferences, ChatPreferenceRequest, ChatCheckout, ChatChanges, ChatCommand, ChatReviewerConfig, ChatReviewSelection, ChatReviewPreference, ChatReviewPreferenceMode, ChatReviewRecord, ChatReviewsResponse, ChatSlashCommand, ChatSubagentTranscript, ChatSummary, ChatUploadResponse } from '@agentvan/shared';
 import type { ReviewAction, MemoryReview, ReviewSummary, ReviewRequest } from '@agentvan/shared';
 import type {
+  AgentCursor,
+  AgentEventPage,
   AntigravityUsageReport,
   ChatArchiveRequest,
   MachineDraft,
@@ -16,6 +18,7 @@ import type {
   OrchestrationResource,
   OrchestrationRun,
   OrchestrationRunSummary,
+  RouteRun,
   RepairItem,
   RunOptions,
   WorkPlan,
@@ -251,6 +254,8 @@ export const api = {
   runProject: (cwd: string) => request<{ changes: string }>('/api/orchestration/project?cwd=' + encodeURIComponent(cwd)),
   resources: (cwd: string) => request<OrchestrationResource[]>('/api/orchestration/resources?cwd=' + encodeURIComponent(cwd)),
   runList: () => request<OrchestrationRunSummary[]>('/api/orchestration/runs'),
+  routeRun: (id: string, signal: AbortSignal) =>
+    request<RouteRun>('/api/orchestration/runs/' + encodeURIComponent(id) + '/routes', { signal }),
   run: (id: string) => request<OrchestrationRun>('/api/orchestration/runs/' + id),
   createRun: (body: RunOptions) => request<OrchestrationRun>('/api/orchestration/runs', { method: 'POST', body }),
   assignRunAccounts: (run: OrchestrationRun, accountAssignments: AccountAssignment[]) =>
@@ -268,13 +273,21 @@ export const api = {
   agents: () => request<AgentStatusDTO[]>('/api/agents'),
   agentModels: (agent: string) => request<AgentModelChoice[]>(`/api/agents/${encodeURIComponent(agent)}/models`),
   state: () => request<StateSnapshot>('/api/state'),
+  stopPreview: () => request<{ revision: string; items: import('@agentvan/shared').StopItem[] }>('/api/emergency-stop'),
+  emergencyStop: (revision: string) =>
+    request<import('@agentvan/shared').LaunchLockState>('/api/emergency-stop', { method: 'POST', body: { revision } }),
+  changeLaunchLock: (locked: boolean, revision: string) =>
+    request<import('@agentvan/shared').LaunchLockState>('/api/launch-lock', { method: 'POST', body: { locked, revision } }),
+  agentEvents: (cursor?: AgentCursor) => request<AgentEventPage>(cursor
+    ? `/api/agent-events?after=${cursor.seq}&epoch=${cursor.epoch}` : '/api/agent-events'),
   removeProjectHistory: (cwd: string) =>
     request<{ sessionIds: string[] }>('/api/history?cwd=' + encodeURIComponent(cwd), { method: 'DELETE' }),
   projects: () => request<ProjectDTO[]>('/api/projects'),
   pickDirectory: (defaultPath?: string) =>
     request<{ path: string | null }>('/api/pick-directory', { method: 'POST', body: { defaultPath } }),
   launch: (body: LaunchRequest) => request<LaunchResponse>('/api/terminals', { method: 'POST', body }),
-  killTerminal: (id: string) => request<{ ok: true }>(`/api/terminals/${id}`, { method: 'DELETE' }),
+  killTerminal: (id: string, session: string | null) =>
+    request<{ ok: true }>(`/api/terminals/${id}?session=${encodeURIComponent(session ?? '')}`, { method: 'DELETE' }),
   /** Saves a file dropped onto a terminal on the daemon's machine and returns its path there. */
   async saveTerminalFile(name: string, bytes: ArrayBuffer): Promise<string> {
     const response = await fetch('/api/terminal-files?name=' + encodeURIComponent(name), {

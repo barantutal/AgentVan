@@ -1,4 +1,5 @@
 import { appliedChanges } from '../../chat/appliedEdit.ts';
+import { toolSignature } from '../../loop-warning.ts';
 import type { ChatImage } from '../../chat/attachments.ts';
 import { spawn } from 'node:child_process';
 import { createInterface } from 'node:readline';
@@ -634,6 +635,7 @@ export function antigravityProtocol(
         type: 'tool',
         key: u.toolCallId,
         name: desc.name,
+        ...toolSignature(u.kind, u.rawInput),
         detail: desc.detail,
         files: desc.files,
         ...(desc.subagentId ? { subagentId: desc.subagentId } : {}),
@@ -976,6 +978,7 @@ export function antigravityChat(bin: string): ChatProvider {
     return {
       canSteer: rpc.canSteer,
       steer: (messageId, steerText) => rpc.steer(messageId, steerText),
+      closed: new Promise<void>(resolve => child.once('close', () => resolve())),
       interrupt: rpc.interrupt,
       close() {
         closed = true;

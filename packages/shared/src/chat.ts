@@ -162,6 +162,9 @@ export interface SessionChatPreview {
 }
 
 export interface ChatSummary {
+  loopWarning?: import('./index.ts').LoopWarning;
+  /** Only present when a provider had to restart within the current turn. */
+  retryAttemptId?: string;
   turnStartedAt?: string;
   dailyUsage?: import('./index.ts').DailyUsage;
   /** Cumulative reported cost in USD across turns in this chat, when reported by the provider. */

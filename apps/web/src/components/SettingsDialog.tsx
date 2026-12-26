@@ -90,6 +90,20 @@ export function SettingsDialog({ tab }: { tab: SettingsTab }) {
   const setTab = useStore((s) => s.setSettingsTab);
   const close = () => setTab(null);
   const storeSettings = useStore((s) => s.settings);
+  const launchLock = useStore(s => s.launchLock);
+  const [lockBusy, setLockBusy] = useState(false);
+  const [lockError, setLockError] = useState('');
+  async function toggleLaunchLock() {
+    if (!launchLock || lockBusy) return;
+    setLockError('');
+    setLockBusy(true);
+    try {
+      const next = await api.changeLaunchLock(!launchLock.locked, launchLock.revision);
+      if (useStore.getState().launchLock?.revision === launchLock.revision) useStore.setState({ launchLock: next });
+    } catch (err) {
+      setLockError(err instanceof Error ? err.message : 'Could not change launch lock.');
+    } finally { setLockBusy(false); }
+  }
   const sleep = useStore((s) => s.sleep);
   const sleepBusy = useStore((s) => s.sleepBusy);
   const sleepError = useStore((s) => s.sleepError);
@@ -301,6 +315,24 @@ export function SettingsDialog({ tab }: { tab: SettingsTab }) {
         </div>
 
         <div {...panel('general')}>
+          {launchLock && (
+            <section aria-label="Agent launches" className="rounded-lg border border-border bg-bg/60 px-3 py-2.5">
+              <div className="flex items-center justify-between gap-3">
+                <h3 className="text-[13px] font-semibold">{launchLock.locked ? 'Agent launches locked' : 'Agent launches'}</h3>
+                <button type="button" disabled={!connected || lockBusy || launchLock.report?.stopping} onClick={() => void toggleLaunchLock()}
+                  className="shrink-0 rounded-md border border-border bg-raised px-3 py-1.5 text-xs font-medium text-text hover:bg-hover disabled:opacity-50">
+                  {launchLock.locked ? 'Unlock launches' : 'Lock launches'}
+                </button>
+              </div>
+              <p className="mt-1.5 text-[11.5px] leading-snug text-muted">
+                {launchLock.locked
+                  ? 'New work and agent terminal input are blocked on this computer. Unlocking leaves queued messages unsent.'
+                  : 'Block new agent work and agent terminal input on this computer, including requests from paired devices. Locking clears pending approvals and cancels background reviews. Running agents may continue.'}
+              </p>
+              {!launchLock.persisted && <p role="alert" className="text-xs text-error">Lock could not be saved. Check it again after restarting.</p>}
+              {lockError && <p role="alert" className="text-xs text-error">{lockError}</p>}
+            </section>
+          )}
           <fieldset className="min-w-0">
             <legend className="mb-3 text-[13px] font-semibold">Notifications</legend>
             <div className="flex flex-col gap-1.5">

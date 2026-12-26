@@ -26,8 +26,8 @@ export function validatePlan(input: WorkPlan, run: RunOptions, resources: Orches
   const ids = new Set<string>();
   const tasks: WorkItem[] = [];
   for (const t of input.tasks) {
-    if (!t || !string(t.id, 40) || !/^[a-z][a-z0-9-]*$/.test(t.id) || ids.has(t.id) || t.id in Object.prototype) {
-      throw new Error('Task IDs must be unique lowercase identifiers.');
+    if (!t || t.id === 'leader' || !string(t.id, 40) || !/^[a-z][a-z0-9-]*$/.test(t.id) || ids.has(t.id) || t.id in Object.prototype) {
+      throw new Error('Task IDs must be unique lowercase identifiers. “leader” is reserved.');
     }
     if (!strings(t.dependsOn) || !t.dependsOn.every((id) => ids.has(id))) throw new Error('List dependencies before their consumers.');
     if (
@@ -113,7 +113,7 @@ export function parseRepairProposal(rawText: string, plan: WorkPlan, failedCheck
 }
 
 export const plannerInstructions = `Plan software development. Return ONLY JSON with tasks and checks.
-Each task has id (short lowercase slug), agent (CLI kind), model and effort (empty string for CLI default),
+Each task has id (short lowercase slug, "leader" is reserved), agent (CLI kind), model and effort (empty string for CLI default),
 brief, reason, acceptance, owns (repo-relative literal paths; "." for entire repository, [] for read-only),
 dependsOn (earlier task IDs). checks is a nonempty array of executable argv arrays run in the integrated repository.
 Prefer subscription resources. Minimize time and consumption while meeting acceptance criteria.

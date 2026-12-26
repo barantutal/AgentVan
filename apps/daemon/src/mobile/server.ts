@@ -25,7 +25,7 @@ import { iosChannel } from './iosPush.ts';
 import { available, Devices, LIFETIME, projectNames, subscription, validOrigin } from './devices.ts';
 
 const COOKIE = '__Host-agentvan_phone';
-type Deps = Pick<ServerDeps, 'store' | 'sessions' | 'search' | 'config' | 'chats' | 'replyImages' | 'activity'> &
+type Deps = Pick<ServerDeps, 'store' | 'sessions' | 'search' | 'config' | 'chats' | 'replyImages' | 'activity' | 'gate'> &
   TaskDeps &
   ReviewDeps & {
     devices?: Devices;
@@ -69,6 +69,15 @@ export async function phoneServer(
     deps.activity.bindDevices(devices);
   }
   const control = deps.terminals && new Continue(deps.store, deps.terminals);
+  const gate = deps.gate;
+  if (gate) {
+    app.addHook('onRequest', (_req, _reply, done) => gate.scope(done));
+    const unsubscribe = gate.onLock(() => {
+      control?.invalidate();
+      approvals.release();
+    });
+    app.addHook('onClose', async () => unsubscribe());
+  }
   const canContinue = (token?: string) => devices.identify(token)?.canContinue === true;
   const origin = devices.origin!;
   const host = new URL(origin).host;
@@ -118,7 +127,7 @@ export async function phoneServer(
       });
       const identify = (req: FastifyRequest) =>
         devices.origin === origin ? devices.identify(req.cookies[COOKIE]) : undefined;
-      const phoneChats = chatRoutes(api, deps.chats, devices, identify, deps.adapters, deps.replyImages);
+      const phoneChats = chatRoutes(api, deps.chats, devices, identify, deps.adapters, deps.replyImages, gate);
       taskRoutes(api, deps, identify);
       reviewRoutes(api, deps, identify);
 
@@ -197,7 +206,7 @@ export async function phoneServer(
           const windows = report.windows.filter(w => w.resetsAt > now);
           return windows.length ? [{ ...report, windows }] : [];
         });
-        const sessions = openSessions(deps, device.canContinue ? control : undefined, reviews);
+        const sessions = openSessions(deps, device.canContinue && !gate?.blocked ? control : undefined, reviews);
         for (const s of sessions)
           s.watchId = device.watches?.find((w) => w.session === s.id && w.terminal === s.terminalId)?.key;
         const badge = deps.activity ? deps.activity.badge(activityScope(device, sessions), now) : undefined;
@@ -334,7 +343,7 @@ export async function phoneServer(
       api.post<{ Params: { id: string }; Body: { decision?: string } }>('/approvals/:id', async (req, reply) => {
         const decision = req.body?.decision;
         if (decision !== 'allow' && decision !== 'deny') return reply.code(400).send({ error: 'Invalid decision.' });
-        if (!approvals.decide(req.params.id, decision))
+        if (gate?.blocked || !approvals.decide(req.params.id, decision))
           return reply.code(409).send({ error: 'Request is no longer pending.' });
         return { ok: true };
       });
@@ -343,7 +352,7 @@ export async function phoneServer(
         { bodyLimit: 16384 },
         async (req, reply) => {
           if (!canContinue(req.cookies[COOKIE])) return reply.code(403).send({ error: 'Continue access is disabled.' });
-          if (!approvals.answer(req.params.id, req.body?.answers))
+          if (gate?.blocked || !approvals.answer(req.params.id, req.body?.answers))
             return reply.code(409).send({ error: 'Check the answers or refresh the request.' });
           return { ok: true };
         },

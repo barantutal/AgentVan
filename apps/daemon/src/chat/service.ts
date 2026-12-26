@@ -16,6 +16,7 @@ import { indexedTranscript } from '../search.ts';
 import type { SessionSource } from './source.ts';
 import type { DB } from '../db.ts';
 import { addUsage } from '../daily-usage.ts';
+import { ToolFailures } from '../loop-warning.ts';
 import { filesInProject } from './paths.ts';
 import { defaultMode, preferences, projectIdentity, projectRule, projectScope, remember, remembered } from './preferences.ts';
 import { readChatGlobalDefaults } from '../settings.ts';
@@ -33,6 +34,8 @@ import { expandHome } from '../util.ts';
 
 export class ChatError extends Error {}
 export interface ChatRuntime {
+  /** Resolves on the managed child's close event, not a protocol reply. */
+  closed?: Promise<void>;
   canSteer?(): boolean;
   steer?(messageId: string, text: string): Promise<void>;
   interrupt(): void;
@@ -44,7 +47,7 @@ export type ChatEvent =
   | { type: 'session'; id: string }
   | { type: 'text'; text: string; separate?: boolean }
   | { type: 'edited'; paths: string[]; itemId?: string; changes?: ChatFileChange[]; invalidEvidence?: boolean }
-  | { type: 'tool'; name: string; detail: string; key?: string; files?: string[]; subagentId?: string }
+  | { type: 'tool'; name: string; detail: string; key?: string; files?: string[]; subagentId?: string; callSignature?: string }
   | { type: 'result'; key: string; status: string; files?: string[]; subagentId?: string }
   | {
       type: 'subagent';
@@ -132,8 +135,10 @@ export interface ChatReviewHooks {
 }
 
 interface Live {
+  failures?: ToolFailures;
   chat: ChatSummary;
   startedAt: number;
+  holdQueue?: boolean;
   restartingCodex?: boolean;
   hasProviderOutput?: boolean;
   claudeRetry?: { prompt: string; images: ChatImage[]; addDir?: string };
@@ -233,7 +238,41 @@ export class ChatService {
     chatUploads?: ChatUploads,
     reviewHooks?: ChatReviewHooks,
     private replyImages?: ReplyImageService,
+    private agentEvents?: import('../agent-events.ts').AgentEvents,
+    private gate?: import('../launch-gate.ts').LaunchGate,
   ) {
+    if (agentEvents) this.onActivity(event => agentEvents.chat(event));
+    gate?.register(() => [...this.live.values()].map(live => {
+      const { id, agent, turnId } = live.chat;
+      const closed = live.runtime?.closed;
+      return {
+        id: 'chat:' + id + ':' + turnId, kind: 'chat', label: agent + ' · ' + id.slice(0, 8),
+        stop: async () => {
+          if (this.live.get(id) === live && live.chat.status !== 'stopping') {
+            this.command({ action: 'stop', id, turnId });
+          }
+          if (!closed) return 'unverified';
+          await closed;
+          const saved = this.get(id);
+          if (this.live.get(id) === live || saved.turnId !== turnId) return 'unverified';
+          if (saved.status === 'ready') return 'completed';
+          return saved.status === 'stopped' || saved.status === 'error' ? 'stopped' : 'unverified';
+        },
+      };
+    }));
+    gate?.onLock(() => {
+      for (const live of this.live.values()) {
+        live.holdQueue = true;
+        live.claudeRetry = undefined;
+        live.project = undefined;
+        for (const pending of [...live.queue]) {
+          if (!live.queue.includes(pending)) continue;
+          this.resolve(live, pending, 'Blocked by launch lock');
+          this.events.emit('activity', { type: 'request_resolved', chat: live.chat, turnId: live.turn.id, requestId: pending.request.id } satisfies ChatActivityEvent);
+          try { pending.answer(false, undefined, true); } catch { /* Provider already disconnected. */ }
+        }
+      }
+    });
     this.chatUploads = chatUploads ?? new ChatUploads(
       uploadRoot ? path.join(path.dirname(uploadRoot), 'chat-uploads') : path.join(os.tmpdir(), 'agentvan-chat-uploads'),
     );
@@ -496,6 +535,7 @@ export class ChatService {
             if (sub.status === 'running') {
               sub.status = 'stopped';
               sub.endedAt ??= endedAt;
+              this.agentEvents?.child(chat, sub);
             }
           }
         }
@@ -571,6 +611,7 @@ export class ChatService {
       this.db.prepare('DELETE FROM chat_turns WHERE chat_id = ?').run(id);
       this.db.prepare('DELETE FROM chats WHERE id = ?').run(id);
     })();
+    this.agentEvents?.changed();
     return this.replyImages?.deleteConversation('chat', id) ?? { removedRefs: 0, removedBlobs: 0 };
   }
 
@@ -697,6 +738,14 @@ export class ChatService {
     return { turns, before: cursor };
   }
 
+  private resetFailures(live: Live) {
+    live.failures?.reset();
+    if (live.chat.loopWarning) {
+      delete live.chat.loopWarning;
+      this.publish(live, live.chat.status);
+    }
+  }
+
   private publish(live: Live, status?: ChatStatus) {
     clearTimeout(live.flush);
     live.flush = undefined;
@@ -777,6 +826,7 @@ export class ChatService {
         if (sub.status === 'running') {
           sub.status = finalStatus;
           sub.endedAt ??= finishedAt;
+          this.agentEvents?.child(live.chat, sub);
         }
         const captured = live.subagentItems.get(sub.id);
         if (captured?.items.length) {
@@ -788,7 +838,7 @@ export class ChatService {
     }
     if (live.chat.permission === 'full') live.chat.permission = 'supervised';
     const queued = live.turn.queued;
-    const next = !error && !stopped && live.chat.sessionId && queued?.[0];
+    const next = !live.holdQueue && !this.gate?.blocked && !error && !stopped && live.chat.sessionId && queued?.[0];
     if (next) delete live.turn.queued;
     let reviewJobId: string | undefined;
     if (live.reviewCollector) {
@@ -848,6 +898,7 @@ export class ChatService {
     }
     const timestamp = now();
     const safeDescription = event.description ? this.displayText(live, event.description) : undefined;
+    const oldStatus = entry?.status;
     const safeActivity = event.activity ? this.displayText(live, event.activity) : undefined;
     if (!entry) {
       entry = {
@@ -897,6 +948,7 @@ export class ChatService {
       }
     }
 
+    if (entry.status !== oldStatus) this.agentEvents?.child(live.chat, entry);
     if (event.item) {
       let buffer = live.subagentItems.get(entry.id);
       if (!buffer) {
@@ -974,6 +1026,8 @@ export class ChatService {
     live.runtime?.close();
     live.runtime = undefined;
     live.chat.sessionId = randomUUID();
+    this.agentEvents?.chat({ type: 'task_failed', chat: live.chat, turnId: live.turn.id });
+    live.chat.retryAttemptId = randomUUID();
     const context = this.excerpts(live.chat.id, '', live.turn.id);
     live.turn.items.push({
       kind: 'marker',
@@ -985,6 +1039,7 @@ export class ChatService {
     });
     this.publish(live, 'working');
     this.deadline(live, TURN_TIMEOUT_MS);
+    this.agentEvents?.chat({ type: 'task_started', chat: live.chat, turnId: live.turn.id });
     try {
       const launch = { ...live.chat, source: undefined };
       const nextPrompt = context ? context + '\n\nCurrent request\n' + retry.prompt : retry.prompt;
@@ -1045,6 +1100,7 @@ export class ChatService {
         })
         : event.paths;
       this.recordFiles(live.chat, projectPaths, false);
+      if (projectPaths.length) this.resetFailures(live);
       if (live.reviewCollector) {
         if (event.invalidEvidence) live.reviewCollector.recordInvalidEvidence();
         else live.reviewCollector.record(event.itemId, event.changes);
@@ -1055,8 +1111,13 @@ export class ChatService {
     const last = items.at(-1);
     const base = { id: randomUUID(), at: now() };
     if (event.type === 'request') {
+      this.resetFailures(live);
       live.hasProviderOutput = true;
       const { tool, id } = event.request;
+      if (this.gate?.blocked || live.holdQueue) {
+        event.answer(false, undefined, true);
+        return;
+      }
       if (live.queue.some(p => p.request.id === id)) return this.finish(live, 'Duplicate request ID.');
       const elevated = tool === 'Command' || tool === 'Permissions';
       if (live.chat.permission === 'accept-edits' &&
@@ -1158,6 +1219,9 @@ export class ChatService {
         ...(event.subagentId ? { subagentId: event.subagentId } : {}),
       };
       if (event.key) live.tools.set(event.key, item);
+      if (event.key && event.callSignature && !live.queue.length && !event.subagentId) {
+        (live.failures ??= new ToolFailures()).start(event.key, event.callSignature);
+      }
       items.push(item);
     } else if (event.type === 'result') {
       const item = live.tools.get(event.key);
@@ -1166,6 +1230,13 @@ export class ChatService {
         if (event.files) item.files = this.displayFiles(live, event.files);
         if (event.subagentId) item.subagentId = event.subagentId;
         live.tools.delete(event.key);
+        if (live.failures && !live.queue.length) {
+          const warning = live.failures.finish(event.key, event.status);
+          if (warning || live.chat.loopWarning) {
+            live.chat.loopWarning = warning;
+            this.publish(live, live.chat.status);
+          }
+        }
       }
     } else {
       const previous = !event.separate && last?.kind === 'assistant' ? last : undefined;
@@ -1390,6 +1461,8 @@ export class ChatService {
   }
 
   async submit(cmd: ChatCommand, phone?: PhoneInput) {
+    const allowed = this.gate?.permit();
+    if (this.gate?.blocked && (cmd?.action === 'steer' || cmd?.action === 'create')) throw new ChatError('Agent launches are locked.');
     if (phone && (cmd?.action === 'queue' || cmd?.action === 'steer')) {
       const controls = this.phoneControls(this.get(cmd.id));
       if (!phone.authorized() || !controls.canQueue || (cmd.action === 'steer' && !controls.canSteer))
@@ -1427,6 +1500,8 @@ export class ChatService {
       live.steering = undefined;
       if (this.live.get(cmd.id) !== live) throw new ChatError(stale);
       live.turn.items.push({ kind: 'user', id: cmd.messageId, at: now(), text: cmd.text });
+      live.failures?.reset();
+      delete live.chat.loopWarning;
       this.publish(live, live.chat.status);
       return live.chat;
     }
@@ -1434,7 +1509,7 @@ export class ChatService {
     // Take the baseline before launching the agent. Git is optional.
     const cwd = projectDirectory(cmd.cwd);
     const tree = await checkout(cwd).catch(() => undefined);
-    if (phone && !phone.authorized()) throw new ChatError(stale);
+    if ((allowed && !allowed()) || (phone && !phone.authorized())) throw new ChatError(stale);
     return this.command({ ...cmd, cwd }, tree, undefined, phone?.grant);
   }
 
@@ -1443,6 +1518,7 @@ export class ChatService {
   }
 
   command(cmd: ChatCommand, baseline?: ChatChanges, queued?: ChatTurn['queued'], phoneGrant?: string, autoQueued?: boolean): ChatSummary {
+    if (this.gate?.blocked && !['stop', 'dequeue', 'dismiss-unsent'].includes(cmd?.action)) throw new ChatError('Agent launches are locked.');
     if (!cmd || typeof cmd.turnId !== 'string' || !uuid.test(cmd.turnId)) throw new ChatError('Invalid turn.');
     if (cmd.action !== 'create' && typeof cmd.id !== 'string') throw new ChatError('Invalid chat.');
     if (cmd.action === 'dismiss-unsent') {
@@ -1463,6 +1539,7 @@ export class ChatService {
     if (cmd.action === 'queue' || cmd.action === 'dequeue') {
       const live = this.live.get(cmd.id);
       if (!live || live.turn.id !== cmd.turnId || live.chat.status === 'stopping' || !uuid.test(cmd.messageId)) throw new ChatError(stale);
+      if (cmd.action === 'queue' && live.holdQueue) throw new ChatError('This turn was locked. Send a new message after it finishes.');
       const messages = live.turn.queued ?? [];
       const i = messages.findIndex(m => m.id === cmd.messageId);
       if (cmd.action === 'dequeue') {
@@ -1488,6 +1565,7 @@ export class ChatService {
       if (cmd.action === 'stop') {
         this.clearQueue(live);
         this.publish(live, 'stopping');
+        this.agentEvents?.chatStop(live.chat);
         this.deadline(live, 8000);
         live.runtime?.interrupt();
       } else {
@@ -1733,7 +1811,9 @@ export class ChatService {
       if (cmd.fast !== undefined) chat.fast = cmd.fast || undefined;
       chat.permission = cmd.permission ?? (agent === 'gemini' ? 'deny-edits' : chat.permission === 'full' ? 'supervised' : chat.permission ?? 'ask');
       delete chat.archived;
+      delete chat.retryAttemptId;
       chat.turnId = cmd.turnId;
+      delete chat.loopWarning;
     }
     if (claudeProfile && chat.permission === 'deny-edits') throw new ChatError('Read only requires the Files profile.');
     if (codexProfile && chat.permission === 'deny-edits') throw new ChatError('Read only requires the Local profile.');
@@ -1865,6 +1945,7 @@ export class ChatService {
         try { this.reviewHooks.onTurnStarted(live.chat, live.turn.id); }
         catch { /* Review setup errors must never fail the author turn. */ }
       }
+      if (cmd.action === 'create') this.agentEvents?.chatHandoff(live.chat);
       this.events.emit('activity', { type: 'task_started', chat: live.chat, turnId: live.turn.id } satisfies ChatActivityEvent);
       if (baseline) this.recordFiles(chat, baseline.files.map(f => path.join(baseline.root, f.path)), true);
       this.live.set(chat.id, live);

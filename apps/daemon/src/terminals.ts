@@ -47,6 +47,7 @@ function validLoad(raw: unknown): LoadSelection {
 /** Lifecycle of terminals (tmux sessions). */
 export class TerminalManager {
   private readonly starting = new Set<string>();
+  private readonly launching = new Map<string, Promise<void>>();
   private reconciling: Promise<Set<string>> | null = null;
   /** Consecutive listings that found no tmux server */
   private serverMissing = 0;
@@ -56,11 +57,34 @@ export class TerminalManager {
     private readonly store: Store,
     private readonly sessions: SessionService,
     private readonly adapters: Map<string, AgentAdapter>,
-  ) {}
+    private readonly gate?: import('./launch-gate.ts').LaunchGate,
+  ) {
+    gate?.register(() => this.store.listTerminals({ openOnly: true }).map(t => {
+      const id = 'terminal:' + t.id;
+      if (isShellTerminal(t)) return { id, kind: 'shell', label: t.id };
+      return {
+        id, kind: 'terminal', label: t.agentKind + ' · ' + t.id,
+        stop: async () => {
+          await this.launching.get(t.id);
+          const current = this.store.getTerminal(t.id);
+          if (!current || current.createdAt !== t.createdAt || current.agentKind !== t.agentKind) return 'unsupported';
+          const session = current.currentSessionId && this.store.getSession(current.currentSessionId);
+          if (session && (session.origin !== 'panel' || session.terminalId !== t.id || session.agentKind !== t.agentKind)) {
+            return 'unsupported';
+          }
+          const result = await this.tmux.stopAgentSession(t.id);
+          if (result === 'stopped' && !current.closedAt) this.sessions.terminalClosed(t.id);
+          return result;
+        },
+      };
+    }));
+  }
 
   async create(req: LaunchRequest, stillAllowed?: () => boolean): Promise<LaunchResponse> {
     const agentKind = req.agentKind ?? 'claude-code';
     if (agentKind === 'shell') return this.createShell(req.cwd);
+    const allowed = this.gate?.permit();
+    if (allowed && !allowed()) throw new LaunchError('Agent launches are locked.');
 
     const adapter = this.adapters.get(agentKind);
     if (!adapter) throw new LaunchError(`Unknown agent: ${agentKind}`);
@@ -130,9 +154,9 @@ export class TerminalManager {
       codexDisplayMode: req.codexDisplayMode,
     };
     // Agent detection may have yielded while the desktop revoked a phone's project.
-    if (stillAllowed && !stillAllowed()) throw new LaunchError('Task access changed.');
+    if ((allowed && !allowed()) || (stillAllowed && !stillAllowed())) throw new LaunchError('Task access changed.');
     await this.createTerminal(terminal, launch, () =>
-      this.start(adapter, terminal, launch, { resume: req.resumeSessionId, initialPrompt: req.prompt }));
+      this.start(adapter, terminal, launch, { resume: req.resumeSessionId, initialPrompt: req.prompt, allowed }));
     return { terminal: this.store.getTerminal(terminal.id) ?? terminal, sessionId };
   }
 
@@ -196,7 +220,7 @@ export class TerminalManager {
     adapter: AgentAdapter,
     terminal: TerminalDTO,
     launch: TerminalLaunch,
-    o: { resume?: string; initialPrompt?: string; restoring?: boolean },
+    o: { resume?: string; initialPrompt?: string; restoring?: boolean; allowed?: () => boolean },
   ): Promise<void> {
     const { id: terminalId, cwd, profile, load } = terminal;
     const sessionId = terminal.currentSessionId;
@@ -225,16 +249,20 @@ export class TerminalManager {
         throw new LaunchError('Initial prompt exceeds safe shell command size after quoting.');
       }
 
+      if (o.allowed && !o.allowed()) throw new LaunchError('Agent launches are locked.');
       if (sessionId) this.sessions.registerLaunch({
         sessionId, terminalId, agentKind: terminal.agentKind, cwd, resumed: Boolean(o.resume),
         restoreCreatedAt: o.restoring ? terminal.createdAt : undefined,
       });
-      await this.tmux.newSession({
+      const launching = this.tmux.newSession({
         id: terminalId,
         cwd,
         shellCommand,
         env: { ...spec.env, AGENTVAN_TERMINAL_ID: terminalId },
       });
+      this.launching.set(terminalId, launching);
+      try { await launching; }
+      finally { this.launching.delete(terminalId); }
     } catch (err) {
       this.sessions.terminalClosed(terminalId);
       throw err;
@@ -242,7 +270,8 @@ export class TerminalManager {
   }
 
   phoneInput(terminal: string, agent: string, text: string | undefined, current: () => boolean) {
-    return deliver(this.tmux, terminal, agent, text, current, agentPid, () => {
+    const allowed = this.gate?.permit();
+    return deliver(this.tmux, terminal, agent, text, () => current() && (text === undefined || !allowed || allowed()), agentPid, () => {
       const id = this.store.getTerminal(terminal)?.currentSessionId;
       if (id) this.sessions.turnInterrupted(id);
     });
@@ -250,6 +279,7 @@ export class TerminalManager {
 
   async kill(id: string): Promise<void> {
     await this.tmux.killSession(id);
+    if ((await this.tmux.listSessions())?.includes(id)) throw new Error('Terminal is still running.');
     this.sessions.terminalClosed(id);
   }
 
@@ -290,10 +320,11 @@ export class TerminalManager {
     const eligible = new Set(this.store.listTerminals({ openOnly: true })
       .filter(t => !this.starting.has(t.id)).map(t => t.id));
     const failed = new Set<string>();
+    const allowed = this.gate?.permit();
     const listed = await this.tmux.listSessions(failed);
     if (listed === null) {
       this.serverMissing += 1;
-      return this.serverMissing >= restoreAfter ? this.restoreAll(eligible) : new Set();
+      return this.serverMissing >= restoreAfter ? this.restoreAll(eligible, allowed) : new Set();
     }
     this.serverMissing = 0;
     const live = new Set(listed);
@@ -318,7 +349,7 @@ export class TerminalManager {
   }
 
   /** Starts every open terminal again; ones that can't be resumed are closed. */
-  private async restoreAll(eligible: Set<string>): Promise<Set<string>> {
+  private async restoreAll(eligible: Set<string>, allowed?: () => boolean): Promise<Set<string>> {
     this.serverMissing = 0;
     const restored = new Set<string>();
     for (const terminal of this.store.listTerminals({ openOnly: true })) {
@@ -337,12 +368,12 @@ export class TerminalManager {
       }
       const adapter = this.adapters.get(terminal.agentKind);
       const sessionId = terminal.currentSessionId;
-      if (!adapter?.capabilities.resume || !sessionId || !isDirectory(terminal.cwd)) {
+      if ((allowed && !allowed()) || !adapter?.capabilities.resume || !sessionId || !isDirectory(terminal.cwd)) {
         this.sessions.terminalClosed(terminal.id);
         continue;
       }
       try {
-        await this.start(adapter, terminal, this.store.terminalLaunch(terminal.id), { resume: sessionId, restoring: true });
+        await this.start(adapter, terminal, this.store.terminalLaunch(terminal.id), { resume: sessionId, restoring: true, allowed });
         restored.add(terminal.id);
       } catch (err) {
         console.warn(`[terminals] could not restore ${terminal.id}:`, err instanceof Error ? err.message : err);

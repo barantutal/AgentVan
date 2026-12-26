@@ -19,7 +19,8 @@ import {
   type LaunchAgent,
   type SourceCoverageKind,
 } from '@agentvan/shared';
-import { maskSecrets } from './summarizer.ts';
+import { maskSecrets, sanitizeHandoffText } from './sensitive-text.ts';
+export { sanitizeHandoffText } from './sensitive-text.ts';
 import { shellQuote } from './util.ts';
 
 const run = promisify(execFile);
@@ -35,26 +36,6 @@ export async function workspaceStatus(cwd: string): Promise<string> {
   } catch {
     return '';
   }
-}
-
-const CONTROL_AND_BIDI = /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f\u2028\u2029\u202a-\u202e\u2066-\u2069]/g;
-const LONE_SURROGATE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
-
-/**
- * Masks secrets (including unterminated private key blocks) and removes unsafe
- * control characters on the full input BEFORE any splitting or clipping.
- */
-export function sanitizeHandoffText(
-  raw: string,
-  options: { strictControls?: boolean } = {},
-): { text: string; maskedSecrets: number } {
-  const masked = maskSecrets(raw);
-  let text = masked.text.replaceAll('\0', '');
-  if (options.strictControls) {
-    // Match phoneChatText before sizing so CRLF normalization never triggers eviction.
-    text = text.replace(/\r\n?/g, '\n').replace(LONE_SURROGATE, '').replace(CONTROL_AND_BIDI, ' ');
-  }
-  return { text: text.trim(), maskedSecrets: masked.count };
 }
 
 export interface HandoffInputMessage {

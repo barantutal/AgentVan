@@ -16,6 +16,7 @@ import type { MemoryReviews } from './memory-review.ts';
 import type { ReviewRequest, ReviewAction } from '@agentvan/shared';
 import { git as orchestrationGit } from './orchestration/workspace.ts';
 import type { Orchestrator } from './orchestration/service.ts';
+import { routeRun } from './orchestration/routes.ts';
 import type { IntegrationConnectRequest } from '@agentvan/shared';
 import type { IntegrationAccounts } from './integrations/accounts.ts';
 import { IntegrationError } from './integrations/providers.ts';
@@ -100,6 +101,8 @@ const COOKIE = 'agentvan_token';
 const TERMINAL_ID = /^t[0-9a-f]{8}$/;
 
 export interface ServerDeps {
+  gate?: import('./launch-gate.ts').LaunchGate;
+  agentEvents?: import('./agent-events.ts').AgentEvents;
   chatBins?: Partial<Record<InfoAgent, string>>;
   activity?: ActivityService;
   chats?: ChatService;
@@ -137,6 +140,8 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
   const sleep = deps.sleep ?? new SleepController();
   const app = Fastify({ logger: false, bodyLimit: 8 * 1024 * 1024 });
 
+  const gate = deps.gate;
+  if (gate) app.addHook('onRequest', (_req, _reply, done) => gate.scope(done));
   await app.register(cookie);
   await app.register(websocket, { options: { maxPayload: 1024 * 1024 } });
 
@@ -236,12 +241,13 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
     for (const [key, value] of Object.entries(req.headers)) headers[key] = Array.isArray(value) ? value[0] : value;
     try {
       if (headers['x-agentvan-decision'] === 'google') {
+        if (gate?.blocked) return reply.send({});
         const result = await mobile?.()?.reviewGoogle(req.params.agent, headers['x-agentvan-terminal'], req.body, reply.raw);
         return reply.send(result ?? {});
       }
       for (const envelope of adapter.parseEvent(req.body, headers)) {
         sessions.handleEvent(envelope);
-        if (headers['x-agentvan-decision'] === '1') {
+        if (headers['x-agentvan-decision'] === '1' && !gate?.blocked) {
           const result = await mobile?.()?.wait(envelope, req.body, reply.raw);
           if (result) {
             const decision = typeof result === 'string' ? { behavior: result } : result;
@@ -261,6 +267,8 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
   // --- state ---
 
   const snapshot = (): StateSnapshot => ({
+    launchLock: gate?.snapshot(),
+    agentCursor: deps.agentEvents?.cursor(),
     chats: deps.chats?.list(),
     chatAgents: deps.chats?.available(),
     sessions: store.listSessions().map((r) => store.toDTO(r)),
@@ -272,6 +280,38 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
   });
 
   app.get('/api/state', async () => snapshot());
+  app.get('/api/emergency-stop', async (_req, reply) => {
+    reply.header('Cache-Control', 'no-store');
+    if (!gate?.emergencyEnabled) return reply.code(404).send({ error: 'Unavailable.' });
+    return { revision: gate.snapshot().revision, items: gate.preview() };
+  });
+  app.post<{ Body: { revision: string } }>('/api/emergency-stop', async (req, reply) => {
+    if (!gate?.emergencyEnabled) return reply.code(404).send({ error: 'Unavailable.' });
+    if (typeof req.body?.revision !== 'string' || Object.keys(req.body).length !== 1) {
+      return reply.code(400).send({ error: 'Expected only the current lock revision.' });
+    }
+    try { return gate.emergencyStop(req.body.revision); }
+    catch (error) { return reply.code(409).send({ error: (error as Error).message }); }
+  });
+  app.post<{ Body: { locked: boolean; revision: string } }>('/api/launch-lock', async (req, reply) => {
+    if (!gate) return reply.code(404).send({ error: 'Unavailable.' });
+    if (typeof req.body?.locked !== 'boolean' || typeof req.body.revision !== 'string') {
+      return reply.code(400).send({ error: 'Invalid launch lock request.' });
+    }
+    try { return gate.change(req.body.locked, req.body.revision); }
+    catch (error) { return reply.code(409).send({ error: (error as Error).message }); }
+  });
+  app.get<{ Querystring: { after?: string; epoch?: string } }>('/api/agent-events', async (req, reply) => {
+    reply.header('Cache-Control', 'no-store');
+    if (!deps.agentEvents) return reply.code(404).send({ error: 'unavailable' });
+    const { after, epoch } = req.query;
+    if (after === undefined && epoch === undefined) return deps.agentEvents.page();
+    if (typeof after !== 'string' || !/^\d+$/.test(after) || !Number.isSafeInteger(Number(after)) ||
+        typeof epoch !== 'string' || !/^[a-f0-9]{32}$/.test(epoch)) {
+      return reply.code(400).send({ error: 'Invalid event cursor.' });
+    }
+    return deps.agentEvents.page({ seq: Number(after), epoch });
+  });
   const resources = resourceMonitor(config.home);
   app.get('/api/resources', async (_req, reply) => {
     reply.header('cache-control', 'no-store');
@@ -330,6 +370,10 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
   app.get('/api/orchestration/resources', async (req: FastifyRequest<{ Querystring: { cwd?: string } }>) =>
     deps.orchestration.providers.inventory(req.query.cwd ?? ''));
   app.get('/api/orchestration/runs', async () => deps.orchestration.summaries());
+  app.get('/api/orchestration/runs/:id/routes', async (req: FastifyRequest<{ Params: { id: string } }>, reply) => {
+    try { return routeRun(deps.orchestration.get(req.params.id)); }
+    catch { return reply.code(404).send({ error: 'Unknown run.' }); }
+  });
   app.get('/api/orchestration/runs/:id', async (req: FastifyRequest<{ Params: { id: string } }>, reply) => {
     try { return deps.orchestration.get(req.params.id); }
     catch { return reply.code(404).send({ error: 'Unknown run.' }); }
@@ -860,8 +904,13 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
     },
   );
 
-  app.delete('/api/terminals/:id', async (req: FastifyRequest<{ Params: { id: string } }>, reply) => {
+  app.delete('/api/terminals/:id', async (req: FastifyRequest<{ Params: { id: string }; Querystring: { session?: string } }>, reply) => {
     if (!TERMINAL_ID.test(req.params.id)) return reply.code(400).send({ error: 'invalid id' });
+    const target = store.getTerminal(req.params.id);
+    if (!target || target.closedAt || req.query.session !== (target.currentSessionId ?? '')) {
+      return reply.code(409).send({ error: 'Terminal changed. Refresh and try again.' });
+    }
+    deps.agentEvents?.terminal(target, 'stop_requested');
     await terminals.kill(req.params.id);
     return { ok: true };
   });
@@ -1646,6 +1695,7 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
           return;
         }
         if (message.t === 'i' && typeof message.d === 'string') {
+          if (terminal.agentKind !== 'shell' && gate?.snapshot().locked) return;
           term.write(message.d);
           if (message.d.includes('\r')) sessions.userAnswered(id);
         } else if (message.t === 'r') {
