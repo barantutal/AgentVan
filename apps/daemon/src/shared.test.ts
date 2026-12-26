@@ -135,36 +135,25 @@ test('settings: launcher defaults are stored and validated', () => {
   const initial = settings.get();
   assert.equal(initial.launchSurface, 'chat');
   assert.equal(initial.launchAgent, 'claude-code');
-  assert.equal(initial.launchModel, '');
-  assert.equal(initial.launchEffort, '');
   assert.equal(initial.launchPermissionMode, '');
-  assert.equal(initial.launchProfile, 'lean');
   assert.equal(initial.launchCodexDisplayMode, 'fullscreen');
 
   const next = settings.update({
     launchSurface: 'terminal',
     launchAgent: 'codex',
-    launchModel: 'sonnet',
-    launchEffort: 'max',
     launchPermissionMode: 'acceptEdits',
-    launchProfile: 'full',
     launchCodexDisplayMode: 'inline',
   });
   assert.equal(new Settings(db).get().launchSurface, 'terminal');
   assert.throws(() => settings.update({ launchSurface: 'auto' }));
   assert.equal(settings.update({ launchSurface: 'chat' }).launchAgent, 'codex');
   assert.equal(next.launchAgent, 'codex');
-  assert.equal(next.launchModel, 'sonnet');
-  assert.equal(next.launchEffort, 'max');
   assert.equal(next.launchPermissionMode, 'acceptEdits');
-  assert.equal(next.launchProfile, 'full');
   assert.equal(next.launchCodexDisplayMode, 'inline');
 
   assert.throws(() => settings.update({ launchAgent: 'shell' }));
-  assert.throws(() => settings.update({ launchProfile: 'custom' }));
-  assert.throws(() => settings.update({ launchModel: 'gpt-5' }));
   assert.throws(() => settings.update({ launchPermissionMode: 'yolo' }));
-  assert.equal(settings.get().launchProfile, 'full');
+  assert.equal(settings.get().launchCodexDisplayMode, 'inline');
   db.close();
 });
 
@@ -192,16 +181,22 @@ test('settings: memoryRequireApproval and memoryApprovalMode stay in sync and va
   db.close();
 });
 
-test('settings: legacy automation flags are ignored', () => {
+test('settings: legacy automation and Claude default flags are ignored', () => {
   const db = openDb(':memory:');
   const write = db.prepare('INSERT INTO meta (key, value) VALUES (?, ?)');
   write.run('setting:summary_auto', '1');
   write.run('setting:memory_auto_extract', '1');
   write.run('setting:summary_idle_minutes', '15');
+  write.run('setting:launch_model', 'opus');
+  write.run('setting:launch_effort', 'high');
+  write.run('setting:launch_profile', 'core');
   const settings = new Settings(db, {}, '/tmp').get();
   assert.ok(!('summaryAuto' in settings));
   assert.ok(!('memoryAutoExtract' in settings));
   assert.ok(!('summaryIdleMinutes' in settings));
+  assert.ok(!('launchModel' in settings));
+  assert.ok(!('launchEffort' in settings));
+  assert.ok(!('launchProfile' in settings));
   db.close();
 });
 

@@ -10,7 +10,7 @@ import {
   type SettingsDTO,
 } from '@agentvan/shared';
 
-type Defaults = Pick<SettingsDTO, 'launchSurface' | 'launchAgent' | 'launchModel'>;
+type Defaults = Pick<SettingsDTO, 'launchSurface' | 'launchAgent'>;
 
 export function projectPermissionKey(cwd: string, agent: ChatAgent): string {
   return JSON.stringify([cwd.trim(), agent]);
@@ -44,7 +44,7 @@ export function chatDefaults(settings?: Defaults | null, available?: readonly Ch
   const preferred = settings?.launchAgent;
   const agent = preferred && available?.includes(preferred)
     ? preferred : available?.[0] ?? 'claude-code';
-  return { agent, model: agent === 'claude-code' ? settings?.launchModel ?? '' : '' };
+  return { agent, model: '' };
 }
 
 // A missing profile on an existing chat represents Claude Files or Codex Local.

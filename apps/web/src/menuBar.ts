@@ -1,4 +1,4 @@
-import { DEFAULT_LAUNCH_PROFILE, isLiveExternalSession, isShellTerminal, type ChatSummary, type DailyUsage, type LaunchAgent, type LaunchRequest,
+import { isLiveExternalSession, isShellTerminal, type ChatSummary, type DailyUsage, type LaunchAgent, type LaunchRequest,
   type OrchestrationRunSummary, type SessionDTO, type SettingsDTO, type TerminalDTO } from '@agentvan/shared';
 import { projectLabels } from './format.ts';
 import { agents } from './chatModels.ts';
@@ -86,13 +86,9 @@ export function launchProjects(state: Activity) {
 }
 
 export function quickLaunchRequest(agentKind: LaunchAgent, cwd: string, settings: SettingsDTO | null): LaunchRequest {
-  const claude = agentKind === 'claude-code';
   return {
     agentKind, cwd,
     permissionMode: settings?.launchPermissionMode || undefined,
-    profile: claude ? settings?.launchProfile ?? DEFAULT_LAUNCH_PROFILE : 'full',
-    model: claude ? settings?.launchModel || undefined : undefined,
-    effort: claude ? settings?.launchEffort || undefined : undefined,
     codexDisplayMode: agentKind === 'codex' ? settings?.launchCodexDisplayMode : undefined,
   };
 }

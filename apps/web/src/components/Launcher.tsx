@@ -5,21 +5,13 @@ import {
   type CodexDisplayMode,
   DEFAULT_CODEX_DISPLAY_MODE,
   DEFAULT_LAUNCH_AGENT,
-  DEFAULT_LAUNCH_EFFORT,
-  DEFAULT_LAUNCH_MODEL,
   DEFAULT_LAUNCH_PERMISSION_MODE,
-  DEFAULT_LAUNCH_PROFILE,
   EFFORT_CHOICES,
   GEMINI_MODEL_CHOICES,
   type HandoffMode,
   type HandoffPackage,
   type LaunchAgent,
-  type LaunchOptionsDTO,
-  type LaunchProfile,
-  type LoadSelection,
-  matchProfile,
   type PermissionMode,
-  profileSelection,
   type SettingsDTO,
   validateHandoffDraft,
 } from '@agentvan/shared';
@@ -53,7 +45,6 @@ import { PromptTemplates } from './PromptTemplates.tsx';
 import { ContextNotice } from './ContextNotice.tsx';
 import { Dropdown, MenuHeading, MenuOption, MenuSeparator } from './Dropdown.tsx';
 import { Icon } from './Icon.tsx';
-import { LoadPicker } from './LoadPicker.tsx';
 import { HandoffChecklist } from './SmartHandoff.tsx';
 import { TabGroupDot } from './TabGroups.tsx';
 
@@ -100,23 +91,6 @@ export const MODES: Record<Agent, ModeOption[]> = {
   ],
 };
 
-// Measurements and scope: docs/06-lean-profile.md
-export const PROFILES: Array<{ value: Exclude<LaunchProfile, 'custom'>; label: string; hint: string; tokens: string }> = [
-  { value: 'full', label: 'Full', hint: 'All your MCP servers and tools.', tokens: '52.9k' },
-  {
-    value: 'lean',
-    label: 'Lean',
-    hint: 'No MCP servers or large helpers (Artifact, Workflow, scheduling). Subagents, skills and web search work; connectors and /loop are off.',
-    tokens: '25.6k',
-  },
-  {
-    value: 'core',
-    label: 'Core',
-    hint: 'Only file, shell, web search and plan mode tools. No subagents, skills or browser.',
-    tokens: '16.4k',
-  },
-];
-
 export const DISPLAY_MODES: Array<{ value: CodexDisplayMode; label: string; hint: string }> = [
   { value: 'fullscreen', label: 'Full screen', hint: 'Fits the interactive interface to the terminal pane.' },
   { value: 'inline', label: 'Inline', hint: 'Keeps the classic terminal layout and scrollback.' },
@@ -127,14 +101,11 @@ const LAST_CWD = 'agentvan.lastCwd';
 /** The choices the launcher opens with, set in Settings → "New session defaults". */
 type LaunchDefaults = Pick<
   SettingsDTO,
-  'launchAgent' | 'launchModel' | 'launchEffort' | 'launchPermissionMode' | 'launchProfile' | 'launchCodexDisplayMode'
+  'launchAgent' | 'launchPermissionMode' | 'launchCodexDisplayMode'
 >;
 const BUILTIN_DEFAULTS: LaunchDefaults = {
   launchAgent: DEFAULT_LAUNCH_AGENT,
-  launchModel: DEFAULT_LAUNCH_MODEL,
-  launchEffort: DEFAULT_LAUNCH_EFFORT,
   launchPermissionMode: DEFAULT_LAUNCH_PERMISSION_MODE,
-  launchProfile: DEFAULT_LAUNCH_PROFILE,
   launchCodexDisplayMode: DEFAULT_CODEX_DISPLAY_MODE,
 };
 
@@ -188,18 +159,12 @@ export function Launcher({ preset }: { preset: LauncherPreset }) {
   const [showOlderModels, setShowOlderModels] = useState(false);
   const [settings, setSettings] = useState<SettingsDTO | null>(storeSettings);
   const [cwd, setCwd] = useState(() => preset.cwd ?? localStorage.getItem(LAST_CWD) ?? '');
-  const [model, setModel] = useState(claude ? initialDefaults.launchModel : '');
-  const [effort, setEffort] = useState(claude ? initialDefaults.launchEffort : '');
+  const [model, setModel] = useState('');
+  const [effort, setEffort] = useState('');
   const [mode, setMode] = useState<PermissionMode | ''>(initialDefaults.launchPermissionMode);
   const [codexDisplayMode, setCodexDisplayMode] = useState<CodexDisplayMode>(initialDefaults.launchCodexDisplayMode);
-  // Selected profile; once a checkbox changes, `selection` is filled and the profile is derived from it.
-  const [basePreset, setBasePreset] = useState<Exclude<LaunchProfile, 'custom'>>(initialDefaults.launchProfile);
   // Until the user changes something, fresher settings from the daemon may replace the opening choices.
   const touched = useRef(false);
-  const [selection, setSelection] = useState<LoadSelection | null>(null);
-  const [options, setOptions] = useState<LaunchOptionsDTO | null>(null);
-  const [optionsLoading, setOptionsLoading] = useState(false);
-  const [showLoad, setShowLoad] = useState(false);
   const [prompt, setPrompt] = useState(preset.prompt ?? '');
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -329,8 +294,8 @@ export function Launcher({ preset }: { preset: LauncherPreset }) {
           const fallback = list.find((item) => item.installed)?.kind;
           if (fallback) {
             setAgent(fallback);
-            setModel(fallback === 'claude-code' ? defaultsFor(settings).launchModel : '');
-            setEffort(fallback === 'claude-code' ? defaultsFor(settings).launchEffort : '');
+            setModel('');
+            setEffort('');
           }
         }
       })
@@ -342,38 +307,13 @@ export function Launcher({ preset }: { preset: LauncherPreset }) {
         if (touched.current) return;
         const agentNow = handoff?.target ?? preset.agent ?? AGENTS.find((a) => a.value === resumed?.agentKind)?.value ?? next.launchAgent;
         setAgent(agentNow);
-        setModel(agentNow === 'claude-code' ? next.launchModel : '');
-        setEffort(agentNow === 'claude-code' ? next.launchEffort : '');
+        setModel('');
+        setEffort('');
         setMode(next.launchPermissionMode);
         setCodexDisplayMode(next.launchCodexDisplayMode);
-        setBasePreset(next.launchProfile);
       })
       .catch(() => {});
   }, [shell]);
-
-  // The server list depends on the directory; the first read takes a few seconds, so it starts once a directory is picked.
-  useEffect(() => {
-    if (!cwd || !claude) return;
-    let cancelled = false;
-    setOptions(null);
-    setOptionsLoading(true);
-    api
-      .launchOptions(cwd)
-      .then(
-        (o) => {
-          if (!cancelled) setOptions(o);
-        },
-        () => {
-          if (!cancelled) setOptions({ cwd, servers: [], plugins: [], error: 'Could not load the server list.' });
-        },
-      )
-      .finally(() => {
-        if (!cancelled) setOptionsLoading(false);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [cwd, claude]);
 
   // Model and effort choices for the selected agent
   const modelChoices: ReadonlyArray<AgentModelChoice> = claude
@@ -411,15 +351,11 @@ export function Launcher({ preset }: { preset: LauncherPreset }) {
   const modes = MODES[agent];
   const modeLabel = modes.find((m) => m.value === mode)?.label ?? 'CLI default';
 
-  const current = selection ?? profileSelection(basePreset, options);
-  const profile: LaunchProfile = selection ? matchProfile(selection, options) : basePreset;
-  const profileLabel = profile === 'custom' ? 'Custom' : (PROFILES.find((p) => p.value === profile)?.label ?? profile);
-
   const pickAgent = (value: Agent) => {
     const defaults = defaultsFor(settings);
     setAgent(value);
-    setModel(value === 'claude-code' ? defaults.launchModel : '');
-    setEffort(value === 'claude-code' ? defaults.launchEffort : '');
+    setModel('');
+    setEffort('');
     setMode(defaults.launchPermissionMode);
   };
 
@@ -480,8 +416,6 @@ export function Launcher({ preset }: { preset: LauncherPreset }) {
             effort: !gemini && !antigravity && effort ? effort : undefined,
             permissionMode: mode || undefined,
             codexDisplayMode: codex ? codexDisplayMode : undefined,
-            profile: claude ? profile : 'full',
-            load: claude && profile === 'custom' ? current : undefined,
             prompt: resuming ? undefined : text.trim() || undefined,
             resumeSessionId: preset.resumeSessionId,
           }, resuming ? null : group?.id ?? null);
@@ -804,53 +738,6 @@ export function Launcher({ preset }: { preset: LauncherPreset }) {
                 )}
               </Dropdown>
 
-              {claude && (
-                <Dropdown
-                  label="Load profile"
-                  trigger={<ChipLabel>{profileLabel}</ChipLabel>}
-                  triggerClassName={chip}
-                  menuClassName="w-80"
-                >
-                  {(hide) => (
-                    <>
-                      <div className="flex items-baseline justify-between pr-2">
-                        <MenuHeading>Load profile</MenuHeading>
-                        <span className="text-[10.5px] text-faint">startup tokens</span>
-                      </div>
-                      {PROFILES.map((p) => (
-                        <MenuOption
-                          key={p.value}
-                          selected={profile === p.value}
-                          label={p.label}
-                          hint={p.hint}
-                          meta={p.tokens}
-                          onSelect={() => {
-                            setBasePreset(p.value);
-                            setSelection(null);
-                            setShowLoad(false);
-                            hide();
-                          }}
-                        />
-                      ))}
-                      <MenuSeparator />
-                      <MenuOption
-                        selected={profile === 'custom'}
-                        label="Customize…"
-                        hint="Choose servers, plugins and tools one by one."
-                        onSelect={() => {
-                          setSelection(current);
-                          setShowLoad(true);
-                          hide();
-                        }}
-                      />
-                      <p className="px-2 pt-1.5 pb-1 text-[11px] leading-snug text-faint">
-                        Typical baseline estimates; actual tokens vary by installed MCP servers and connectors. AgentVan memory works with every profile.
-                      </p>
-                    </>
-                  )}
-                </Dropdown>
-              )}
-
               {codex && (
                 <Dropdown
                   label="Display mode"
@@ -919,18 +806,6 @@ export function Launcher({ preset }: { preset: LauncherPreset }) {
                 </Dropdown>
               )}
             </div>
-          </div>
-        )}
-
-        {claude && showLoad && (
-          <div className="-mt-2">
-            <div className="flex items-baseline justify-between">
-              <span className="text-xs font-medium text-muted">What this session loads</span>
-              <button type="button" onClick={() => setShowLoad(false)} className="text-xs font-medium text-accent hover:underline">
-                Hide
-              </button>
-            </div>
-            <LoadPicker selection={current} options={options} loading={optionsLoading} onChange={setSelection} />
           </div>
         )}
 

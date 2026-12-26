@@ -6,10 +6,8 @@ import {
   EFFORT_CHOICES,
   HANDOFF_BUDGETS,
   isShellTerminal,
-  LAUNCH_PROFILES,
   type LaunchRequest,
   type LaunchResponse,
-  type LoadSelection,
   type PermissionMode,
   type TerminalDTO,
 } from '@agentvan/shared';
@@ -26,23 +24,6 @@ const MODEL_NAME = /^[A-Za-z0-9._\-[\]]{1,64}$/;
 const SESSION_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
 export class LaunchError extends Error {}
-
-const NAME = /^[\w .:@/+-]{1,120}$/u;
-
-/** Validates the custom selection from the client; names reach the agent as flags or settings. */
-function validLoad(raw: unknown): LoadSelection {
-  if (!raw || typeof raw !== 'object') throw new LaunchError('The custom profile requires a selection.');
-  const r = raw as Record<string, unknown>;
-  const names = (key: string): string[] => {
-    const v = r[key];
-    if (!Array.isArray(v) || v.length > 200 || !v.every((x) => typeof x === 'string' && NAME.test(x))) {
-      throw new LaunchError(`Invalid selection: ${key}`);
-    }
-    return [...new Set(v as string[])];
-  };
-  if (typeof r.otherTools !== 'boolean' || typeof r.chrome !== 'boolean') throw new LaunchError('Invalid selection.');
-  return { servers: names('servers'), tools: names('tools'), offPlugins: names('offPlugins'), otherTools: r.otherTools, chrome: r.chrome };
-}
 
 /** Lifecycle of terminals (tmux sessions). */
 export class TerminalManager {
@@ -96,9 +77,6 @@ export class TerminalManager {
     if (req.codexDisplayMode !== undefined && (agentKind !== 'codex' || !['fullscreen', 'inline'].includes(req.codexDisplayMode))) {
       throw new LaunchError('Invalid Codex display mode.');
     }
-    if (agentKind !== 'claude-code' && req.profile && req.profile !== 'full') {
-      throw new LaunchError('This option is specific to Claude Code.');
-    }
     if (req.resumeSessionId !== undefined && !SESSION_ID.test(req.resumeSessionId)) {
       throw new LaunchError('Invalid session id.');
     }
@@ -108,17 +86,12 @@ export class TerminalManager {
     if (req.prompt !== undefined && req.prompt.length > HANDOFF_BUDGETS.terminal.detailed.hardMaxChars) {
       throw new LaunchError('Initial prompt is too long.');
     }
-    if (req.profile !== undefined && !LAUNCH_PROFILES.includes(req.profile)) throw new LaunchError('Invalid profile.');
-    const profile = req.profile ?? 'full';
-    const load = profile === 'custom' ? validLoad(req.load) : null;
 
     const sessionId = req.resumeSessionId ?? (adapter.capabilities.presetSessionId ? crypto.randomUUID() : null);
     const terminal: TerminalDTO = {
       id: `t${crypto.randomBytes(4).toString('hex')}`,
       agentKind,
       cwd,
-      profile,
-      load,
       currentSessionId: sessionId,
       createdAt: nowIso(),
       closedAt: null,
@@ -156,8 +129,6 @@ export class TerminalManager {
       id: `t${crypto.randomBytes(4).toString('hex')}`,
       agentKind: 'shell',
       cwd,
-      profile: 'full',
-      load: null,
       currentSessionId: null,
       createdAt: nowIso(),
       closedAt: null,
@@ -198,19 +169,14 @@ export class TerminalManager {
     launch: TerminalLaunch,
     o: { resume?: string; initialPrompt?: string; restoring?: boolean },
   ): Promise<void> {
-    const { id: terminalId, cwd, profile, load } = terminal;
+    const { id: terminalId, cwd } = terminal;
     const sessionId = terminal.currentSessionId;
     try {
-      // Turning off all but the selected servers requires knowing which servers exist.
-      const knownServers = load && load.servers.length > 0 ? await adapter.knownServers?.(cwd) : undefined;
       const spec = adapter.buildLaunch({
         cwd,
         sessionId: sessionId ?? '',
         resume: o.resume,
         ...launch,
-        profile,
-        load: load ?? undefined,
-        knownServers,
         initialPrompt: o.initialPrompt,
       });
 

@@ -5,8 +5,6 @@ import type {
   AgentKind,
   Attention,
   CodexDisplayMode,
-  LaunchProfile,
-  LoadSelection,
   PermissionMode,
   ServerMessage,
   SessionDTO,
@@ -14,7 +12,6 @@ import type {
   SessionStatus,
   TerminalDTO,
 } from '@agentvan/shared';
-import { LAUNCH_PROFILES } from '@agentvan/shared';
 import type { TranscriptSummary } from './adapters/types.ts';
 import type { DB } from './db.ts';
 import { resolveLinkedRepoRoot } from './git-project.ts';
@@ -73,8 +70,6 @@ interface RawTerminal {
   current_session_id: string | null;
   created_at: string;
   closed_at: string | null;
-  profile: string;
-  load: string | null;
   launch: string | null;
 }
 
@@ -166,8 +161,6 @@ function toTerminalDTO(r: RawTerminal): TerminalDTO {
     id: r.id,
     agentKind: r.agent_kind,
     cwd: r.cwd,
-    profile: (LAUNCH_PROFILES as readonly string[]).includes(r.profile) ? (r.profile as LaunchProfile) : 'full',
-    load: parseJson<LoadSelection>(r.load),
     currentSessionId: r.current_session_id,
     createdAt: r.created_at,
     closedAt: r.closed_at,
@@ -374,12 +367,12 @@ export class Store extends EventEmitter<{ change: [ServerMessage] }> {
   saveTerminal(t: TerminalDTO, launch?: TerminalLaunch): void {
     this.db
       .prepare(
-        `INSERT INTO terminals (id, agent_kind, cwd, current_session_id, created_at, closed_at, profile, load, launch)
-         VALUES (@id, @agentKind, @cwd, @currentSessionId, @createdAt, @closedAt, @profile, @load, @launch)
+        `INSERT INTO terminals (id, agent_kind, cwd, current_session_id, created_at, closed_at, launch)
+         VALUES (@id, @agentKind, @cwd, @currentSessionId, @createdAt, @closedAt, @launch)
          ON CONFLICT(id) DO UPDATE SET
            cwd = excluded.cwd, current_session_id = excluded.current_session_id, closed_at = excluded.closed_at`,
       )
-      .run({ ...t, load: t.load ? JSON.stringify(t.load) : null, launch: launch ? JSON.stringify(launch) : null });
+      .run({ ...t, launch: launch ? JSON.stringify(launch) : null });
     this.emit('change', { type: 'terminal', terminal: t });
   }
 

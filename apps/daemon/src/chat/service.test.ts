@@ -160,8 +160,11 @@ test('Claude profiles are validated per turn, including retries, queued prompts 
   assert.equal(service.get(id).claudeProfile, 'lean');
   calls[1]!.emit({ type: 'end' });
   const next = { action: 'send', id, previous: messageId, turnId: randomUUID(), text: 'from old client' } as const;
-  assert.throws(() => service.phoneCommand(next, 'device'), ChatError);
-  assert.equal(service.command(next).claudeProfile, undefined);
+  assert.throws(() => service.phoneCommand({ ...next, claudeProfile: 'full' }, 'device'), ChatError);
+  assert.equal(service.phoneCommand(next, 'device').claudeProfile, 'lean');
+  calls[2]!.emit({ type: 'end' });
+  const oldClient = { action: 'send', id, previous: next.turnId, turnId: randomUUID(), text: 'from old client' } as const;
+  assert.equal(service.command(oldClient).claudeProfile, undefined);
 });
 
 test('Codex profiles stay on desktop, survive queueing and never imply Full access', t => {
@@ -188,10 +191,13 @@ test('Codex profiles stay on desktop, survive queueing and never imply Full acce
   calls[0]!.emit({ type: 'end' });
   assert.equal(service.get(id).codexProfile, 'full');
   calls[1]!.emit({ type: 'end' });
-  const next = { action: 'send', id, previous: messageId, turnId: randomUUID(), text: 'local' } as const;
-  assert.throws(() => service.phoneCommand(next, 'device'), ChatError);
-  assert.equal(service.command(next).codexProfile, undefined);
-  calls[2]!.emit({ type: 'request', request, answer: allow => answers.push(allow) });
+  const next = { action: 'send', id, previous: messageId, turnId: randomUUID(), text: 'phone follow-up' } as const;
+  assert.throws(() => service.phoneCommand({ ...next, codexProfile: 'core' }, 'device'), ChatError);
+  assert.equal(service.phoneCommand(next, 'device').codexProfile, 'full');
+  calls[2]!.emit({ type: 'end' });
+  const local = { action: 'send', id, previous: next.turnId, turnId: randomUUID(), text: 'local' } as const;
+  assert.equal(service.command(local).codexProfile, undefined);
+  calls[3]!.emit({ type: 'request', request, answer: allow => answers.push(allow) });
   assert.deepEqual(answers, [true, false]);
 });
 
@@ -502,11 +508,19 @@ test('Antigravity chats default to Supervised, enforce profiles and AntigravityT
   assert.equal(service.get(id).antigravityProfile, 'full');
   calls[1]!.emit({ type: 'end' });
 
-  // Switching to Files (undefined) blocks AntigravityTool requests and allows phone continuation
-  const next = { action: 'send' as const, id, previous: queuedId, turnId: randomUUID(), text: 'safe follow-up', permission: 'ask' as const };
-  service.phoneCommand(next, 'phone');
+  // Phone continuation preserves the desktop profile and permission mode while rejecting overrides.
+  const phoneNext = { action: 'send' as const, id, previous: queuedId, turnId: randomUUID(), text: 'phone follow-up' };
+  assert.throws(() => service.phoneCommand({ ...phoneNext, permission: 'ask' }, 'phone'), ChatError);
+  service.phoneCommand(phoneNext, 'phone');
+  assert.equal(service.get(id).antigravityProfile, 'full');
+  assert.equal(service.get(id).permission, 'supervised');
+  calls[2]!.emit({ type: 'end' });
+
+  // Switching to Files (undefined) on desktop blocks AntigravityTool requests.
+  const next = { action: 'send' as const, id, previous: phoneNext.turnId, turnId: randomUUID(), text: 'files follow-up', permission: 'ask' as const };
+  service.command(next);
   assert.equal(service.get(id).antigravityProfile, undefined);
-  calls[2]!.emit({ type: 'request', request, answer: allow => answers.push(allow) });
+  calls[3]!.emit({ type: 'request', request, answer: allow => answers.push(allow) });
   assert.deepEqual(answers, [true, false]);
 });
 
@@ -939,15 +953,39 @@ test('older unsent prompts can be dismissed without changing a newer active turn
   assert.throws(() => service.command(dismiss), ChatError);
 });
 
-test('phones cannot queue or steer with desktop-only tools or automatic approvals', async t => {
-  const { service, create, calls } = fixture(t);
+test('phones can queue and steer while preserving desktop tools and permission modes', async t => {
+  const db = openDb(':memory:');
+  const calls: { emit: (event: ChatEvent) => void; steered: string[] }[] = [];
+  const provider: ChatProvider = (_chat, _resume, _text, emit) => {
+    const call = { emit, steered: [] as string[] };
+    calls.push(call);
+    return {
+      interrupt() {},
+      close() {},
+      async steer(_id, text) { call.steered.push(text); },
+    };
+  };
+  const service = new ChatService(db, { codex: provider }, () => {});
+  t.after(() => { service.close(); db.close(); });
   for (const options of [{ codexProfile: 'full' }, { codexProfile: 'core' }, { permission: 'auto' },
     { permission: 'accept-edits' }, { permission: 'full', confirmFull: true }] as const) {
-    const chat = service.command({ ...create, agent: 'codex', ...options, turnId: randomUUID() });
-    assert.ok(service.phoneControls(chat).restriction);
-    for (const action of ['queue', 'steer'] as const)
-      await assert.rejects(service.submit({ action, id: chat.id, turnId: chat.turnId, messageId: randomUUID(), text: 'not allowed' },
-        { grant: 'phone', authorized: () => true }), ChatError);
+    const chat = service.command({ action: 'create', model: '', cwd: process.cwd(), text: 'first', agent: 'codex', ...options, turnId: randomUUID() });
+    calls.at(-1)!.emit({ type: 'session', id: randomUUID() });
+    assert.equal(service.phoneControls(chat).canQueue, true);
+    assert.equal(service.phoneControls(chat).canSteer, true);
+    await service.submit({ action: 'steer', id: chat.id, turnId: chat.turnId, messageId: randomUUID(), text: 'keep going' },
+      { grant: 'phone', authorized: () => true });
+    assert.deepEqual(calls.at(-1)!.steered, ['keep going']);
+    const queuedId = randomUUID();
+    await service.submit({ action: 'queue', id: chat.id, turnId: chat.turnId, messageId: queuedId, text: 'next turn' },
+      { grant: 'phone', authorized: () => true });
+    calls.at(-1)!.emit({ type: 'end' });
+    const next = service.get(chat.id);
+    assert.equal(next.turnId, queuedId);
+    assert.equal(next.codexProfile, 'codexProfile' in options ? options.codexProfile : undefined);
+    assert.equal(next.permission, 'permission' in options
+      ? (options.permission === 'full' ? 'supervised' : options.permission)
+      : 'supervised');
     calls.at(-1)!.emit({ type: 'end' });
   }
 });
@@ -1404,7 +1442,7 @@ test('Claude supports Auto and Plan modes including project defaults and Plan ed
 
   const autoChat = service.command({ ...create, cwd, turnId: randomUUID(), claudeProfile: 'lean' });
   assert.equal(autoChat.permission, 'auto');
-  assert.ok(service.phoneControls(autoChat).restriction);
+  assert.equal(service.phoneControls(autoChat).canQueue, true);
   calls[0]!.emit({ type: 'end' });
 
   const planChat = service.command({ ...create, cwd, turnId: randomUUID(), claudeProfile: 'lean', permission: 'plan' });

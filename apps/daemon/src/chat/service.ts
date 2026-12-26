@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { EventEmitter } from 'node:events';
 import {
-  canArchiveChat, CHAT_FILE_LIMIT, codexAgentsEnabled, defaultChatPermission, HANDOFF_BUDGETS, nativeChatCommand, parseReplyImageLinks, phoneChatRestriction, phoneChatText, type ChatArchiveRequest,
+  canArchiveChat, CHAT_FILE_LIMIT, codexAgentsEnabled, defaultChatPermission, HANDOFF_BUDGETS, nativeChatCommand, parseReplyImageLinks, phoneChatText, type ChatArchiveRequest,
   EFFORT_CHOICES, MODEL_CHOICES, type ChatAgent, type ChatChanges, type ChatFileChange, type ChatFileInfo, type ChatPreferenceRequest, type ChatCommand, type ChatFrame, type ChatRequest,
   type ChatSlashCommand, type ChatStatus, type ChatSubagent, type ChatSubagentStatus, type ChatSubagentTranscript, type ChatSummary, type ChatTurn, type ChatTurnReviewIntent, type ChatUploadResponse, type EpisodeDTO, type HandoffDestination, type HandoffMode, type HandoffTriggerKind, type TranscriptItem,
 } from '@agentvan/shared';
@@ -672,15 +672,12 @@ export class ChatService {
 
   phoneControls(chat: ChatSummary) {
     if (chat.agent === 'gemini') {
-      return { restriction: undefined, canQueue: false, canSteer: false, queuedCount: undefined };
+      return { canQueue: false, canSteer: false, queuedCount: undefined };
     }
     const live = this.live.get(chat.id);
-    const profile = live?.turn.antigravityProfile ?? chat.antigravityProfile ??
-      live?.turn.codexProfile ?? chat.codexProfile ?? chat.claudeProfile;
-    const restriction = phoneChatRestriction(profile, chat.permission);
-    const canQueue = !restriction && chat.status === 'working' &&
+    const canQueue = chat.status === 'working' &&
       !!live && live.turn.id === chat.turnId && !live.queue.length;
-    return { restriction, canQueue, canSteer: canQueue && this.canSteer(live),
+    return { canQueue, canSteer: canQueue && this.canSteer(live),
       queuedCount: live?.turn.queued?.length };
   }
 
@@ -1580,15 +1577,12 @@ export class ChatService {
     }
     if (cmd.claudeProfile !== undefined && (agent !== 'claude-code' ||
         !['files', 'core', 'lean', 'full'].includes(cmd.claudeProfile))) throw new ChatError('Invalid Claude tool profile.');
-    const { codexProfile } = cmd;
-    if (codexProfile !== undefined && (agent !== 'codex' || !['core', 'lean', 'full'].includes(codexProfile))) {
+    const { codexProfile: rawCodexProfile } = cmd;
+    if (rawCodexProfile !== undefined && (agent !== 'codex' || !['core', 'lean', 'full'].includes(rawCodexProfile))) {
       throw new ChatError('Invalid Codex tool profile.');
     }
     if (cmd.antigravityProfile !== undefined && (agent !== 'antigravity' ||
         !['files', 'core', 'lean', 'full'].includes(cmd.antigravityProfile))) throw new ChatError('Invalid Antigravity tool profile.');
-    // Missing fields from older clients always launch the original tool set.
-    const claudeProfile = cmd.claudeProfile === 'files' ? undefined : cmd.claudeProfile;
-    const antigravityProfile = cmd.antigravityProfile === 'files' ? undefined : cmd.antigravityProfile;
     const portable = cmd.action === 'create' && cmd.portable === true;
     if (portable && (cmd.source || cmd.from || cmd.attachments || !phoneChatText(cmd.text) ||
         !['ask', 'deny-edits'].includes(cmd.permission ?? '')))
@@ -1607,12 +1601,22 @@ export class ChatService {
       }
     }
     if (phoneGrant || portable) {
-      // Never inherit desktop tools, automatic approvals or a saved project rule.
-      if (claudeProfile || codexProfile || antigravityProfile || cmd.review !== undefined || (!portable && cmd.permission && cmd.permission !== 'ask')) throw new ChatError(stale);
-      if (cmd.action === 'send' && (cmd.model !== undefined || cmd.effort !== undefined || cmd.fast !== undefined)) throw new ChatError(stale);
-      if (previous && this.phoneControls(previous).restriction && cmd.permission !== 'ask') throw new ChatError(stale);
-      if (previous?.permission === 'deny-edits' && cmd.permission) throw new ChatError(stale);
+      // Phone and portable callers cannot override tool profiles, models, review or permission modes.
+      // Phone follow-ups preserve the desktop chat's existing tools and permission mode.
+      const callerSetProfile = cmd.claudeProfile !== undefined || rawCodexProfile !== undefined || cmd.antigravityProfile !== undefined;
+      if ((!autoQueued && callerSetProfile) || cmd.review !== undefined) throw new ChatError(stale);
+      if (cmd.action === 'create' && !portable && cmd.permission && cmd.permission !== 'ask') throw new ChatError(stale);
+      if (cmd.action === 'send' && (cmd.permission !== undefined || cmd.model !== undefined || cmd.effort !== undefined || cmd.fast !== undefined)) throw new ChatError(stale);
     }
+    // Missing fields from older desktop clients launch the original tool set.
+    // Phone follow-ups keep the chat's existing desktop tool profile.
+    const claudeProfile = phoneGrant && previous && !autoQueued
+      ? previous.claudeProfile
+      : cmd.claudeProfile === 'files' ? undefined : cmd.claudeProfile;
+    const codexProfile = phoneGrant && previous && !autoQueued ? previous.codexProfile : rawCodexProfile;
+    const antigravityProfile = phoneGrant && previous && !autoQueued
+      ? previous.antigravityProfile
+      : cmd.antigravityProfile === 'files' ? undefined : cmd.antigravityProfile;
     if (cmd.review !== undefined) {
       if (typeof cmd.review !== 'object' || cmd.review === null || (cmd.review.mode !== 'next-turn' && cmd.review.mode !== 'auto')) {
         throw new ChatError('Invalid review option.');

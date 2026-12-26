@@ -4,9 +4,8 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { profileSelection } from '@agentvan/shared';
 import { createClaudeCodeAdapter } from './claude-code/index.ts';
-import { claudeUsage } from './claude-code/usage.ts';
+import { addUsageStatusLine, claudeUsage } from './claude-code/usage.ts';
 import { usageWindow } from './usage.ts';
 
 test('rejects invalid percentages, reset timestamps and durations', () => {
@@ -17,7 +16,7 @@ test('rejects invalid percentages, reset timestamps and durations', () => {
   assert.equal(claudeUsage({ five_hour: { used_percentage: 10 } }, Date.now()), undefined);
 });
 
-test('Claude limits are launch-scoped, preserve custom profiles and skip existing status lines', (t) => {
+test('Claude limits are launch-scoped, preserve existing --settings and skip existing status lines', (t) => {
   if (!existsSync('/usr/bin/jq') || !existsSync('/usr/bin/curl')) return t.skip('Status line tools unavailable');
   const cwd = mkdtempSync(join(tmpdir(), 'agentvan-usage-'));
   t.after(() => rmSync(cwd, { recursive: true, force: true }));
@@ -28,7 +27,6 @@ test('Claude limits are launch-scoped, preserve custom profiles and skip existin
   const adapter = createClaudeCodeAdapter({
     projectsDir: join(config, 'projects'),
     backupDir: cwd,
-    mcpConfigPath: join(cwd, 'mcp.json'),
     pluginDir: cwd,
     usagePort: () => port,
   });
@@ -37,15 +35,12 @@ test('Claude limits are launch-scoped, preserve custom profiles and skip existin
   const original = launch();
   assert.deepEqual(original.slice(-2), ['--', '--settings']);
   port = 4777;
-  assert.ok(launch().length > original.length);
-  const { args } = adapter.buildLaunch({
-    ...options,
-    profile: 'custom',
-    load: { ...profileSelection('full', null), offPlugins: ['example@local'] },
-  });
-  const flags = args.slice(0, args.indexOf('--'));
-  assert.equal(flags.filter((flag) => flag === '--settings').length, 1);
-  const { enabledPlugins, statusLine } = JSON.parse(flags[flags.indexOf('--settings') + 1]!);
+  const withUsage = launch();
+  assert.ok(withUsage.length > original.length);
+  const mergedArgs = ['--settings', JSON.stringify({ enabledPlugins: { 'example@local': false } })];
+  addUsageStatusLine(mergedArgs, cwd, config, port);
+  assert.equal(mergedArgs.filter((flag) => flag === '--settings').length, 1);
+  const { enabledPlugins, statusLine } = JSON.parse(mergedArgs[mergedArgs.indexOf('--settings') + 1]!);
   assert.deepEqual(enabledPlugins, { 'example@local': false });
   assert.match(statusLine.command, /127\.0\.0\.1:4777\/hooks\/claude-usage/);
   const input = JSON.stringify({

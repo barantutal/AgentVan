@@ -121,8 +121,7 @@ export function ProjectConfigView({ cwd }: { cwd: string }) {
         <div className="mx-auto flex max-w-3xl flex-col gap-4 px-4 py-4">
           <p className="text-[13px] leading-snug text-muted">
             These switches affect <span className="text-text">every</span> Claude Code session opened in this project, both those
-            opened from the panel and those you open in your own terminal. Changes apply to new sessions. The load profile in the
-            launcher, by contrast, applies to that one session only.
+            opened from the panel and those you open in your own terminal. Changes apply to new sessions.
           </p>
 
           {error && (

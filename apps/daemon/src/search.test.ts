@@ -132,7 +132,7 @@ test('project history removal survives reindexing and reopening, and protects op
   indexSession('unknown', null);
   store.saveTerminal({
     id: 't1', agentKind: 'claude-code', cwd, currentSessionId: 'open',
-    createdAt: at, closedAt: null, profile: 'full', load: null,
+    createdAt: at, closedAt: null,
   });
 
   const changes: string[][] = [];

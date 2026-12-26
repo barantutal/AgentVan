@@ -78,12 +78,6 @@ export function defaultChatToolProfile(
   return configuredChatToolProfile(agent, chatDefaults);
 }
 
-/** Tool profiles and automatic approvals are independent restrictions. */
-export function phoneChatRestriction(profile?: ChatToolProfile, permission?: ChatPermission): 'tools' | 'permissions' | undefined {
-  if (profile && profile !== 'files') return 'tools';
-  if (permission === 'accept-edits' || permission === 'auto' || permission === 'full') return 'permissions';
-}
-
 // Chat prompts go to the provider as structured input, never to a terminal.
 export function phoneChatText(raw: unknown): string | undefined {
   if (typeof raw !== 'string' || raw.length > 4000 ||

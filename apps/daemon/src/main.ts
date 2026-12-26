@@ -76,14 +76,12 @@ async function main() {
   activity.prune();
   activity.bindSessions(sessions);
 
-  const mcpConfigPath = path.join(config.home, 'mcp-memory.json');
   const devices = new Devices(config.home);
   activity.bindDevices(devices);
   const claude = createClaudeCodeAdapter({
     usagePort: () => devices.active.length ? config.port : undefined,
     projectsDir: config.claudeProjectsDir,
     pluginDir: config.pluginDir,
-    mcpConfigPath,
     backupDir: path.join(config.home, 'settings-backups'),
     modelsCachePath: path.join(config.home, 'claude-models.json'),
   });
@@ -138,9 +136,9 @@ async function main() {
   if (!detected.installed && !detectedCodex.installed && !detectedGemini.installed && !detectedAntigravity.installed) {
     console.warn('Warning: no supported coding agent CLI (claude, codex, gemini, agy) was found.');
   }
-  await claude.install({ port: config.port, pluginDir: config.pluginDir, mcpConfigPath });
-  await gemini.install({ port: config.port, pluginDir: config.pluginDir, mcpConfigPath });
-  await antigravity.install({ port: config.port, pluginDir: config.pluginDir, mcpConfigPath });
+  await claude.install({ port: config.port, pluginDir: config.pluginDir });
+  await gemini.install({ port: config.port, pluginDir: config.pluginDir });
+  await antigravity.install({ port: config.port, pluginDir: config.pluginDir });
   // Pre-warm dynamic model lists in the background so New Chat and New Session open immediately.
   if (detected.installed) void claude.listModels?.().catch(() => {});
   if (detectedAntigravity.installed) void antigravity.listModels?.().catch(() => {});

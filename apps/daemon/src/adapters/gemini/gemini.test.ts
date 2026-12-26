@@ -65,7 +65,7 @@ test('Gemini install writes hooks and MCP memory config in system defaults files
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agentvan-gemini-install-'));
   try {
     const adapter = createGeminiAdapter({ port: 4777, settingsDir: dir });
-    await adapter.install({ port: 4777, pluginDir: dir, mcpConfigPath: path.join(dir, 'mcp.json') });
+    await adapter.install({ port: 4777, pluginDir: dir });
 
     const neutral = JSON.parse(fs.readFileSync(path.join(dir, 'gemini-settings.json'), 'utf8'));
     const withKey = JSON.parse(fs.readFileSync(path.join(dir, 'gemini-settings-apikey.json'), 'utf8'));

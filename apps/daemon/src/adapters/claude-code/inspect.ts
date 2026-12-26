@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import readline from 'node:readline';
 import { CACHE_TTL_MINUTES, type ContextCall, type ContextReport, type ContextSection, type LoadItem } from '@agentvan/shared';
-import { HEAVY_TOOLS } from './profiles.ts';
+import { HEAVY_TOOLS } from './project-config.ts';
 
 // Context inspector: works out from the transcript what fills a session's context.
 // Design and data sources: docs/08-context-inspector.md.
@@ -472,17 +472,17 @@ function buildNotes(o: {
   const tok = (i: { tokens: number | null; chars: number }) =>
     i.tokens !== null ? `about ${fmt(Math.round(i.tokens / 100) * 100)} tokens` : `${fmt(i.chars)} characters`;
 
-  // Items the lean profile would not load in this session
+  // Share of large helper tools and MCP startup load
   const heavy = (o.firstShape?.tools ?? []).filter((t) => !t.defer_loading && HEAVY_TOOLS.includes(t.name ?? ''));
   const heavyChars = heavy.reduce((sum, t) => sum + len(t.description) + len(t.input_schema) + (t.name ?? '').length, 0);
   const mcpChars =
     (item(o.startup, 'deferred_tools')?.chars ?? 0) + (item(o.startup, 'mcp_instructions')?.chars ?? 0) + (item(o.startup, 'mcp_tools')?.chars ?? 0);
-  const leanChars = heavyChars + mcpChars;
-  if (leanChars >= 10_000 && o.startup.chars > 0) {
-    const share = Math.round((leanChars / o.startup.chars) * 100);
-    const tokens = o.startup.tokens !== null ? Math.round((o.startup.tokens * leanChars) / o.startup.chars / 100) * 100 : null;
+  const startupExtraChars = heavyChars + mcpChars;
+  if (startupExtraChars >= 10_000 && o.startup.chars > 0) {
+    const share = Math.round((startupExtraChars / o.startup.chars) * 100);
+    const tokens = o.startup.tokens !== null ? Math.round((o.startup.tokens * startupExtraChars) / o.startup.chars / 100) * 100 : null;
     notes.push(
-      `MCP servers and large helper tools make up ${share}% of the startup load (${tokens !== null ? `about ${fmt(tokens)} tokens` : `${fmt(leanChars)} characters`})${heavy.length ? `: ${heavy.map((t) => t.name).slice(0, 3).join(', ')}${heavy.length > 3 ? ' and others' : ''}` : ''}. The lean profile doesn't load these.`,
+      `MCP servers and large helper tools make up ${share}% of the startup load (${tokens !== null ? `about ${fmt(tokens)} tokens` : `${fmt(startupExtraChars)} characters`})${heavy.length ? `: ${heavy.map((t) => t.name).slice(0, 3).join(', ')}${heavy.length > 3 ? ' and others' : ''}` : ''}.`,
     );
   }
 

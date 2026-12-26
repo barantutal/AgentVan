@@ -11,7 +11,7 @@ test('dirty mobile forms protect navigation until cleared or unmounted', () => {
   chat();
   assert.equal(countUnsavedDrafts(), 0);
 });
-import { phoneChatText, phoneChatRestriction } from '@agentvan/shared';
+import { phoneChatText } from '@agentvan/shared';
 
 test('follow-up drafts span turns, answers are scoped to the pending turn and folder grant', () => {
   const chat = { grant: 'folder', id: 'chat', turnId: 'one', action: 'decide' };
@@ -27,10 +27,7 @@ test('follow-up drafts span turns, answers are scoped to the pending turn and fo
   }
 });
 
-test('phone compatibility distinguishes tool restrictions from permission restrictions', () => {
-  assert.equal(phoneChatRestriction('files', 'supervised'), undefined);
-  assert.equal(phoneChatRestriction('core', 'ask'), 'tools');
-  assert.equal(phoneChatRestriction(undefined, 'accept-edits'), 'permissions');
+test('phone text validation normalizes line endings and rejects CLI commands or oversized text', () => {
   assert.equal(phoneChatText('- A\r\n- B'), '- A\n- B');
   assert.equal(phoneChatText('／clear'), undefined);
   assert.equal(phoneChatText('a'.repeat(4000))?.length, 4000);

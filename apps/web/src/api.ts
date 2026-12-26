@@ -40,7 +40,6 @@ import type {
   ExternalMonitoringStatusDTO,
   ProjectConfigChange,
   ProjectConfigDTO,
-  LaunchOptionsDTO,
   LaunchRequest,
   LaunchResponse,
   MemoryActionRequest,
@@ -361,7 +360,6 @@ export const api = {
   setSleepDisabled: (sleepDisabled: boolean) =>
     request<SleepStateDTO>('/api/system/sleep', { method: 'PUT', body: { sleepDisabled } }),
   context: (sessionId: string) => request<ContextReport>(`/api/sessions/${sessionId}/context`),
-  launchOptions: (cwd: string) => request<LaunchOptionsDTO>(`/api/launch-options?cwd=${encodeURIComponent(cwd)}`),
   projectConfig: (cwd: string) => request<ProjectConfigDTO>(`/api/project-config?cwd=${encodeURIComponent(cwd)}`),
   setProjectConfig: (cwd: string, change: ProjectConfigChange) =>
     request<ProjectConfigDTO>('/api/project-config', { method: 'POST', body: { cwd, change } }),

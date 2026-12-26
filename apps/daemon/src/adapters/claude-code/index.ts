@@ -12,8 +12,6 @@ import { inspectTranscript } from './inspect.ts';
 import { listNativeMemory } from './memory.ts';
 import { CLAUDE_FALLBACK_MODELS, probeClaudeModels, readClaudeModelsCache, writeClaudeModelsCache } from './models.ts';
 import { writePlugin } from './plugin.ts';
-import { createLaunchOptions } from './launch-options.ts';
-import { CORE_TOOLS, HEAVY_TOOLS, loadArgs } from './profiles.ts';
 import { applyProjectConfig, defaultPaths, readProjectConfig } from './project-config.ts';
 import { foldLine, readItems } from './transcript.ts';
 
@@ -26,7 +24,6 @@ export function createClaudeCodeAdapter(opts: {
   projectsDir: string;
   usagePort?: () => number | undefined;
   pluginDir: string;
-  mcpConfigPath: string;
   /** Directory holding the original versions of project settings files */
   backupDir: string;
   /** Optional path to persist the last discovered Claude model catalog across restarts */
@@ -40,10 +37,6 @@ export function createClaudeCodeAdapter(opts: {
     ? { at: 0, list: initialDiskModels }
     : null;
   let inFlightModels: Promise<AgentModelChoice[]> | null = null;
-  const launchOptions = createLaunchOptions(
-    () => bin,
-    () => defaultPaths(opts.backupDir),
-  );
 
   async function refreshModels(adapter: AgentAdapter): Promise<AgentModelChoice[]> {
     if (inFlightModels) return inFlightModels;
@@ -120,16 +113,6 @@ export function createClaudeCodeAdapter(opts: {
       if (o.model) args.push('--model', o.model);
       if (o.effort) args.push('--effort', o.effort);
       if (o.permissionMode) args.push('--permission-mode', o.permissionMode);
-      if (o.profile === 'custom' && o.load) {
-        args.push(...loadArgs(o.load, o.knownServers ?? [], opts.mcpConfigPath));
-      } else if (o.profile === 'lean' || o.profile === 'core') {
-        // The user's MCP servers are not loaded; only the memory server remains.
-        args.push('--strict-mcp-config', '--mcp-config', opts.mcpConfigPath);
-        if (o.profile === 'lean') args.push('--disallowedTools', HEAVY_TOOLS.join(','));
-        // The core list includes ToolSearch; without it MCP tools can't be deferred and
-        // all load upfront (measured: 191,274 tokens instead of 18,043).
-        else args.push('--tools', CORE_TOOLS.join(','), '--no-chrome');
-      }
       const port = opts.usagePort?.();
       if (port) addUsageStatusLine(args, o.cwd, path.dirname(opts.projectsDir), port);
       // Everything after `--` is the prompt; a prompt starting with a dash isn't taken for a flag.
@@ -184,8 +167,6 @@ export function createClaudeCodeAdapter(opts: {
     readItems,
 
     inspect: inspectTranscript,
-    readLaunchOptions: (cwd) => launchOptions.read(cwd),
-    knownServers: (cwd) => launchOptions.knownServers(cwd),
     readProjectConfig: (cwd) => readProjectConfig(cwd, defaultPaths(opts.backupDir)),
     applyProjectConfig: (cwd, change) => applyProjectConfig(cwd, change, defaultPaths(opts.backupDir)),
 

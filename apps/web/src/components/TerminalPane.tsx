@@ -1,4 +1,4 @@
-import { compactDismissalHolds, isShellTerminal, LAUNCH_AGENTS, type LaunchAgent, type LoadSelection, needsAttention, OPTIONAL_TOOL_GROUPS, type TerminalDTO } from '@agentvan/shared';
+import { compactDismissalHolds, isShellTerminal, LAUNCH_AGENTS, type LaunchAgent, needsAttention, type TerminalDTO } from '@agentvan/shared';
 import { useEffect, useRef, useState } from 'react';
 import { api } from '../api.ts';
 import { effortText, formatContext, formatCost, projectLabels, sessionTitle, shortModel, statusLabel, statusTone } from '../format.ts';
@@ -20,21 +20,6 @@ interface Props {
   sidePanel?: boolean;
   /** Display title override for plain shell terminals */
   shellTitle?: string;
-}
-
-/** Short summary of what a custom profile loads (tooltip for the header badge) */
-function customSummary(load: LoadSelection | null): string {
-  if (!load) return 'Custom profile';
-  const groups = OPTIONAL_TOOL_GROUPS.filter((g) => g.tools.every((t) => load.tools.includes(t))).map((g) => g.label);
-  if (load.otherTools) groups.push('other built-in tools');
-  if (load.chrome) groups.push('browser');
-  const servers = load.servers.map((n) => n.replace(/^claude\.ai /, ''));
-  return [
-    'Custom profile',
-    `Servers: ${servers.length ? servers.join(', ') : 'AgentVan memory only'}`,
-    `Extra tools: ${groups.length ? groups.join(', ') : 'none (core only)'}`,
-    ...(load.offPlugins.length ? [`Disabled plugins: ${load.offPlugins.join(', ')}`] : []),
-  ].join('\n');
 }
 
 export function TerminalPane({ terminal, focused, tile, shellTitle, sidePanel = false }: Props) {
@@ -138,20 +123,6 @@ export function TerminalPane({ terminal, focused, tile, shellTitle, sidePanel = 
             >
               <StatusDot session={session} />
               {statusLabel(session)}
-            </span>
-          )}
-          {!shell && terminal.profile !== 'full' && (
-            <span
-              className="shrink-0 rounded-full border border-hover px-2 text-[11px] text-muted"
-              title={
-                terminal.profile === 'lean'
-                  ? 'Lean profile: MCP servers not loaded'
-                  : terminal.profile === 'core'
-                    ? 'Core profile: MCP servers and most built-in tools not loaded'
-                    : customSummary(terminal.load)
-              }
-            >
-              {terminal.profile === 'lean' ? 'lean' : terminal.profile === 'core' ? 'core' : 'custom'}
             </span>
           )}
           <span className="ml-auto flex shrink-0 items-center gap-3.5 text-xs text-muted">

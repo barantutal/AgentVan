@@ -65,7 +65,7 @@ test('Antigravity install writes plugin manifest, guarded hooks, and executable 
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agentvan-agy-plugin-'));
   try {
     const adapter = createAntigravityAdapter({ port: 4777, pluginDir: dir });
-    await adapter.install({ port: 4777, pluginDir: '/unused', mcpConfigPath: '/unused/mcp.json' });
+    await adapter.install({ port: 4777, pluginDir: '/unused' });
 
     const manifest = JSON.parse(fs.readFileSync(path.join(dir, 'plugin.json'), 'utf8'));
     assert.equal(manifest.name, 'agentvan');
