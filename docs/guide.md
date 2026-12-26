@@ -201,6 +201,8 @@ Click a file link in an agent reply to preview the file at the referenced line. 
 
 ### Image previews in agent replies
 
+For automatic previews, open the project at its real directory path. A saved chat or session folder that resolves through a symbolic link cannot authorize reads from the target directory. Previously saved chat images remain available locally.
+
 Assistant replies in desktop Chat, web Chat, session transcripts, paired phones and paired remote desktops render inline previews for authorized local PNG, JPEG (`.jpg`/`.jpeg`) and WebP images. Both standard Markdown images (`![Caption](./screens/shot.webp)`) and ordinary Markdown links (`[📱 New design](./screens/shot.png)`) are recognized while preserving the original Markdown for copying, quoting and search. Code links with line numbers (`[Source](src/view.ts:42)`), inline/fenced code examples and HTTP(S) links stay unchanged—AgentVan never fetches remote URLs automatically.
 
 - **Responsive cards & gallery:** Previews render up to `480 × 360` CSS pixels with aspect-ratio preservation (`object-contain`), keeping portrait screenshots whole without enlarging small originals. Consecutive images in a reply group into a responsive gallery in source order. Each card shows its caption (or filename fallback), verified format, intrinsic dimensions, **Expand** and **Download**.

@@ -342,6 +342,38 @@ test('a nested folder grant cannot read captured checkout siblings, including by
   assert.equal(image.width, undefined);
 });
 
+test('paired history and handoff hide image paths split by streaming or the message limit', async t => {
+  const { projectA, devices, calls, chats, app } = await setupMobileFixture(t);
+  const chat = chats.command({ action: 'create', cwd: projectA, model: '', text: 'review', turnId: randomUUID() });
+  const pair = await app.inject({ method: 'POST', url: '/pair', headers: { host: HOST, origin: ORIGIN },
+    payload: { code: devices.invite().code, name: 'Preview' } });
+  const headers = { host: HOST, origin: ORIGIN, cookie: pair.headers['set-cookie']!.toString().split(';')[0]! };
+  devices.allowProject(devices.active[0]!.id, projectA, 'chatProjects');
+  devices.setContinue(devices.active[0]!.id, true);
+  const url = '/api/chat/' + chat.id;
+  const call = calls[0]!;
+  const dir = call.outputDir!;
+  const fragment = 'See [Screen](<file://' + dir + '/screen (1)';
+  call.emit({ type: 'text', text: fragment });
+  const history = () => app.inject({ method: 'GET', url, headers });
+  const partial = await history();
+  assert.equal(partial.statusCode, 200);
+  assert.ok(!partial.body.includes(dir));
+  call.emit({ type: 'text', text: '.png>) [Web](https://example.org)' });
+  call.emit({ type: 'text', separate: true, text: 'x'.repeat(4000 - fragment.length) + fragment + '.png>)' });
+  call.emit({ type: 'end' });
+  const page = await history();
+  assert.equal(page.statusCode, 200);
+  assert.ok(!page.body.includes(dir));
+  const replies = (page.json() as PhoneChatPage).messages.filter(m => m.kind === 'assistant');
+  assert.ok(replies[0]?.text.includes('[Screen](0.png) [Web](https://example.org)'));
+  assert.ok(replies[1]?.truncated);
+  assert.equal(replies[1]?.images, undefined);
+  const handoff = await app.inject({ method: 'GET', url: url + '/handoff', headers });
+  assert.equal(handoff.statusCode, 200);
+  assert.ok(!handoff.body.includes(dir));
+});
+
 test('phone history limits preview resolution to the current page and visible text', async (t) => {
   const { projectA, devices, calls, chats, app } = await setupMobileFixture(t);
   const chat = chats.command({ action: 'create', cwd: projectA, model: '', text: 'history', turnId: randomUUID() });

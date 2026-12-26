@@ -369,6 +369,72 @@ test('recovery never follows redirected storage roots or removes unrelated files
   assert.ok(fs.existsSync(path.join(managed, 'notes.txt')));
 });
 
+test('a replaced chat folder cannot redirect legacy previews or capture into another project', (t) => {
+  const { home, project, root } = makeWorkspace(t);
+  const stack = openStack(home);
+  t.after(() => stack.close());
+  const chat = stack.chats.command({ action: 'create', cwd: project, model: '', text: 'show', turnId: randomUUID() });
+  const call = stack.calls[0]!;
+  const other = path.join(root, 'other');
+  fs.mkdirSync(other);
+  fs.writeFileSync(path.join(other, 'shot.png'), makePng(4, 4, [10, 20, 30]));
+  fs.renameSync(project, project + '-old');
+  fs.symlinkSync(other, project);
+  call.emit({ type: 'text', text: '[Shot](shot.png)' });
+  call.emit({ type: 'end' });
+  const refs = Object.values(stack.replyImages.listForChat(chat.id)).flat();
+  assert.ok(!refs.some(ref => ref.status === 'ready'));
+  assert.equal(stack.db.prepare('SELECT COUNT(*) FROM reply_image_blobs').pluck().get(), 0);
+});
+
+test('session previews stop reading project files if the recorded root is redirected', t => {
+  const { home, project, root } = makeWorkspace(t);
+  const stack = openStack(home);
+  t.after(() => stack.close());
+  const id = randomUUID();
+  const at = new Date().toISOString();
+  stack.store.saveSession({
+    id, agentKind: 'claude-code', projectCwd: project, cwd: project, terminalId: null,
+    origin: 'external', status: 'ended', unread: false, attention: null, hookSeen: false,
+    lastEventAt: at, lastActivityAt: at, endedAt: at, transcriptPath: null, transcriptOffset: 0,
+    summary: null, createdAt: at,
+  });
+  const item = { kind: 'assistant' as const, id: 'shot', at, text: '[Shot](shot.png)' };
+  fs.writeFileSync(path.join(project, 'shot.png'), makePng(4, 4, [10, 20, 30]));
+  const ref = stack.replyImages.listForSession(id, [item]).shot![0]!;
+  assert.equal(ref.status, 'ready');
+  const other = path.join(root, 'other');
+  fs.mkdirSync(other);
+  fs.writeFileSync(path.join(other, 'shot.png'), makePng(8, 8, [30, 20, 10]));
+  fs.renameSync(project, project + '-old');
+  fs.symlinkSync(other, project);
+  // Emulate startup with a fresh project catalog after the folder change.
+  const restarted = openStack(home);
+  t.after(() => restarted.close());
+  assert.throws(() => restarted.replyImages.readImage({
+    scope: 'session', conversationId: id, imageId: ref.id,
+  }), { status: 404 });
+  assert.throws(() => restarted.replyImages.listForSession(id, [item]), { status: 404 });
+});
+
+test('an unreadable preview directory does not prevent daemon recovery', t => {
+  const { home } = makeWorkspace(t);
+  const stack = openStack(home);
+  t.after(() => stack.close());
+  const dir = path.join(home, 'turn-outputs');
+  fs.mkdirSync(dir);
+  const read = fs.readdirSync;
+  const mock = t.mock.method(fs, 'readdirSync', (target: fs.PathLike, ...args: unknown[]) => {
+    if (target === dir) throw new Error('Permission denied');
+    return Reflect.apply(read, fs, [target, ...args]);
+  });
+  try {
+    assert.doesNotThrow(() => stack.chats.recover());
+  } finally {
+    mock.mock.restore();
+  }
+});
+
 test('unavailable preview storage does not prevent a text reply from completing', (t) => {
   const { home, project } = makeWorkspace(t);
   const stack = openStack(home);

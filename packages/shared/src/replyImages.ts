@@ -162,17 +162,20 @@ function fencedCodeRanges(source: string): Array<[number, number]> {
   return ranges;
 }
 
-function parseLinkDestination(source: string, openParen: number): { href: string; closeParen: number } | null {
+// Distinguish a stream ending inside a link from malformed Markdown. Paired
+// clients must withhold a partial destination until we can classify it.
+function parseLinkDestination(source: string, openParen: number): { href: string; closeParen: number } | 'pending' | null {
   let i = openParen + 1;
   while (i < source.length && (source[i] === ' ' || source[i] === '\t')) i++;
-  if (i >= source.length) return null;
+  if (i >= source.length) return 'pending';
 
   let href = '';
   if (source[i] === '<') {
     i++;
     const start = i;
     while (i < source.length && source[i] !== '>' && source[i] !== '\n' && source[i] !== '\r') i++;
-    if (i >= source.length || source[i] !== '>') return null;
+    if (i >= source.length) return 'pending';
+    if (source[i] !== '>') return null;
     href = source.slice(start, i);
     i++;
   } else {
@@ -193,6 +196,7 @@ function parseLinkDestination(source: string, openParen: number): { href: string
       }
       i++;
     }
+    if (i >= source.length) return 'pending';
     if (depth !== 0) return null;
     href = source.slice(start, i);
   }
@@ -208,12 +212,14 @@ function parseLinkDestination(source: string, openParen: number): { href: string
       if (source[i] === '\\' && i + 1 < source.length) i += 2;
       else i++;
     }
-    if (i >= source.length || source[i] !== quote) return null;
+    if (i >= source.length) return 'pending';
+    if (source[i] !== quote) return null;
     i++;
     while (i < source.length && (source[i] === ' ' || source[i] === '\t')) i++;
   }
 
-  if (i >= source.length || source[i] !== ')') return null;
+  if (i >= source.length) return 'pending';
+  if (source[i] !== ')') return null;
   return { href, closeParen: i };
 }
 
@@ -222,13 +228,15 @@ function parseLinkDestination(source: string, openParen: number): { href: string
  * Recognizes both ordinary links (`[label](path)`) and Markdown image syntax (`![alt](path)`),
  * consuming the leading `!` only for image syntax.
  * Ignores fenced code blocks, inline code spans, incomplete streaming fragments, HTTP(S) URLs,
- * and line-anchored code links.
+ * and line-anchored code links. When supplied, onPendingLink receives the
+ * start of an unfinished trailing link or path label for paired-client redaction.
  */
 export function parseReplyImageLinks(
   source: string,
   maxResults: number = REPLY_IMAGE_LIMITS.maxPerMessage,
+  onPendingLink?: (start: number) => void,
 ): ReplyImageCandidate[] {
-  if (!source || maxResults <= 0) return [];
+  if (!source || maxResults <= 0 || (!onPendingLink && !source.includes(']('))) return [];
   const results: ReplyImageCandidate[] = [];
   const fences = fencedCodeRanges(source);
   let fenceIdx = 0;
@@ -289,12 +297,23 @@ export function parseReplyImageLinks(
         j++;
       }
 
+      // An absolute path can also be the label, before the destination arrives.
+      if (onPendingLink && (j === source.length || closeBracket === source.length - 1) &&
+          /^\s*(?:\/|file:|%2f)/i.test(source.slice(bracketStart + 1))) {
+        onPendingLink(i);
+        break;
+      }
       if (closeBracket !== -1 && source[closeBracket + 1] === '(') {
         const label = source.slice(bracketStart + 1, closeBracket);
         // Ordinary links require non-empty label; Markdown images allow empty alt text `![](...)`.
         if (isImage || label.length > 0) {
           const dest = parseLinkDestination(source, closeBracket + 1);
-          if (dest) {
+          if (dest === 'pending') {
+            if (onPendingLink) {
+              onPendingLink(i);
+              break;
+            }
+          } else if (dest) {
             const parsed = parseLocalImageHref(dest.href);
             if (parsed) {
               results.push({

@@ -409,7 +409,12 @@ export class ChatService {
         this.events.emit('activity', { type: 'task_failed', chat: recovered, turnId: chat.turnId } satisfies ChatActivityEvent);
       }
     }
-    this.replyImages?.recover();
+    try {
+      this.replyImages?.recover();
+    } catch {
+      // A storage failure during the optional sweep must not abort daemon startup.
+      console.warn('Could not clean up reply image storage.');
+    }
   }
 
   available(): ChatAgent[] {

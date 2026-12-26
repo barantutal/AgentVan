@@ -132,6 +132,23 @@ test('parses ordinary links and Markdown image syntax while ignoring code, web a
   assert.equal(sample.slice(parsed[1]!.start, parsed[1]!.end), '![Details](./screens/details.webp)');
 });
 
+test('paired previews withhold partial paths at every split without hiding complete links or code', () => {
+  const prefix = '[Source](src/app.ts:42) `[Example](/example.png)` [First](first.png) ';
+  for (const link of [
+    '[View](/private/screen(1).png "Title")',
+    '![Detail](<file:///private/screen (1).png>)',
+    '[/private/screen.png](/private/screen.png)',
+  ]) {
+    for (let i = link.indexOf('/private') + 1; i < link.length; i++) {
+      let end: number | undefined;
+      const links = parseReplyImageLinks(prefix + link.slice(0, i), Infinity, start => { end = start; });
+      assert.equal(end, prefix.length);
+      assert.deepEqual(links.map(l => l.href), ['first.png']);
+    }
+    assert.equal(parseReplyImageLinks(prefix + link, Infinity, () => assert.fail('complete link')).length, 2);
+  }
+});
+
 test('inspects valid PNG, JPEG and WebP bytes and rejects malformed or oversized images', () => {
   const png = inspectImageBytes(makePng(320, 640));
   assert.deepEqual(png, { ok: true, mime: 'image/png', width: 320, height: 640, bytes: makePng(320, 640).length });

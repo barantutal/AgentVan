@@ -42,7 +42,9 @@ function sharedReply(text: string, refs?: ReplyImageRef[]) {
   const assignedHrefs = new Map<string, string>();
   let visible = '';
   let cursor = 0;
-  for (const link of parseReplyImageLinks(text, Number.POSITIVE_INFINITY)) {
+  let visibleEnd = text.length;
+  const links = parseReplyImageLinks(text, Number.POSITIVE_INFINITY, start => { visibleEnd = start; });
+  for (const link of links) {
     const ref = byHref.get(link.href);
     const replacedPathCaption = link.caption === link.href || link.caption === link.path;
     const plainLabel = replacedPathCaption ? link.filename : link.caption;
@@ -62,7 +64,7 @@ function sharedReply(text: string, refs?: ReplyImageRef[]) {
     }
     cursor = link.end;
   }
-  return { text: visible + text.slice(cursor), images };
+  return { text: visible + text.slice(cursor, visibleEnd), images };
 }
 
 // Keep tool details on desktop. A phone sees answer history only for its own current grant.

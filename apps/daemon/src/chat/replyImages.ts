@@ -124,6 +124,13 @@ function safeRealDir(raw: string | null | undefined): string | null {
   }
 }
 
+// A fresh catalog can follow a replacement symlink too. Never let a recorded
+// project path silently grant preview access to its new destination.
+function projectRoot(raw: string | null | undefined): string | null {
+  const real = safeRealDir(raw);
+  return real && raw && real === path.resolve(raw) ? real : null;
+}
+
 function readRawRegularFile(realPath: string):
   | { ok: true; bytes: Buffer }
   | { ok: false; status: ReplyImageStatus; reason: string } {
@@ -501,10 +508,10 @@ export class ReplyImageService {
       } catch {
         return null;
       }
-      const primary = safeRealDir(chat.cwd);
+      const primary = projectRoot(chat.cwd);
       if (!primary) return null;
       const roots = [primary];
-      const checkoutRoot = safeRealDir(chat.checkoutRoot);
+      const checkoutRoot = projectRoot(chat.checkoutRoot);
       if (checkoutRoot && checkoutRoot !== primary && isInsideRoot(checkoutRoot, primary)) {
         // Only allow the parent checkout root if it is also recognized as a known project.
         const known = this.catalog ? this.catalog.resolveKnownProject(checkoutRoot) : { path: checkoutRoot, exists: true };
@@ -521,7 +528,7 @@ export class ReplyImageService {
     const removed = new Set(this.store.listRemovedHistory());
     if (removed.has(session.id)) return null;
     const rawCwd = session.projectCwd ?? session.summary?.cwd ?? session.cwd;
-    const primary = safeRealDir(rawCwd);
+    const primary = projectRoot(rawCwd);
     if (!primary) return null;
     if (this.catalog) {
       const known = this.catalog.resolveKnownProject(primary);
@@ -538,7 +545,7 @@ export class ReplyImageService {
   private chatFolderGone(scope: ReplyImageScope, conversationId: string): boolean {
     if (scope !== 'chat' || !this.chats) return false;
     try {
-      return !safeRealDir(this.chats.get(conversationId).cwd);
+      return !projectRoot(this.chats.get(conversationId).cwd);
     } catch {
       return false;
     }
