@@ -3,8 +3,7 @@ import path from 'node:path';
 import type { ChatFileChange, ChatReviewReasonCode, ProjectReviewScope } from '@agentvan/shared';
 import { command } from '../orchestration/process.ts';
 import { cleanEnv } from '../util.ts';
-import { maskSecrets } from '../summarizer.ts';
-import { normalizeReviewPath, ReviewEvidenceCollector, type ReviewEvidenceResult } from './reviewEvidence.ts';
+import { hasSecret, isSourceCode, normalizeReviewPath, ReviewEvidenceCollector, type ReviewEvidenceResult } from './reviewEvidence.ts';
 
 const PROJECT_FILES = 128;
 const PROJECT_BYTES = 1024 * 1024;
@@ -161,7 +160,7 @@ export async function captureProjectReview(
             if (scope === 'branch' && Number(await git('cat-file', '-s', match[1]!)) > remaining) continue;
             const text = scope === 'branch' ? await git('cat-file', 'blob', match[1]!) : await readRegular(cwd, file, remaining);
             const bytes = Buffer.byteLength(text);
-            if (bytes > remaining || /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f\uFFFD\u202a-\u202e\u2066-\u2069]|-----BEGIN [A-Z ]*PRIVATE KEY-----/.test(text) || maskSecrets(text).count) continue;
+            if (bytes > remaining || /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f\uFFFD\u202a-\u202e\u2066-\u2069]/.test(text) || hasSecret(text, isSourceCode(file))) continue;
             snippets.push({ path: file, text });
             remaining -= bytes;
           } catch { signal.throwIfAborted(); }

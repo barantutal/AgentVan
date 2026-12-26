@@ -78,6 +78,31 @@ test('working tree and branch exclude each other, screen new files and bound rel
   assert.equal((await tree()).ok, false);
 });
 
+test('auth code stays reviewable and a hard-coded credential names the file that stopped the comparison', async t => {
+  const { cwd, git, write } = repo(t);
+  write('auth.ts', 'export function login(token: string) {\n  return verify(token);\n}\n');
+  write('session.ts', 'export const ttl = 60;\n');
+  git('add', '.');
+  git('commit', '-qm', 'auth');
+  write('session.ts', 'export const ttl = 120;\n');
+  write('auth.ts', 'export function login(token: string, password: string) {\n  return verify(token, password);\n}\n');
+  const signal = new AbortController().signal;
+  const tree = () => captureProjectReview('c', 't', { scope: 'working-tree', cwd }, signal);
+  const result = await tree();
+  assert.ok(result.ok);
+  assert.match(result.evidence.serialized, /password: string/);
+  const context = JSON.parse(await result.evidence.readContext!(['auth.ts'])) as { path: string }[];
+  assert.deepEqual(context.map(file => file.path), ['auth.ts']);
+
+  write('session.ts', 'export const ttl = 120;\nexport const token = "abcdefgh";\n');
+  const blocked = await tree();
+  assert.ok(!blocked.ok);
+  assert.equal(blocked.reasonCode, 'secret_detected');
+  assert.match(blocked.reason, /\(session\.ts\)/);
+  const withContext = await captureProjectReview('c', 't', { scope: 'branch', cwd, target: 'main' }, signal);
+  assert.equal(withContext.ok, false);
+});
+
 test('empty tracked files stay reviewable and early findings do not block the context round', async t => {
   const { cwd, git, write } = repo(t);
   write('gone.ts', '');
