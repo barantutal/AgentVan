@@ -253,6 +253,10 @@ export const api = {
   reviewAction: (id: string, body: ReviewAction) => request<MemoryReview>(reviews + '/' + id, { method: 'POST', body }),
   runProject: (cwd: string) => request<{ changes: string }>('/api/orchestration/project?cwd=' + encodeURIComponent(cwd)),
   resources: (cwd: string) => request<OrchestrationResource[]>('/api/orchestration/resources?cwd=' + encodeURIComponent(cwd)),
+  permissions: (runId?: string) => request<import('@agentvan/shared').PermissionSnapshot>(
+    '/api/permissions' + (runId ? '?runId=' + encodeURIComponent(runId) : '')),
+  decidePermission: (id: string, choice: import('@agentvan/shared').PermissionChoice) =>
+    request<{ ok: true }>('/api/permissions', { method: 'POST', body: { id, choice } }),
   runList: () => request<OrchestrationRunSummary[]>('/api/orchestration/runs'),
   routeRun: (id: string, signal: AbortSignal) =>
     request<RouteRun>('/api/orchestration/runs/' + encodeURIComponent(id) + '/routes', { signal }),

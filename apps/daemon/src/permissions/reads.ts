@@ -1,0 +1,178 @@
+import { randomUUID } from 'node:crypto';
+import type { IntegrationAccount, PermissionChoice, PermissionEvent, PermissionRequest, ReadScope, TaskScope } from '@agentvan/shared';
+import type { DB } from '../db.ts';
+import type { LaunchGate } from '../launch-gate.ts';
+import type { IntegrationAccounts } from '../integrations/accounts.ts';
+
+const ttl = 600_000;
+const stale = 'Permission expired or revoked. Review the task again.';
+type Entry = {
+  request: PermissionRequest;
+  controller: AbortController;
+  timer: NodeJS.Timeout;
+  resolve: (allowed: boolean) => void;
+  allowed: Promise<boolean>;
+  detach: () => void;
+};
+
+function parameters(account: IntegrationAccount, operation: string, args: Record<string, unknown>) {
+  const fields = account.provider === 'calendar' && operation === 'events' ? ['timeMin', 'timeMax']
+    : account.provider === 'gmail' && operation === 'get' ? ['messageId']
+    : account.provider !== 'calendar' && operation === 'search' ? ['query'] : [];
+  if (!fields.length || Array.isArray(args) || Object.keys(args).length !== fields.length ||
+      fields.some(k => typeof args[k] !== 'string' || !(args[k] as string).trim() ||
+        (args[k] as string).length > 512 || /[\x00-\x1f\u202a-\u202e\u2066-\u2069]/.test(args[k] as string))) {
+    throw new Error('Unsupported account request.');
+  }
+  return JSON.stringify(Object.fromEntries(fields.map(k => [k, args[k]])));
+}
+
+// Only the live daemon holds original arguments and continuations. A database
+// record or a caller-provided ID alone cannot resume a privileged operation.
+export class ReadPermissions {
+  private entries = new Map<string, Entry>();
+
+  constructor(private db: DB, private gate?: LaunchGate) {
+    db.exec("UPDATE task_permissions SET state='expired', remaining=0 WHERE state IN ('pending','active')");
+    this.prune();
+    gate?.onLock(() => this.cancel(() => true, 'locked'));
+  }
+
+  private prune() {
+    this.db.prepare('DELETE FROM task_permissions WHERE expires < ?').run(Date.now() - 30 * 86400000);
+  }
+
+  private event(id: string, reason: string) {
+    this.db.prepare('INSERT INTO permission_events(at, grant_id, reason) VALUES(?,?,?)').run(Date.now(), id, reason);
+  }
+
+  list() {
+    return [...this.entries.values()].map(e => ({ ...e.request }));
+  }
+
+  history(runId?: string): PermissionEvent[] {
+    this.prune();
+    const rows = this.db.prepare(`SELECT at,grant_id AS id,reason,scope FROM permission_events
+      JOIN task_permissions ON grant_id=task_permissions.id
+      WHERE (? IS NULL OR json_extract(scope,'$.runId')=?) ORDER BY seq DESC LIMIT 100`)
+      .all(runId ?? null, runId ?? null) as { at: number; id: string; reason: string; scope: string }[];
+    return rows.map(({ scope, ...row }) => ({ ...JSON.parse(scope), ...row }));
+  }
+
+  private end(id: string, reason: string) {
+    const entry = this.entries.get(id);
+    if (!entry) return;
+    this.entries.delete(id);
+    clearTimeout(entry.timer);
+    entry.detach();
+    entry.controller.abort();
+    entry.resolve(false);
+    this.db.transaction(() => {
+      this.db.prepare('UPDATE task_permissions SET state=?,remaining=0 WHERE id=?').run(reason, id);
+      this.event(id, reason);
+    })();
+  }
+
+  cancel(matches: (r: PermissionRequest) => boolean, reason: string) {
+    for (const { request } of this.entries.values()) {
+      if (!matches(request)) continue;
+      try { this.end(request.id, reason); } catch { console.warn('Could not record permission cancellation'); }
+    }
+  }
+
+  decide(id: string, choice: PermissionChoice) {
+    const entry = this.entries.get(id);
+    if (!entry) throw new Error(stale);
+    const r = entry.request;
+    if (choice === 'revoke') return this.end(id, 'revoked');
+    if (r.state !== 'pending') throw new Error(stale);
+    if (choice === 'deny') return this.end(id, 'denied');
+    if (choice !== 'once' && choice !== 'task') throw new Error('Unknown permission decision.');
+    this.check(entry);
+    const uses = choice === 'once' ? 1 : 4;
+    this.db.transaction(() => {
+      const updated = this.db.prepare("UPDATE task_permissions SET state='active',remaining=? WHERE id=? AND state='pending' AND expires>?")
+        .run(uses, id, Date.now());
+      if (!updated.changes) throw new Error(stale);
+      this.event(id, choice);
+    })();
+    r.state = 'active';
+    r.remaining = uses;
+    entry.resolve(true);
+  }
+
+  private check(entry: Entry) {
+    const r = entry.request;
+    this.gate?.check();
+    if (r.expires <= Date.now() || entry.controller.signal.aborted || this.entries.get(r.id) !== entry ||
+        (this.gate && r.lockRevision !== this.gate.snapshot().revision)) throw new Error(stale);
+  }
+
+  private ask(scope: ReadScope, label: string, parameters: string, signal: AbortSignal) {
+    this.gate?.check();
+    signal.throwIfAborted();
+    const id = randomUUID();
+    const request: PermissionRequest = { ...scope, label, parameters, id, state: 'pending',
+      remaining: 0, expires: Date.now() + ttl, lastUsed: null };
+    this.db.transaction(() => {
+      this.db.prepare("INSERT INTO task_permissions(id,scope,expires,remaining,state) VALUES(?,?,?,0,'pending')")
+        .run(id, JSON.stringify(scope), request.expires);
+      this.event(id, 'requested');
+    })();
+    let resolve!: (allowed: boolean) => void;
+    const allowed = new Promise<boolean>(done => { resolve = done; });
+    const abort = () => this.cancel(r => r.id === id, 'cancelled');
+    const timer = setTimeout(() => this.cancel(r => r.id === id, 'expired'), ttl);
+    timer.unref();
+    signal.addEventListener('abort', abort, { once: true });
+    const entry = { request, controller: new AbortController(), timer, resolve, allowed,
+      detach: () => signal.removeEventListener('abort', abort) };
+    this.entries.set(id, entry);
+    return entry;
+  }
+
+  session(task: TaskScope, accounts: IntegrationAccounts, signal: AbortSignal, current = () => true) {
+    const used: Entry[] = [];
+    const check = () => {
+      signal.throwIfAborted();
+      if (!current()) throw new Error(stale);
+      for (const entry of used) this.check(entry);
+    };
+    return {
+      check,
+      signal: () => AbortSignal.any([signal, ...used.map(e => e.controller.signal)]),
+      finish: () => this.cancel(r => used.some(e => e.request.id === r.id), 'ended'),
+      read: async (account: IntegrationAccount, operation: string, args: Record<string, unknown>, attemptId: string) => {
+        check();
+        if (!attemptId || !task.taskId || !task.runId || !task.projectId || !task.agent) throw new Error(stale);
+        const params = parameters(account, operation, args);
+        let entry = used.find(({ request: r }) => r.accountId === account.id && r.operation === operation &&
+          r.parameters === params && r.remaining > 0);
+        if (!entry) {
+          entry = this.ask({ ...task, accountId: account.id, provider: account.provider, operation, attemptId,
+            lockRevision: this.gate?.snapshot().revision ?? '' }, account.label, params, signal);
+          used.push(entry);
+          if (!await entry.allowed) throw new Error(stale);
+        }
+        check();
+        const { request: r } = entry;
+        const now = Date.now();
+        this.db.transaction(() => {
+          const changed = this.db.prepare(`UPDATE task_permissions SET remaining=remaining-1,last_used=?
+            WHERE id=? AND state='active' AND remaining>0 AND expires>?`).run(now, r.id, now);
+          if (!changed.changes) throw new Error(stale);
+          this.event(r.id, 'consumed');
+        })();
+        r.remaining--;
+        r.lastUsed = now;
+        const data = await accounts.read(account, operation, JSON.parse(params), entry.controller.signal).catch(() => {
+          this.event(r.id, 'read_failed');
+          throw new Error('Account read failed or was cancelled. Review access before retrying.');
+        });
+        check();
+        this.event(r.id, 'received');
+        return data;
+      },
+    };
+  }
+}

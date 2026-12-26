@@ -471,5 +471,14 @@ export function openDb(file: string): DB {
       db.pragma(`user_version = ${v + 1}`);
     })();
   }
+  db.exec(`CREATE TABLE IF NOT EXISTS task_permissions (
+    id TEXT PRIMARY KEY, scope TEXT NOT NULL, expires INTEGER NOT NULL, remaining INTEGER NOT NULL,
+    state TEXT NOT NULL, last_used INTEGER
+  );
+  CREATE TABLE IF NOT EXISTS permission_events (
+    seq INTEGER PRIMARY KEY, at INTEGER NOT NULL, grant_id TEXT NOT NULL, reason TEXT NOT NULL,
+    FOREIGN KEY(grant_id) REFERENCES task_permissions(id) ON DELETE CASCADE
+  );
+  CREATE INDEX IF NOT EXISTS permission_history ON permission_events(at);`);
   return db;
 }

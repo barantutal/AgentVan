@@ -389,75 +389,46 @@ test('authenticated API exposes both approval gates and rejects cross-origin act
   await wait(service, id, 'done');
 });
 
-test('only the assigned agent can request a lookup, and saved assignments govern subsequent work', async t => {
-  const { cwd, dir, providers, db } = await fixture(t);
-  const lookups: string[] = [];
-  const fetcher: typeof fetch = async (input, init) => {
-    const url = new URL(String(input));
-    const token = new Headers(init?.headers).get('authorization')?.replace('Bearer ', '') ?? '';
-    if (url.pathname === '/api/oauth.v2.access') {
-      const code = (init?.body as URLSearchParams).get('code');
-      return Response.json({ ok: true, authed_user: { access_token: `${code}-token`, token_type: 'user', scope: 'search:read' } });
-    }
-    if (url.pathname === '/api/auth.test') return Response.json({ ok: true, team_id: 'T1', user_id: token });
-    assert.equal(url.pathname, '/api/search.messages');
-    lookups.push(token);
-    return Response.json({ ok: true, messages: { matches: [{ text: 'Fixture from ' + token.replace('-token', '') }] } });
-  };
-  const accounts = new IntegrationAccounts(db, 'test-key', 4777, fetcher);
-  const connect = async (name: string) => {
-    const flow = accounts.start({ provider: 'slack', label: name, clientId: 'slack-client' });
-    const result = await accounts.complete('slack', flow.id, name);
-    if (result.status !== 'connected') assert.fail(JSON.stringify(result));
-    return result.account;
-  };
-  const leader = await connect('leader');
-  const worker = await connect('worker');
-  const request = (accountId: string) => JSON.stringify({ readIntegration: { accountId, operation: 'search', args: { query: 'in:releases' } } });
-  const singleTask = { ...item('read'), owns: [] };
-  const turns = { codex: 0, 'claude-code': 0 };
-  providers.turn = async turn => {
-    const kind = turn.kind as keyof typeof turns;
-    const count = ++turns[kind];
-    let text: string;
-    if (kind === 'codex') {
-      assert.match(turn.prompt, new RegExp(leader.id));
-      if (count === 1) {
-        assert.doesNotMatch(turn.prompt, new RegExp(worker.id));
-        text = request(worker.id);
-      } else if (count === 2) {
-        assert.match(turn.prompt, /account is unavailable to the current agent/);
-        assert.deepEqual(lookups, []);
-        text = request(leader.id);
-      } else {
-        assert.match(turn.prompt, /Fixture from leader/);
-        assert.equal(turn.privatePrompt, true);
-        text = JSON.stringify({ tasks: [singleTask], checks: [[process.execPath, '-e', 'process.exit(0)']] });
-      }
-    } else {
-      assert.match(turn.prompt, new RegExp(worker.id));
-      assert.doesNotMatch(turn.prompt, new RegExp(`${leader.id}|Fixture from leader`));
-      if (count === 1) text = request(worker.id);
-      else {
-        assert.match(turn.prompt, /Fixture from worker/);
-        text = 'Read the latest release update.';
-      }
-    }
-    assert.doesNotMatch(turn.prompt, /leader-token|worker-token/);
-    return { text, usage: { agent: kind, durationMs: 1, tokens: 1, reportedUsd: null } };
-  };
+test('two workers on the same provider cannot share calendar access', async t => {
+  const { db, cwd, dir, providers } = await fixture(t);
+  const account = { id: 'aaaa1111-2222-4333-8444-555555555555', provider: 'calendar' as const, label: 'Release calendar', identity: 'fixture' };
+  const accounts = new IntegrationAccounts(db, 'fixture', 4777);
+  accounts.list = () => [account];
+  let reads = 0;
+  accounts.read = async () => { reads++; return { busy: ['10:00'], incomplete: false } as never; };
+  const tasks = [item('schedule'), item('announce', ['schedule'])];
   const service = new Orchestrator(db, dir, providers, accounts);
-  await assert.rejects(service.create({ ...options, cwd, accountAssignments: [{ agent: 'other', accountId: leader.id }] }), /available agent/);
-  const { id } = await service.create({ ...options, cwd, accountAssignments: [{ agent: 'codex', accountId: leader.id }] });
-  const pending = await wait(service, id, 'plan');
-  const changes = { action: 'accounts', revision: pending.revision, accountAssignments: [{ agent: 'claude-code', accountId: worker.id }] };
-  const assigned = await service.action(id, changes);
-  assert.deepEqual(service.get(id).accountAssignments, changes.accountAssignments);
-  await service.action(id, { action: 'approve', revision: assigned.revision });
-  const review = await wait(service, id, 'review');
-  assert.deepEqual(lookups, ['leader-token', 'worker-token']);
-  assert.equal(review.usage.length, 5);
-  assert.doesNotMatch(JSON.stringify(review), /Fixture from/);
+  let second = false;
+  providers.turn = async turn => {
+    let text = JSON.stringify({ tasks, checks: [[process.execPath, '-e', 'process.exit(0)']] });
+    if (turn.privatePrompt) {
+      assert.ok(turn.prompt.includes(account.label));
+      text = turn.prompt.includes('Previous integration results') ? 'private calendar response' : JSON.stringify({ readIntegration: {
+        accountId: account.id, operation: 'events', args: { timeMin: '2027-01-01T00:00:00Z', timeMax: '2027-01-02T00:00:00Z' },
+      } });
+    } else if (!turn.readOnly) {
+      second = true;
+      assert.doesNotMatch(turn.prompt, /Release calendar|private calendar response|10:00/);
+      text = 'done';
+    }
+    return { text, usage: { agent: turn.kind, durationMs: 1, tokens: 1, reportedUsd: null } };
+  };
+  await assert.rejects(service.create({ ...options, cwd, accountAssignments: [{ agent: 'other', accountId: account.id }] }), /available agent/);
+  const { id } = await service.create({ ...options, cwd });
+  const planned = await wait(service, id, 'plan');
+  const saved = await service.action(id, { action: 'accounts', revision: planned.revision,
+    accountAssignments: [{ taskId: 'schedule', agent: 'claude-code', accountId: account.id }] });
+  await service.action(id, { action: 'approve', revision: saved.revision });
+  for (let i = 0; i < 250 && !service.permissions.list().length; i++) await sleep(20);
+  const request = service.permissions.list()[0]!;
+  assert.equal(request.taskId, 'schedule');
+  assert.equal(reads, 0);
+  service.permissions.decide(request.id, 'once');
+  assert.throws(() => service.permissions.decide(request.id, 'once'));
+  const reviewed = await wait(service, id, 'review');
+  assert.ok(second);
+  assert.equal(reads, 1);
+  assert.doesNotMatch(JSON.stringify(reviewed), /private calendar response/);
 });
 
 test('real child process path reads Codex JSONL and removes paid credentials for subscription runs', async t => {

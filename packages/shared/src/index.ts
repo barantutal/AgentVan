@@ -1050,9 +1050,12 @@ export type IntegrationConnection =
   | { status: 'failed'; error: string };
 
 export interface AccountAssignment {
+  /** Old provider-wide assignments are suggestions only. */
+  taskId?: string;
   agent: string;
   accountId: string;
 }
+export * from './permissions.ts';
 
 export const DEFAULT_ORCHESTRATION_PARALLEL = 2;
 export const DEFAULT_MAX_TASK_DURATION_SEC = 600;

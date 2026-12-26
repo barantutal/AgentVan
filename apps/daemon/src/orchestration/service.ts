@@ -1,5 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { ReadPermissions } from '../permissions/reads.ts';
+import { projectIdentity } from '../chat/preferences.ts';
 import { randomUUID } from 'node:crypto';
 import {
   runIdentity,
@@ -202,6 +204,8 @@ export class Orchestrator {
   private pending = new Map<string, Promise<void>>();
   private delivering = new Set<string>();
 
+  readonly permissions: ReadPermissions;
+
   constructor(
     private db: DB,
     private home: string,
@@ -211,6 +215,7 @@ export class Orchestrator {
     private agentEvents?: import('../agent-events.ts').AgentEvents,
     private gate?: import('../launch-gate.ts').LaunchGate,
   ) {
+    this.permissions = new ReadPermissions(db, gate);
     gate?.onLock(() => {
       // Invalidate approval forms already open in another panel.
       for (const run of this.summaries()) {
@@ -638,11 +643,20 @@ export class Orchestrator {
     input: AgentTurn,
   ) {
     this.gate?.check();
-    const assigned = this.accounts?.assigned(r.accountAssignments, input.kind);
-    if (this.accounts && assigned?.length) {
-      return withAccountReads(this.accounts, assigned, input.prompt, input.signal, (prompt, includesResults) =>
-        this.recordedTurn(r, task, activityKey, phase, { ...input, prompt, privatePrompt: includesResults }),
-      );
+    const assigned = phase === 'worker' && this.accounts?.assigned(r.accountAssignments, input.kind, activityKey);
+    if (this.accounts && assigned && assigned.length) {
+      const identify = () => projectIdentity(fs.realpathSync(r.cwd), input.kind);
+      const projectId = identify();
+      const session = this.permissions.session({ runId: r.id, taskId: activityKey, projectId,
+        agent: input.kind, model: input.model ?? 'default', policyRevision: r.revision }, this.accounts, input.signal, () => identify() === projectId);
+      try {
+        return await withAccountReads(session, assigned, input.prompt,
+          () => r.activities?.[activityKey]?.attemptId,
+          (prompt, includesResults) => this.recordedTurn(r, task, activityKey, phase,
+            { ...input, prompt, privatePrompt: true, readOnly: input.readOnly || includesResults, signal: session.signal() }));
+      } finally {
+        session.finish();
+      }
     }
     return this.recordedTurn(r, task, activityKey, phase, input);
   }
@@ -681,15 +695,16 @@ export class Orchestrator {
       this.agentEvents?.run(r, 'task_started', attemptId, details);
       this.beginActivity(r, activityKey, phase === 'planning' ? 'Generating plan…' : phase === 'triage' ? 'Analyzing failing check…' : `Running ${task}…`);
       try {
+        input.signal.throwIfAborted();
         const result = await this.providers.turn({
           ...input,
           timeoutMs,
-          onProgress: (progress) => this.updateActivity(r, activityKey, progress),
+          onProgress: input.privatePrompt ? undefined : (progress) => this.updateActivity(r, activityKey, progress),
         });
         r.usage.push({ ...assignment, ...result.usage });
         recordUsage(r, result.usage, new Date().toISOString());
         this.agentEvents?.run(r, worker ? 'attempt_completed' : 'task_completed', attemptId, details);
-        this.endActivity(r, activityKey, phase === 'worker' || phase === 'repair' ? 'prepared' : 'done', 'Turn completed', result.text);
+        this.endActivity(r, activityKey, phase === 'worker' || phase === 'repair' ? 'prepared' : 'done', 'Turn completed', input.privatePrompt ? undefined : result.text);
         return result.text;
       } catch (error) {
         const errKind = classifyTurnError(error, input.signal.aborted);
@@ -706,6 +721,10 @@ export class Orchestrator {
           tokens: null,
           reportedUsd: null,
         });
+        if (input.privatePrompt) {
+          this.endActivity(r, activityKey, 'failed', 'Private turn stopped');
+          throw new Error('Private turn stopped. Review the task before retrying.');
+        }
         if (!wasSteered && errKind === 'transient' && transientAttempt < maxRetries) {
           transientAttempt++;
           this.endActivity(r, activityKey, 'queued', `Transient failure · retrying (${transientAttempt}/${maxRetries})`);
@@ -800,6 +819,7 @@ export class Orchestrator {
         signal.throwIfAborted();
         const data = JSON.parse(stripCodeFence(text));
         if (!Array.isArray(data?.tasks)) throw new Error('Leader returned an invalid task list.');
+        r.accountAssignments = [];
         r.plan = validatePlan({ tasks: [...completed, ...data.tasks], checks: data.checks }, r, resources, completed);
         r.checkFailures = undefined;
         r.verification = undefined;
@@ -859,7 +879,7 @@ export class Orchestrator {
     const editablePhase = ['plan', 'paused', 'repair', 'review'].includes(r.phase);
 
     if (body.action === 'accounts' && this.accounts && editablePhase) {
-      r.accountAssignments = this.accounts.validateAssignments(body.accountAssignments, r.allowed);
+      r.accountAssignments = this.accounts.validateAssignments(body.accountAssignments, r.allowed, r.plan?.tasks);
       this.save(r);
       return structuredClone(r);
     }
@@ -924,7 +944,10 @@ export class Orchestrator {
         for (const t of r.plan!.tasks) {
           const changed = JSON.stringify(t) !== JSON.stringify(validated.tasks.find((item) => item.id === t.id));
           if (r.work[t.id]?.status === 'done' && changed) throw new Error('A completed task cannot be edited.');
-          if (changed) delete r.work[t.id];
+          if (changed) {
+            delete r.work[t.id];
+            r.accountAssignments = r.accountAssignments?.filter(a => a.taskId !== t.id);
+          }
         }
         this.agentEvents?.run(r, 'approval_approved', String(r.revision), { resultCode: 'plan' });
         if (JSON.stringify(r.plan) !== JSON.stringify(validated)) r.checkFailures = undefined;

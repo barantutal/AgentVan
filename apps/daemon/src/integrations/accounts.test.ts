@@ -46,7 +46,9 @@ test('OAuth callbacks consume state, save only encrypted credentials and authori
     if (url.pathname === '/api/auth.test') return Response.json({ ok: true, team_id: 'T1', user_id: 'U1', team: 'Demo', user: 'Test User' });
     if (url.pathname.endsWith('/events')) {
       assert.equal(access, 'Bearer calendar-access');
-      return Response.json({ items: [{ summary: 'Team sync' }], timeZone: 'Europe/Istanbul' });
+      assert.doesNotMatch(url.searchParams.get('fields')!, /summary|description|location|htmlLink/);
+      return Response.json({ nextPageToken: 'hidden', items: [{ summary: 'Team sync', description: 'secret',
+        start: { dateTime: '2027-01-01T10:00:00Z' }, end: { dateTime: '2027-01-01T11:00:00Z' } }] });
     }
     if (url.pathname.endsWith('/messages')) {
       assert.equal(access, 'Bearer gmail-renewed');
@@ -109,13 +111,13 @@ test('OAuth callbacks consume state, save only encrypted credentials and authori
   const [search, message, events, slack] = await Promise.all([
     restarted.read(saved.get('gmail')!, 'search', { query: 'from:team@example.test' }, signal),
     restarted.read(saved.get('gmail')!, 'get', { messageId: 'M1' }, signal),
-    restarted.read(saved.get('calendar')!, 'events', {}, signal),
+    restarted.read(saved.get('calendar')!, 'events', { timeMin: '2027-01-01T10:30:00Z', timeMax: '2027-01-02T00:00:00Z' }, signal),
     restarted.read(saved.get('slack')!, 'search', { query: 'in:releases' }, signal),
   ]);
   assert.deepEqual(refreshed, ['gmail-refresh', 'slack-refresh']);
   assert.match(JSON.stringify(search), /"subject":"Release"/);
   assert.match(JSON.stringify(message), /Release at noon\./);
-  assert.match(JSON.stringify(events), /Team sync/);
+  assert.deepEqual(events, { busy: [{ start: '2027-01-01T10:30:00.000Z', end: '2027-01-01T11:00:00.000Z' }], incomplete: true });
   assert.match(JSON.stringify(slack), /Release approved/);
   const slackAccount = saved.get('slack')!;
   const deleted = await app.inject({ method: 'DELETE', url: `/api/integrations/${slackAccount.id}`, headers });

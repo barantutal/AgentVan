@@ -109,7 +109,7 @@ export class IntegrationAccounts {
     return flow.result;
   }
 
-  validateAssignments(input: unknown, agents: string[]): AccountAssignment[] {
+  validateAssignments(input: unknown, agents: string[], tasks?: { id: string; agent: string }[]): AccountAssignment[] {
     if (input === undefined) return [];
     if (!Array.isArray(input) || input.length > 100) throw new IntegrationError('Invalid account assignments.');
     const accountIds = new Set(this.list().map(account => account.id));
@@ -117,15 +117,18 @@ export class IntegrationAccounts {
     return input.map(entry => {
       if (typeof entry?.agent !== 'string' || !agents.includes(entry.agent) || typeof entry.accountId !== 'string' ||
         !idPattern.test(entry.accountId) || !accountIds.has(entry.accountId)) throw new IntegrationError('Assign a connected account to an available agent.');
-      const pair = `${entry.agent}/${entry.accountId}`;
+      if (entry.taskId !== undefined && !tasks?.some(t => t.id === entry.taskId && t.agent === entry.agent)) {
+        throw new IntegrationError('Select a current task and provider.');
+      }
+      const pair = `${entry.taskId ?? ''}/${entry.agent}/${entry.accountId}`;
       if (seen.has(pair)) throw new IntegrationError('An account can only be assigned once to the same agent.');
       seen.add(pair);
-      return { agent: entry.agent, accountId: entry.accountId };
+      return { taskId: entry.taskId, agent: entry.agent, accountId: entry.accountId };
     });
   }
 
-  assigned(assignments: AccountAssignment[] | undefined, agent: string): IntegrationAccount[] {
-    const ids = new Set(assignments?.filter(assignment => assignment.agent === agent).map(assignment => assignment.accountId));
+  assigned(assignments: AccountAssignment[] | undefined, agent: string, taskId: string): IntegrationAccount[] {
+    const ids = new Set(assignments?.filter(a => a.agent === agent && a.taskId === taskId).map(a => a.accountId));
     return ids.size ? this.list().filter(account => ids.has(account.id)) : [];
   }
 

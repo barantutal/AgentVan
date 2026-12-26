@@ -75,9 +75,9 @@ export async function accountIdentity(fetcher: typeof fetch, provider: Integrati
 }
 
 export const READ_OPERATIONS = {
-  gmail: ['search(query, limit?, pageToken?) — search mail with Gmail syntax', 'get(messageId) — read the selected message'],
-  calendar: ['events(timeMin?, timeMax?, query?, limit?, pageToken?) — list primary calendar events using RFC 3339 dates. Defaults to upcoming events. Reuse returned timeMin when requesting the next page.'],
-  slack: ['search(query, limit?, page?) — search Slack messages with Slack syntax'],
+  gmail: ['search(query) — search mail with Gmail syntax', 'get(messageId) — read the selected message'],
+  calendar: ['events(timeMin, timeMax) — busy intervals only, RFC 3339 range required. Incomplete results cannot establish availability.'],
+  slack: ['search(query) — search Slack messages with Slack syntax'],
 } satisfies Record<IntegrationProvider, string[]>;
 
 function optionalString(value: unknown, max = 512) {
@@ -159,19 +159,26 @@ export async function readService(fetcher: typeof fetch, provider: IntegrationPr
   if (provider === 'calendar' && operation === 'events') {
     const requestedTimeMin = timestamp(args.timeMin);
     const timeMax = timestamp(args.timeMax);
-    const timeMin = requestedTimeMin || (timeMax ? '' : new Date().toISOString());
+    const timeMin = requestedTimeMin;
+    if (!timeMin || !timeMax) throw new IntegrationError('Calendar access needs a start and end time.');
     if (timeMin && timeMax && timeMin >= timeMax) throw new IntegrationError('The end of the date range must be after its start.');
     const q = optionalString(args.query);
     const pageToken = optionalString(args.pageToken, 2048);
     const result = await get<{ items?: Record<string, unknown>[]; nextPageToken?: string; timeZone?: string }>(CALENDAR, {
       ...(timeMin ? { timeMin } : {}), ...(timeMax ? { timeMax } : {}), ...(q ? { q } : {}), ...(pageToken ? { pageToken } : {}),
       singleEvents: 'true', orderBy: 'startTime', maxResults: String(limit),
-      fields: 'nextPageToken,timeZone,items(id,status,summary,description,location,start,end,htmlLink)',
+      fields: 'nextPageToken,items(status,transparency,start(dateTime),end(dateTime))',
     });
-    return { timeMin, timeZone: result.timeZone, nextPageToken: result.nextPageToken, events: (result.items ?? []).slice(0, limit).map(event => ({
-      id: event.id, status: event.status, summary: clampText(event.summary, 300), description: clampText(event.description),
-      location: clampText(event.location, 300), start: event.start, end: event.end, htmlLink: event.htmlLink,
-    })) };
+    const busy: { start: string; end: string }[] = [];
+    let incomplete = !!result.nextPageToken || !Array.isArray(result.items) || (result.items?.length ?? 0) > limit;
+    for (const event of (result.items ?? []).slice(0, limit)) {
+      if (event.status === 'cancelled' || event.transparency === 'transparent') continue;
+      const start = timestamp((event.start as { dateTime?: string })?.dateTime);
+      const end = timestamp((event.end as { dateTime?: string })?.dateTime);
+      if (!start || !end || start >= end) { incomplete = true; continue; }
+      if (start < timeMax && end > timeMin) busy.push({ start: start < timeMin ? timeMin : start, end: end > timeMax ? timeMax : end });
+    }
+    return { busy, incomplete };
   }
   if (provider === 'slack' && operation === 'search') {
     const query = optionalString(args.query);

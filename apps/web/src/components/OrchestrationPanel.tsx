@@ -81,35 +81,38 @@ function statusBadgeClass(status: string): string {
   return 'bg-raised text-muted';
 }
 
+import { PermissionCenter } from './PermissionCenter.tsx';
+
 function AccountPicker({
   accounts,
-  agents,
+  tasks,
   assignments,
   onChange,
 }: {
   accounts: IntegrationAccount[];
-  agents: string[];
+  tasks: { id: string; agent: string }[];
   assignments: AccountAssignment[];
   onChange?: (assignments: AccountAssignment[]) => void;
 }) {
   return (
     <details className="rounded-lg border border-border bg-panel p-3 text-xs">
       <summary className="cursor-pointer font-medium">
-        Connected accounts{assignments.length ? ` (${assignments.length} assigned)` : ''}
+        Connected accounts{assignments.some(a => a.taskId) ? ` (${assignments.filter(a => a.taskId).length} selected)` : ''}
       </summary>
       {!accounts.length ? (
         <p className="mt-2 text-muted">Connect Gmail, Google Calendar or Slack in Settings.</p>
       ) : (
         <div className="mt-2 space-y-2">
           <p className="text-muted">
-            Assigned agents can request read-only access during this run. Results are shared with the agent’s model provider.
+            Optional. Selected workers see the account label and can ask to read. Review each scope before data goes to the model.
+            {assignments.some(a => !a.taskId) && ' Earlier provider selections grant no access. Select tasks again.'}
           </p>
-          {agents.map((agent) => (
-            <fieldset key={agent} className="space-y-1" disabled={!onChange}>
-              <legend className="font-medium text-text">{names[agent] ?? agent}</legend>
+          {tasks.map(({ id, agent }) => (
+            <fieldset key={id} className="space-y-1" disabled={!onChange}>
+              <legend className="font-medium text-text">{id} · {names[agent] ?? agent}</legend>
               {accounts.map((account) => {
                 const matches = (assignment: AccountAssignment) =>
-                  assignment.agent === agent && assignment.accountId === account.id;
+                  assignment.taskId === id && assignment.agent === agent && assignment.accountId === account.id;
                 return (
                   <label key={account.id} className="block break-words text-muted">
                     <input
@@ -118,12 +121,13 @@ function AccountPicker({
                       onChange={(e) =>
                         onChange?.(
                           e.target.checked
-                            ? [...assignments, { agent, accountId: account.id }]
+                            ? [...assignments, { agent, taskId: id, accountId: account.id }]
                             : assignments.filter((assignment) => !matches(assignment)),
                         )
                       }
                     />{' '}
                     {account.label} · {INTEGRATION_PROVIDERS[account.provider]}
+                    {assignments.some(a => !a.taskId && a.agent === agent && a.accountId === account.id) && ' · Previously selected'}
                   </label>
                 );
               })}
@@ -350,7 +354,7 @@ export function OrchestrationPanel(props: {
   const [loading, setLoading] = useState(true);
   const [refresh, setRefresh] = useState(0);
   const [accounts, setAccounts] = useState<IntegrationAccount[]>([]);
-  const [newAssignments, setNewAssignments] = useState<AccountAssignment[]>([]);
+
   const [assignmentDraft, setAssignmentDraft] = useState<AccountAssignment[] | null>(null);
   const [repairSelection, setRepairSelection] = useState<Record<string, string>>({});
   const [confirmCancel, setConfirmCancel] = useState(false);
@@ -866,12 +870,7 @@ export function OrchestrationPanel(props: {
                 </p>
               )}
 
-              <AccountPicker
-                accounts={accounts}
-                agents={eligibleAgents}
-                assignments={connected(newAssignments, eligibleAgents)}
-                onChange={setNewAssignments}
-              />
+              <p className="text-xs text-muted">Optional account access can be requested per task after planning.</p>
             </div>
           </details>
 
@@ -908,7 +907,7 @@ export function OrchestrationPanel(props: {
                     includeLocal: local,
                     leader: leader.kind,
                     model: selectedModel,
-                    accountAssignments: connected(newAssignments, eligibleAgents),
+
                     maxTaskDurationSec: Math.round(taskTimeoutMin * 60),
                     maxRetries,
                     maxPaidUsd: parsedPaidLimit,
@@ -1244,9 +1243,10 @@ export function OrchestrationPanel(props: {
             />
           )}
 
+          <PermissionCenter key={run.id} runId={run.id} />
           <AccountPicker
             accounts={accounts}
-            agents={run.allowed}
+            tasks={run.plan?.tasks ?? []}
             assignments={connected(assignmentDraft ?? run.accountAssignments ?? [], run.allowed)}
             onChange={
               !busy && !edit && !changeResources && !run.deliveryPending && ['plan', 'paused', 'repair', 'review'].includes(run.phase)
@@ -1263,7 +1263,7 @@ export function OrchestrationPanel(props: {
                 type="button"
                 className={primary}
                 disabled={busy || edit || changeResources}
-                onClick={() => void perform(() => api.assignRunAccounts(run, connected(assignmentDraft, run.allowed)))}
+                onClick={() => void perform(() => api.assignRunAccounts(run, connected(assignmentDraft, run.allowed).filter(a => a.taskId)))}
               >
                 Save account assignments
               </button>

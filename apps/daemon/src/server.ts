@@ -206,6 +206,21 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
     return reply.redirect('/');
   });
 
+  app.get<{ Querystring: { runId?: string } }>('/api/permissions', async (req, reply) => {
+    reply.header('Cache-Control', 'no-store');
+    const service = deps.orchestration.permissions;
+    return { requests: service.list().filter(r => !req.query.runId || r.runId === req.query.runId),
+      history: service.history(req.query.runId) };
+  });
+  app.post<{ Body: { id: string; choice: import('@agentvan/shared').PermissionChoice } }>('/api/permissions', async (req, reply) => {
+    if (typeof req.body?.id !== 'string' || Object.keys(req.body).length !== 2 || !Object.hasOwn(req.body, 'choice')) {
+      return reply.code(400).send({ error: 'Invalid permission decision.' });
+    }
+    try {
+      deps.orchestration.permissions.decide(req.body.id, req.body.choice);
+      return { ok: true };
+    } catch { return reply.code(409).send({ error: 'Permission no longer available. Refresh and review.' }); }
+  });
   app.get('/api/integrations', async () => ({ accounts: deps.accounts.list(), slackRedirectUri: deps.accounts.redirectUri('slack') }));
   app.post<{ Body: IntegrationConnectRequest }>('/api/integrations/connect', async (req, reply) => {
     reply.header('cache-control', 'no-store');
@@ -221,6 +236,7 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
   });
   app.delete<{ Params: { id: string } }>('/api/integrations/:id', async (req) => {
     deps.accounts.disconnect(req.params.id);
+    deps.orchestration?.permissions?.cancel(r => r.accountId === req.params.id, 'disconnected');
     return { ok: true };
   });
   app.get<{ Params: { provider: string }; Querystring: { state?: string; code?: string } }>('/integrations/callback/:provider', async (req, reply) => {
