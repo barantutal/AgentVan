@@ -231,9 +231,18 @@ export class Store extends EventEmitter<{ change: [ServerMessage] }> {
     return parseJson<TranscriptSummary['usage']>(raw ?? null);
   }
 
+  registerReviewSession(id: string): void {
+    this.db.prepare('INSERT OR IGNORE INTO chat_review_sessions (session_id) VALUES (?)').run(id);
+  }
+
+  isReviewSession(id: string): boolean {
+    return !!this.db.prepare('SELECT 1 FROM chat_review_sessions WHERE session_id = ?').get(id);
+  }
+
   ownsChat(id: string): boolean {
-    return Boolean(this.db.prepare(`SELECT 1 FROM chat_previous_sessions WHERE session_id = ?
-      UNION ALL SELECT 1 FROM chats WHERE id = ? OR json_extract(summary, '$.sessionId') = ? LIMIT 1`).get(id, id, id));
+    return Boolean(this.db.prepare(`SELECT 1 FROM chat_review_sessions WHERE session_id = ?
+      UNION ALL SELECT 1 FROM chat_previous_sessions WHERE session_id = ?
+      UNION ALL SELECT 1 FROM chats WHERE id = ? OR json_extract(summary, '$.sessionId') = ? LIMIT 1`).get(id, id, id, id));
   }
 
   listRemovedHistory(): string[] {

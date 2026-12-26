@@ -216,19 +216,24 @@ export function parseStreamProgress(kind: string, line: string): TurnProgress | 
   return null;
 }
 
+export function codexReviewArgs(model?: string, effort?: string): string[] {
+  return [
+    'exec', '--json', '--ephemeral', '--skip-git-repo-check', '--ignore-user-config',
+    '--sandbox', 'read-only', '-c', 'model_provider="openai"', '-c', 'web_search="disabled"',
+    '--disable', 'shell_tool', '--disable', 'unified_exec', '--disable', 'hooks',
+    '--disable', 'plugins', '--disable', 'apps', '--disable', 'browser_use',
+    '--disable', 'multi_agent', '--disable', 'multi_agent_v2', '-c', 'agents.enabled=false',
+    ...(model ? ['--model', model] : []), ...(effort ? ['-c', 'model_reasoning_effort=' + JSON.stringify(effort)] : []), '-',
+  ];
+}
+
 export function turnArgs(t: AgentTurn, models: ReadonlyArray<AgentModelChoice> = []): string[] {
   const model = t.model ? ['--model', t.model] : [];
   const effort = t.effort ? ['--effort', t.effort] : [];
   if (t.memoryReview) {
     if (!t.privatePrompt || !t.readOnly) throw new Error('Review requires private input and read-only mode.');
     if (t.kind === 'codex') {
-      return [
-        'exec', '--json', '--ephemeral', '--skip-git-repo-check', '--ignore-user-config',
-        '--sandbox', 'read-only', '-c', 'model_provider="openai"', '-c', 'web_search="disabled"',
-        '--disable', 'shell_tool', '--disable', 'unified_exec', '--disable', 'hooks',
-        '--disable', 'plugins', '--disable', 'apps', '--disable', 'multi_agent',
-        ...model, ...(t.effort ? ['-c', 'model_reasoning_effort=' + JSON.stringify(t.effort)] : []), '-',
-      ];
+      return codexReviewArgs(t.model, t.effort);
     }
     if (t.kind === 'claude-code') {
       return [
@@ -332,6 +337,7 @@ export function parseTurn(kind: string, output: string, _streamed = false) {
   let cachedTokens: number | null = null;
   let tokens: number | null = null;
   let reportedUsd: number | null = null;
+  let usedTools = false;
 
   if (kind === 'codex') {
     const failed = events.findLast((e) => e.type === 'turn.failed' || e.type === 'error');
@@ -340,6 +346,11 @@ export function parseTurn(kind: string, output: string, _streamed = false) {
       const detail = failed?.error?.message ?? failed?.message ?? 'Codex turn failed.';
       throw new Error(String(detail).slice(-2000));
     }
+    // Codex reports non-fatal warnings (config, deprecation, model metadata) as `error` items.
+    usedTools = events.some(
+      (e) => (e.type === 'item.started' || e.type === 'item.updated' || e.type === 'item.completed')
+        && !['agent_message', 'reasoning', 'error'].includes(e.item?.type),
+    );
     text = events.findLast((e) => e.type === 'item.completed' && e.item?.type === 'agent_message')?.item?.text;
     const u = completed.usage;
     if (u && typeof u === 'object') {
@@ -466,7 +477,7 @@ export function parseTurn(kind: string, output: string, _streamed = false) {
   }
 
   if (typeof text !== 'string' || !text.trim()) throw new Error('Agent returned no final response.');
-  return { text, inputTokens, outputTokens, cachedTokens, tokens, reportedUsd };
+  return { text, inputTokens, outputTokens, cachedTokens, tokens, reportedUsd, usedTools };
 }
 
 /** Initialize the CLI control protocol without sending a model turn. */

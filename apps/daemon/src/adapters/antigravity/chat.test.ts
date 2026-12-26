@@ -318,7 +318,7 @@ test('handles Edit, Write, Patch (replace_file_content), Command with security w
     method: 'session/update',
     params: { sessionId, update: { sessionUpdate: 'tool_call_update', toolCallId: 'tc-patch', status: 'completed' } },
   });
-  assert.deepEqual(events.at(-1), { type: 'edited', paths: [sampleFile] });
+  assert.deepEqual(events.at(-1), { type: 'edited', paths: [sampleFile], itemId: 'tc-patch', changes: patchEvent.request.changes });
 
   // 2. Command approval merged with tracked tool_call & security warning + non-zero exitCode failure
   rpc.receive({
@@ -985,4 +985,92 @@ test('Antigravity ACP errors classify usage limits and depleted credits without 
   const rate = runError({ message: 'rate limit hit, retry shortly' });
   assert.equal(rate.type, 'end');
   assert.equal(rate.errorKind, undefined);
+});
+
+test('Antigravity native Auto never silently omits oversized writes or unrecognized edit mutations', () => {
+  const { events, rpc } = harness(baseChat({ model: '', permission: 'auto', antigravityProfile: 'full' }), 'edit');
+  const sessionId = randomUUID();
+  rpc.start();
+  rpc.receive({ id: 'init', result: { protocolVersion: 2, agentCapabilities: { sessionCapabilities: { resume: {} } } } });
+  rpc.receive({
+    id: 'session',
+    result: {
+      sessionId,
+      configOptions: [{ id: 'mode', category: 'mode', type: 'select', currentValue: 'auto', options: [{ value: 'default' }, { value: 'auto' }] }],
+    },
+  });
+  const oversized = 'y'.repeat(210_000);
+  rpc.receive({
+    method: 'session/update',
+    params: {
+      sessionId,
+      update: {
+        sessionUpdate: 'tool_call',
+        toolCallId: 'tc-big',
+        name: 'write_file',
+        kind: 'edit',
+        rawInput: { Path: '/workspace/app/big.ts', Content: oversized },
+      },
+    },
+  });
+  rpc.receive({
+    method: 'session/update',
+    params: { sessionId, update: { sessionUpdate: 'tool_call_update', toolCallId: 'tc-big', status: 'completed' } },
+  });
+  assert.deepEqual(events.at(-1), {
+    type: 'edited',
+    paths: ['/workspace/app/big.ts'],
+    itemId: 'tc-big',
+    changes: [{ path: '/workspace/app/big.ts', kind: 'add', diff: oversized }],
+  });
+
+  rpc.receive({
+    method: 'session/update',
+    params: {
+      sessionId,
+      update: {
+        sessionUpdate: 'tool_call',
+        toolCallId: 'tc-odd',
+        name: 'custom_edit',
+        kind: 'edit',
+        rawInput: { TargetFile: '/workspace/app/odd.ts' },
+      },
+    },
+  });
+  rpc.receive({
+    method: 'session/update',
+    params: { sessionId, update: { sessionUpdate: 'tool_call_update', toolCallId: 'tc-odd', status: 'completed' } },
+  });
+  assert.deepEqual(events.at(-1), {
+    type: 'edited',
+    paths: ['/workspace/app/odd.ts'],
+    itemId: 'tc-odd',
+    invalidEvidence: true,
+  });
+});
+
+test('Antigravity native Auto keeps applied snippet edits patch-relative instead of guessing a line', t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agentvan-agy-applied-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const file = path.join(dir, 'big.ts');
+  // The tool already replaced the target on line 250 when the completion arrives.
+  fs.writeFileSync(file, Array.from({ length: 300 }, (_, i) => i === 249 ? 'changed' : 'line ' + (i + 1)).join('\n'));
+  const { events, rpc } = harness(baseChat({ cwd: dir, model: '', permission: 'auto', antigravityProfile: 'full' }), 'edit');
+  const sessionId = randomUUID();
+  rpc.start();
+  rpc.receive({ id: 'init', result: { protocolVersion: 2, agentCapabilities: { sessionCapabilities: { resume: {} } } } });
+  rpc.receive({
+    id: 'session',
+    result: {
+      sessionId,
+      configOptions: [{ id: 'mode', category: 'mode', type: 'select', currentValue: 'auto', options: [{ value: 'default' }, { value: 'auto' }] }],
+    },
+  });
+  const update = (value: object) => rpc.receive({ method: 'session/update', params: { sessionId, update: value } });
+  update({ sessionUpdate: 'tool_call', toolCallId: 'tc', name: 'edit_file', kind: 'edit',
+    rawInput: { Path: file, Edits: [{ Target: 'line 250', Replacement: 'changed' }] } });
+  update({ sessionUpdate: 'tool_call_update', toolCallId: 'tc', status: 'completed' });
+  assert.deepEqual(events.at(-1), {
+    type: 'edited', paths: [file], itemId: 'tc', changes: [{ path: file, kind: 'update', diff: '@@\n-line 250\n+changed' }],
+  });
 });

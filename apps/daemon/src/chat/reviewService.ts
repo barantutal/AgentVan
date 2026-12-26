@@ -1,6 +1,9 @@
 import { randomUUID } from 'node:crypto';
 import {
-  MODEL_CHOICES,
+  defaultReviewer,
+  type ChatReviewSelection,
+  type ChatReviewOptions,
+  type ManualReviewRequest,
   type ChatAgent,
   type ChatReviewFinding,
   type ChatReviewPreference,
@@ -11,11 +14,15 @@ import {
   type ChatReviewsResponse,
   type ChatSummary,
 } from '@agentvan/shared';
+import { reviewOptionError } from './reviewOptions.ts';
 import type { DB } from '../db.ts';
 import type { ChatReviewHooks, ChatReviewTurnLaunch } from './service.ts';
+import { captureProjectReview, type ProjectSource } from './projectReview.ts';
+import { reviewBatches } from './reviewEvidence.ts';
 import type { FrozenReviewEvidence, ReviewEvidenceResult } from './reviewEvidence.ts';
 import {
-  DEFAULT_REVIEW_MODEL,
+  MAX_REVIEW_FINDINGS,
+  type ValidatedReviewFinding,
   validateReviewOutput,
   type ChatReviewerRunner,
 } from './reviewRunner.ts';
@@ -38,6 +45,8 @@ interface ReviewRow {
   turn_id: string;
   reviewer: string;
   model: string;
+  effort: string | null;
+  options: string;
   status: string;
   reason_code: string | null;
   reason: string | null;
@@ -57,26 +66,25 @@ interface PrefRow {
   mode: string;
   reviewer: string;
   model: string;
+  effort: string | null;
+  options: string;
   updated_at: string;
 }
 
-interface PendingTurnSelection {
+interface PendingTurnSelection extends ChatReviewSelection {
   capture: AbortController;
   chatId: string;
   turnId: string;
-  reviewer: ChatAgent;
-  model: string;
   isOneTurn: boolean;
 }
 
-interface QueuedJob {
+interface QueuedJob extends ChatReviewSelection {
   jobId: string;
   chatId: string;
   turnId: string;
-  reviewer: ChatAgent;
-  model: string;
   isOneTurn: boolean;
-  evidence: FrozenReviewEvidence;
+  evidence?: FrozenReviewEvidence;
+  source?: ProjectSource;
 }
 
 interface ExcerptEntry {
@@ -87,28 +95,27 @@ interface ExcerptEntry {
   expiresAt: number;
 }
 
-const now = () => new Date().toISOString();
-
-function isValidClaudeModel(model: string): boolean {
-  if (model === '') return true;
-  return MODEL_CHOICES.some(m => m.value === model) || /^claude-[a-zA-Z0-9._\-\[\]]{1,92}$/.test(model);
+function reviewOptions({ scope, allowWorkingTree, target, instructions }: ChatReviewOptions) {
+  return { scope, allowWorkingTree, target, instructions };
 }
+
+const now = () => new Date().toISOString();
 
 function classifyRunnerError(err: unknown, timedOut: boolean): { reasonCode: ChatReviewReasonCode; reason: string } {
   if (timedOut) {
-    return { reasonCode: 'timeout', reason: 'Claude review timed out after 90 seconds.' };
+    return { reasonCode: 'timeout', reason: 'Review timed out.' };
   }
   const msg = err instanceof Error ? err.message : '';
   if (/timed?\s*out/i.test(msg)) {
-    return { reasonCode: 'timeout', reason: 'Claude review timed out.' };
+    return { reasonCode: 'timeout', reason: 'Review timed out.' };
   }
   if (/quota|usage limit|rate limit|credit|billing|429|overloaded/i.test(msg)) {
-    return { reasonCode: 'quota_or_error', reason: 'Claude review could not complete because of a quota or rate limit. Codex remains available.' };
+    return { reasonCode: 'quota_or_error', reason: 'Review could not complete because of a quota or rate limit.' };
   }
   if (/auth|sign\s*in|login|unauthorized|401|not found|ENOENT|unavailable/i.test(msg)) {
-    return { reasonCode: 'reviewer_unavailable', reason: 'Claude Code is unavailable or not signed in. Codex remains available.' };
+    return { reasonCode: 'reviewer_unavailable', reason: 'Reviewer is unavailable or not signed in.' };
   }
-  return { reasonCode: 'quota_or_error', reason: 'Claude review could not complete. Codex remains available.' };
+  return { reasonCode: 'quota_or_error', reason: 'Review could not complete.' };
 }
 
 export interface ChatReviewServiceOptions {
@@ -129,12 +136,14 @@ export class ChatReviewService implements ChatReviewHooks {
   private readonly excerptTtlMs: number;
   private readonly nowMs: () => number;
   private closed = false;
+  private readonly runners = new Map<ChatAgent, ChatReviewerRunner>();
 
   constructor(
     private readonly db: DB,
-    private readonly runner: ChatReviewerRunner,
+    runners: ChatReviewerRunner | ChatReviewerRunner[],
     opts: ChatReviewServiceOptions = {},
   ) {
+    for (const runner of Array.isArray(runners) ? runners : [runners]) this.runners.set(runner.reviewer, runner);
     this.timeoutMs = opts.timeoutMs ?? REVIEW_TIMEOUT_MS;
     this.maxQueued = opts.maxQueued ?? REVIEW_MAX_QUEUED;
     this.excerptTtlMs = opts.excerptTtlMs ?? REVIEW_EXCERPT_TTL_MS;
@@ -192,87 +201,85 @@ export class ChatReviewService implements ChatReviewHooks {
     return Boolean(this.db.prepare<[string], string>('SELECT id FROM chats WHERE id = ?').pluck().get(chatId));
   }
 
-  private chatAgent(chatId: string): ChatAgent | undefined {
+  private chatSummary(chatId: string): ChatSummary | undefined {
     const raw = this.db.prepare<[string], string>('SELECT summary FROM chats WHERE id = ?').pluck().get(chatId);
     if (!raw) return undefined;
     try {
-      const parsed = JSON.parse(raw) as Partial<ChatSummary>;
-      return parsed.agent ?? 'claude-code';
+      const parsed = JSON.parse(raw) as ChatSummary;
+      return { ...parsed, id: chatId, agent: parsed.agent ?? 'claude-code' };
     } catch {
       return undefined;
     }
   }
 
+  private configFor(reviewer: ChatAgent) {
+    const runner = this.runners.get(reviewer);
+    return {
+      reviewer,
+      available: runner?.available ?? false,
+      unavailableReason: runner?.unavailableReason,
+      defaultModel: runner?.defaultModel ?? '',
+    };
+  }
+
   getConfig() {
     return {
-      reviewer: this.runner.reviewer,
-      available: this.runner.available,
-      ...(this.runner.unavailableReason ? { unavailableReason: this.runner.unavailableReason } : {}),
-      defaultModel: this.runner.defaultModel,
+      ...this.configFor('claude-code'),
+      reviewers: [...this.runners.keys()].map(agent => this.configFor(agent)),
     };
   }
 
   getPreference(chatId: string): ChatReviewPreference {
-    const row = this.db
-      .prepare<[string], PrefRow>('SELECT chat_id, mode, reviewer, model, updated_at FROM chat_review_preferences WHERE chat_id = ?')
-      .get(chatId);
-    if (!row) {
-      return {
-        chatId,
-        mode: 'off',
-        reviewer: this.runner.reviewer,
-        model: this.runner.defaultModel,
-      };
-    }
+    const row = this.db.prepare<[string], PrefRow>('SELECT * FROM chat_review_preferences WHERE chat_id = ?').get(chatId);
+    const reviewer = row ? row.reviewer as ChatAgent : defaultReviewer(this.chatSummary(chatId)?.agent ?? 'codex');
     return {
-      chatId: row.chat_id,
-      mode: row.mode === 'auto' ? 'auto' : 'off',
-      reviewer: row.reviewer as ChatAgent,
-      model: row.model || this.runner.defaultModel,
-      updatedAt: row.updated_at,
+      chatId,
+      ...(row ? JSON.parse(row.options) as ChatReviewOptions : {}),
+      mode: row?.mode === 'auto' ? 'auto' : 'off',
+      reviewer,
+      model: row?.model || this.configFor(reviewer).defaultModel,
+      ...(row?.effort ? { effort: row.effort } : {}),
+      ...(row ? { updatedAt: row.updated_at } : {}),
     };
   }
 
-  setPreference(chatId: string, opts: { mode: ChatReviewPreferenceMode; model?: string; reviewer?: ChatAgent }): ChatReviewPreference {
-    const agent = this.chatAgent(chatId);
+  private selection(author: ChatAgent, opts: Partial<ChatReviewSelection>, existing?: ChatReviewPreference, manual = false): ChatReviewSelection {
+    const reviewer = opts.reviewer ?? existing?.reviewer ?? defaultReviewer(author);
+    const same = existing?.reviewer === reviewer;
+    const model = (opts.model ?? (same ? existing.model : '')) || this.configFor(reviewer).defaultModel;
+    const effort = opts.effort ?? (same && existing.model === model ? existing.effort : undefined);
+    const options = reviewOptions(opts);
+    if (same && !manual) {
+      options.scope ??= existing.scope;
+      options.allowWorkingTree ??= options.scope === 'auto' && existing.allowWorkingTree === true;
+      options.instructions ??= existing.instructions;
+    }
+    if (!manual && options.scope === undefined) options.scope = 'auto';
+    const error = reviewOptionError(author, { reviewer, model, effort, ...options }, manual);
+    if (error || !this.runners.has(reviewer)) throw new ChatReviewError(error ?? 'Unsupported reviewer agent.', 400);
+    return { ...options, reviewer, model, ...(effort ? { effort } : {}) };
+  }
+
+  setPreference(chatId: string, opts: { mode: ChatReviewPreferenceMode } & Partial<ChatReviewSelection>): ChatReviewPreference {
+    const agent = this.chatSummary(chatId)?.agent;
     if (!agent) throw new ChatReviewError('Unknown chat.', 404);
-    if (agent !== 'codex') {
-      throw new ChatReviewError('Second opinion review is currently supported only in Codex Chat.', 400);
-    }
-    if (opts.mode !== 'off' && opts.mode !== 'auto') {
-      throw new ChatReviewError('Invalid review mode.', 400);
-    }
-    if (opts.reviewer !== undefined && opts.reviewer !== this.runner.reviewer) {
-      throw new ChatReviewError('Unsupported reviewer agent.', 400);
-    }
+    if (opts.mode !== 'off' && opts.mode !== 'auto') throw new ChatReviewError('Invalid review mode.', 400);
     const existing = this.getPreference(chatId);
-    const model = opts.model !== undefined ? opts.model.trim() : existing.model;
-    if (model && !isValidClaudeModel(model)) {
-      throw new ChatReviewError('Invalid Claude review model.', 400);
-    }
-    const resolvedModel = model || this.runner.defaultModel;
+    const choice = this.selection(agent, opts, existing);
+    if (opts.mode === 'off') choice.allowWorkingTree = false;
     const updatedAt = now();
     this.db.prepare(`
-      INSERT INTO chat_review_preferences (chat_id, mode, reviewer, model, updated_at)
-      VALUES (?, ?, ?, ?, ?)
-      ON CONFLICT(chat_id) DO UPDATE SET
-        mode = excluded.mode,
-        reviewer = excluded.reviewer,
-        model = excluded.model,
-        updated_at = excluded.updated_at
-    `).run(chatId, opts.mode, this.runner.reviewer, resolvedModel, updatedAt);
+      INSERT INTO chat_review_preferences (chat_id, mode, reviewer, model, effort, options, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(chat_id) DO UPDATE SET mode = excluded.mode, reviewer = excluded.reviewer,
+        model = excluded.model, effort = excluded.effort, options = excluded.options, updated_at = excluded.updated_at
+    `).run(chatId, opts.mode, choice.reviewer, choice.model, choice.effort ?? null, JSON.stringify(reviewOptions(choice)), updatedAt);
 
-    if (opts.mode === 'off') {
-      this.cancelOutstandingForChat(chatId, 'revoked', 'Review was turned off for this chat.');
+    if (opts.mode === 'off' || choice.reviewer !== existing.reviewer || (existing.allowWorkingTree && !choice.allowWorkingTree)) {
+      this.cancelOutstandingForChat(chatId, 'revoked', opts.mode === 'off'
+        ? 'Review was turned off for this chat.' : 'Review permission changed.');
     }
-
-    return {
-      chatId,
-      mode: opts.mode,
-      reviewer: this.runner.reviewer,
-      model: resolvedModel,
-      updatedAt,
-    };
+    return { chatId, mode: opts.mode, ...choice, updatedAt };
   }
 
   private hydrateRow(row: ReviewRow): ChatReviewRecord {
@@ -292,11 +299,13 @@ export class ChatReviewService implements ChatReviewHooks {
       return { ...f, excerptExpired: true };
     });
     return {
+      ...JSON.parse(row.options) as ChatReviewOptions,
       id: row.id,
       chatId: row.chat_id,
       turnId: row.turn_id,
       reviewer: row.reviewer as ChatAgent,
       model: row.model,
+      ...(row.effort ? { effort: row.effort } : {}),
       status: row.status as ChatReviewStatus,
       ...(row.reason_code ? { reasonCode: row.reason_code as ChatReviewReasonCode } : {}),
       ...(row.reason ? { reason: row.reason } : {}),
@@ -319,12 +328,12 @@ export class ChatReviewService implements ChatReviewHooks {
         'SELECT * FROM chat_reviews WHERE chat_id = ? ORDER BY created_at ASC, rowid ASC',
       )
       .all(chatId);
+    const preference = this.getPreference(chatId);
     return {
-      preference: this.getPreference(chatId),
+      preference,
       reviews: rows.map(r => this.hydrateRow(r)),
-      available: this.runner.available,
-      ...(this.runner.unavailableReason ? { unavailableReason: this.runner.unavailableReason } : {}),
-      defaultModel: this.runner.defaultModel,
+      ...this.configFor(preference.reviewer),
+      reviewers: this.getConfig().reviewers,
     };
   }
 
@@ -332,48 +341,27 @@ export class ChatReviewService implements ChatReviewHooks {
   prepareTurn(launch: ChatReviewTurnLaunch): { enabled: boolean; signal: AbortSignal } | null {
     if (this.closed) return null;
     if (!launch.isLocalDirectSend) return null;
-    if (launch.chat.agent !== 'codex') return null;
-
-    // Never inherit consent on fork or handoff unless the user explicitly passed a local review choice.
-    const pref = launch.action === 'create'
-      ? { mode: 'off' as const, reviewer: this.runner.reviewer, model: this.runner.defaultModel }
-      : this.getPreference(launch.chat.id);
-
-    let enabled = false;
-    let isOneTurn = false;
-    let model = pref.model || this.runner.defaultModel;
-
-    if (launch.intent) {
-      enabled = true;
-      isOneTurn = launch.intent.mode === 'next-turn';
-      if (launch.intent.model?.trim()) model = launch.intent.model.trim();
-      if (launch.intent.mode === 'auto') {
-        const updatedAt = now();
-        // On create, the chat row isn't inserted until publish('working'), so defer pref persistence until after chat exists
-        // or store for existing chat now. We handle create persistence cleanly in beforePublishSuccess / via pendingTurns.
-        if (launch.action === 'send' && this.chatExists(launch.chat.id)) {
-          this.db.prepare(`
-            INSERT INTO chat_review_preferences (chat_id, mode, reviewer, model, updated_at)
-            VALUES (?, 'auto', ?, ?, ?)
-            ON CONFLICT(chat_id) DO UPDATE SET mode = 'auto', reviewer = excluded.reviewer, model = excluded.model, updated_at = excluded.updated_at
-          `).run(launch.chat.id, this.runner.reviewer, model, updatedAt);
-        }
-      }
-    } else if (pref.mode === 'auto') {
-      enabled = true;
-      isOneTurn = false;
+    // A new chat never inherits consent. An explicit one-turn choice never changes auto-review.
+    const pref = launch.action === 'create' ? undefined : this.getPreference(launch.chat.id);
+    if (!launch.intent && pref?.mode !== 'auto') return null;
+    const choice = launch.intent
+      ? this.selection(launch.chat.agent, launch.intent)
+      : this.selection(launch.chat.agent, {}, pref);
+    if (launch.intent?.mode === 'auto' && pref) {
+      this.setPreference(launch.chat.id, {
+        mode: 'auto',
+        ...choice,
+        effort: choice.effort ?? '',
+        instructions: choice.instructions ?? '',
+      });
     }
-
-    if (!enabled) return null;
-
     const capture = new AbortController();
     this.pendingTurns.set(this.turnKey(launch.chat.id, launch.turnId), {
       capture,
       chatId: launch.chat.id,
       turnId: launch.turnId,
-      reviewer: this.runner.reviewer,
-      model,
-      isOneTurn,
+      ...choice,
+      isOneTurn: launch.intent?.mode === 'next-turn',
     });
     return { enabled: true, signal: capture.signal };
   }
@@ -386,15 +374,10 @@ export class ChatReviewService implements ChatReviewHooks {
   private persistAutoPrefIfNeeded(selection: PendingTurnSelection): void {
     if (selection.isOneTurn) return;
     if (!this.chatExists(selection.chatId)) return;
-    const existing = this.db
-      .prepare<[string], PrefRow>('SELECT * FROM chat_review_preferences WHERE chat_id = ?')
-      .get(selection.chatId);
-    if (!existing) {
-      this.db.prepare(`
-        INSERT OR IGNORE INTO chat_review_preferences (chat_id, mode, reviewer, model, updated_at)
-        VALUES (?, 'auto', ?, ?, ?)
-      `).run(selection.chatId, selection.reviewer, selection.model, now());
-    }
+    this.db.prepare(`
+      INSERT OR IGNORE INTO chat_review_preferences (chat_id, mode, reviewer, model, effort, options, updated_at)
+      VALUES (?, 'auto', ?, ?, ?, ?, ?)
+    `).run(selection.chatId, selection.reviewer, selection.model, selection.effort ?? null, JSON.stringify(reviewOptions(selection)), now());
   }
 
   /**
@@ -413,10 +396,9 @@ export class ChatReviewService implements ChatReviewHooks {
     // Check revocation again before reserving/dispatching (for automatic mode).
     if (!selection.isOneTurn) {
       const latestPref = this.getPreference(chat.id);
-      if (latestPref.mode === 'off') {
+      if (latestPref.mode === 'off' || latestPref.reviewer !== selection.reviewer) {
         return undefined;
       }
-      selection.model = latestPref.model || selection.model;
     }
 
     // Empty turn with no applied patches: skip silently without creating noise.
@@ -424,87 +406,65 @@ export class ChatReviewService implements ChatReviewHooks {
       return undefined;
     }
 
+    const fallback = !result.ok && (result.reasonCode === 'limit_files' || result.reasonCode === 'limit_bytes')
+      && selection.scope === 'auto' && selection.allowWorkingTree === true;
+    return this.reserve(chat, turnId, selection, selection.isOneTurn, fallback ? undefined : result);
+  }
+
+  startManual(chatId: string, request: ManualReviewRequest): ChatReviewRecord {
+    if (this.closed) throw new ChatReviewError('Review service closed.');
+    const chat = this.chatSummary(chatId);
+    if (!chat) throw new ChatReviewError('Unknown chat.', 404);
+    if (!request || typeof request.requestId !== 'string' || !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(request.requestId) ||
+        typeof request.turnId !== 'string' || typeof request.reviewer !== 'string' || typeof request.model !== 'string') {
+      throw new ChatReviewError('Invalid review request.', 400);
+    }
+    const error = reviewOptionError(chat.agent, request, true);
+    if (error) throw new ChatReviewError(error, 400);
+    if (chat.turnId !== request.turnId || ['working', 'approval', 'stopping'].includes(chat.status) ||
+        !this.db.prepare('SELECT 1 FROM chat_turns WHERE chat_id = ? AND id = ?').get(chatId, request.turnId)) {
+      throw new ChatReviewError('Wait for the current turn to finish and refresh the chat.');
+    }
+    const choice = this.selection(chat.agent, request, undefined, true);
+    const id = this.reserve(chat, chat.turnId, choice, true, undefined, request.requestId);
+    if (id) this.pump();
+    const row = this.db.prepare<[string, string, string], ReviewRow>(
+      'SELECT * FROM chat_reviews WHERE manual = 1 AND id = ? AND chat_id = ? AND turn_id = ?',
+    ).get(request.requestId, chatId, chat.turnId);
+    if (!row) throw new ChatReviewError('Unable to start this review.');
+    return this.hydrateRow(row);
+  }
+
+  private reserve(chat: ChatSummary, turnId: string, selection: ChatReviewSelection, isOneTurn: boolean,
+    result?: ReviewEvidenceResult, requestId?: string): string | undefined {
     const timestamp = now();
-    const id = randomUUID();
-
-    if (!result.ok) {
-      this.db.prepare(`
-        INSERT OR IGNORE INTO chat_reviews (
-          id, chat_id, turn_id, reviewer, model, status, reason_code, reason,
-          file_count, patch_count, findings, created_at, updated_at, completed_at
-        ) VALUES (?, ?, ?, ?, ?, 'skipped', ?, ?, 0, 0, '[]', ?, ?, ?)
-      `).run(id, chat.id, turnId, selection.reviewer, selection.model, result.reasonCode, result.reason, timestamp, timestamp, timestamp);
-      return undefined;
-    }
-
-    const { evidence } = result;
-    if (!this.runner.available) {
-      this.db.prepare(`
-        INSERT OR IGNORE INTO chat_reviews (
-          id, chat_id, turn_id, reviewer, model, status, reason_code, reason,
-          input_digest, file_count, patch_count, findings, created_at, updated_at, completed_at
-        ) VALUES (?, ?, ?, ?, ?, 'failed', 'reviewer_unavailable', ?, ?, ?, ?, '[]', ?, ?, ?)
-      `).run(
-        id,
-        chat.id,
-        turnId,
-        selection.reviewer,
-        selection.model,
-        this.runner.unavailableReason ?? 'Claude Code is unavailable.',
-        evidence.digest,
-        evidence.fileCount,
-        evidence.patchCount,
-        timestamp,
-        timestamp,
-        timestamp,
-      );
-      return undefined;
-    }
-
-    // Bound total pending queue to REVIEW_MAX_QUEUED.
-    if (this.activeControllers.size >= REVIEW_MAX_CONCURRENT && this.queue.length >= this.maxQueued) {
-      this.db.prepare(`
-        INSERT OR IGNORE INTO chat_reviews (
-          id, chat_id, turn_id, reviewer, model, status, reason_code, reason,
-          input_digest, file_count, patch_count, findings, created_at, updated_at, completed_at
-        ) VALUES (?, ?, ?, ?, ?, 'skipped', 'queue_full', ?, ?, ?, ?, '[]', ?, ?, ?)
-      `).run(
-        id,
-        chat.id,
-        turnId,
-        selection.reviewer,
-        selection.model,
-        'Skipped review because the review queue is full.',
-        evidence.digest,
-        evidence.fileCount,
-        evidence.patchCount,
-        timestamp,
-        timestamp,
-        timestamp,
-      );
-      return undefined;
-    }
-
+    const id = requestId ?? randomUUID();
+    const runner = this.runners.get(selection.reviewer);
+    const evidence = result?.ok ? result.evidence : undefined;
+    const scope = result ? 'turn' : selection.scope === 'auto' ? 'working-tree' : selection.scope;
+    const source: ProjectSource | undefined = scope && scope !== 'turn'
+      ? { scope, cwd: chat.cwd, target: selection.target } : undefined;
+    const options = { scope, target: selection.target, fallback: !!source && !requestId };
+    const full = this.activeControllers.size >= REVIEW_MAX_CONCURRENT && this.queue.length >= this.maxQueued;
+    const terminal = result && !result.ok
+      ? { status: 'skipped', code: result.reasonCode, reason: result.reason }
+      : !runner?.available
+        ? { status: 'failed', code: 'reviewer_unavailable', reason: runner?.unavailableReason ?? 'Reviewer is unavailable.' }
+        : full ? { status: 'skipped', code: 'queue_full', reason: 'Skipped review because the review queue is full.' } : undefined;
     const inserted = this.db.prepare(`
       INSERT OR IGNORE INTO chat_reviews (
-        id, chat_id, turn_id, reviewer, model, status, input_digest,
-        file_count, patch_count, findings, created_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, 'queued', ?, ?, ?, '[]', ?, ?)
+        id, chat_id, turn_id, reviewer, model, effort, status, reason_code, reason, input_digest,
+        file_count, patch_count, findings, created_at, updated_at, completed_at, manual, options
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '[]', ?, ?, ?, ?, ?)
     `).run(
-      id,
-      chat.id,
-      turnId,
-      selection.reviewer,
-      selection.model,
-      evidence.digest,
-      evidence.fileCount,
-      evidence.patchCount,
-      timestamp,
-      timestamp,
+      id, chat.id, turnId, selection.reviewer, selection.model, selection.effort ?? null,
+      terminal?.status ?? 'queued', terminal?.code ?? null, terminal?.reason ?? null,
+      evidence?.digest ?? null, evidence?.fileCount ?? 0, evidence?.patchCount ?? 0,
+      timestamp, timestamp, terminal ? timestamp : null, requestId ? 1 : 0, JSON.stringify(options),
     );
-
+    if (terminal || (!evidence && !source)) return undefined;
     if (inserted.changes === 0) {
-      // Unique (chat_id, turn_id, reviewer) already exists: never start a second call.
+      // A repeated automatic trigger or manual request ID cannot start another call.
       return undefined;
     }
 
@@ -514,14 +474,16 @@ export class ChatReviewService implements ChatReviewHooks {
       turnId,
       reviewer: selection.reviewer,
       model: selection.model,
-      isOneTurn: selection.isOneTurn,
-      evidence,
+      effort: selection.effort,
+      isOneTurn,
+      instructions: selection.instructions,
+      source, evidence,
     });
     return id;
   }
 
   /** Dispatches the reserved job AFTER turn publication, without awaiting inference. */
-  afterPublishSuccess(jobId: string, _evidence: FrozenReviewEvidence): void {
+  afterPublishSuccess(jobId: string): void {
     if (this.closed) return;
     const queued = this.queue.find(j => j.jobId === jobId);
     if (!queued) return;
@@ -550,7 +512,7 @@ export class ChatReviewService implements ChatReviewHooks {
     // Re-check revocation before dispatch for automatic mode.
     if (!job.isOneTurn) {
       const pref = this.getPreference(job.chatId);
-      if (pref.mode === 'off') {
+      if (pref.mode === 'off' || pref.reviewer !== job.reviewer || (job.source && !pref.allowWorkingTree)) {
         this.markTerminal(job.jobId, 'cancelled', {
           reasonCode: 'revoked',
           reason: 'Review was turned off before starting.',
@@ -577,7 +539,7 @@ export class ChatReviewService implements ChatReviewHooks {
     const timer = setTimeout(() => {
       active.timedOut = true;
       controller.abort();
-    }, this.timeoutMs);
+    }, job.source && this.timeoutMs === REVIEW_TIMEOUT_MS ? 300_000 : this.timeoutMs);
     timer.unref?.();
 
     void this.executeJob(job, active, timer);
@@ -590,39 +552,70 @@ export class ChatReviewService implements ChatReviewHooks {
   ): Promise<void> {
     const startedMs = this.nowMs();
     try {
-      const result = await this.runner.run({
-        evidence: job.evidence,
-        model: job.model,
-        signal: active.controller.signal,
-      });
-      clearTimeout(timer);
-      const elapsedMs = Math.max(0, result.durationMs || (this.nowMs() - startedMs));
-
-      // Ignore late results if cancelled or no longer running.
-      if (this.closed || active.controller.signal.aborted) {
-        if (active.timedOut) {
-          this.markTerminal(job.jobId, 'failed', {
-            reasonCode: 'timeout',
-            reason: 'Claude review timed out after 90 seconds.',
-            durationMs: elapsedMs,
-          });
+      const signal = active.controller.signal;
+      let evidence = job.evidence;
+      if (job.source) {
+        const current = () => {
+          const chat = this.chatSummary(job.chatId);
+          return chat?.turnId === job.turnId && chat.cwd === job.source?.cwd;
+        };
+        const snapshot = current() ? await captureProjectReview(job.chatId, job.turnId, job.source, signal) : undefined;
+        signal.throwIfAborted();
+        if (this.closed) return;
+        if (!snapshot || !current()) {
+          this.markTerminal(job.jobId, 'skipped', { reasonCode: 'revoked', reason: 'The chat changed before capture finished. Retry the review.' });
+          return;
         }
+        if (!snapshot.ok) {
+          this.markTerminal(job.jobId, 'skipped', snapshot);
+          return;
+        }
+        evidence = snapshot.evidence;
+        const readContext = evidence.readContext;
+        if (readContext && job.source.scope === 'working-tree') {
+          evidence = { ...evidence, readContext: async files => {
+            if (!current()) return '[]';
+            const text = await readContext(files);
+            return current() ? text : '[]';
+          } };
+        }
+        this.db.prepare("UPDATE chat_reviews SET input_digest = ?, file_count = ?, patch_count = ? WHERE id = ? AND status = 'running'")
+          .run(evidence.digest, evidence.fileCount, evidence.patchCount, job.jobId);
+      }
+      if (!evidence) throw new Error('Missing review input.');
+      let batches;
+      try { batches = reviewBatches(evidence); }
+      catch {
+        this.markTerminal(job.jobId, 'skipped', { reasonCode: 'limit_bytes', reason: 'A single line exceeds the review batch size.' });
         return;
       }
-
-      const validated = validateReviewOutput(result.rawOutput, job.evidence);
-      if (!validated.ok) {
-        this.markTerminal(job.jobId, 'failed', {
-          reasonCode: validated.reasonCode,
-          reason: validated.reason,
-          durationMs: elapsedMs,
-          costUsd: result.costUsd,
-          model: result.model,
+      const findings: ValidatedReviewFinding[] = [];
+      let costUsd: number | null = 0;
+      let model = job.model;
+      let durationMs = 0;
+      for (const batch of batches) {
+        signal.throwIfAborted();
+        const result = await this.runners.get(job.reviewer)!.run({
+          evidence: batch, model: job.model, effort: job.effort, signal,
+          scope: job.source?.scope ?? 'turn', target: job.source?.target, instructions: job.instructions,
         });
-        return;
+        signal.throwIfAborted();
+        if (this.closed) return;
+        costUsd = costUsd === null || result.costUsd === null ? null : costUsd + result.costUsd;
+        durationMs += result.durationMs;
+        model = result.model || model;
+        const validated = validateReviewOutput(result.rawOutput, batch);
+        if (!validated.ok) {
+          this.markTerminal(job.jobId, 'failed', { ...validated, durationMs, costUsd, model });
+          return;
+        }
+        findings.push(...validated.findings);
       }
-
-      const storedFindings = validated.findings.map(v => v.finding);
+      const rank = { high: 0, medium: 1, low: 2 };
+      findings.sort((a, b) => rank[a.finding.severity] - rank[b.finding.severity]);
+      const retained = findings.filter(({ finding: f }, index) => findings.findIndex(({ finding: other }) =>
+        f.path === other.path && f.title.toLowerCase() === other.title.toLowerCase()) === index).slice(0, MAX_REVIEW_FINDINGS);
+      const storedFindings = retained.map(v => v.finding);
       const completedAt = now();
       const updated = this.db.prepare(`
         UPDATE chat_reviews
@@ -635,9 +628,9 @@ export class ChatReviewService implements ChatReviewHooks {
             completed_at = ?
         WHERE id = ? AND status = 'running'
       `).run(
-        result.model || job.model,
-        elapsedMs,
-        result.costUsd,
+        model,
+        durationMs || Math.max(0, this.nowMs() - startedMs),
+        costUsd,
         JSON.stringify(storedFindings),
         completedAt,
         completedAt,
@@ -645,7 +638,7 @@ export class ChatReviewService implements ChatReviewHooks {
       );
 
       if (updated.changes > 0) {
-        for (const item of validated.findings) {
+        for (const item of retained) {
           this.storeExcerpt(job.chatId, job.jobId, item.finding.id, item.excerpt, item.highlightLine);
         }
       }

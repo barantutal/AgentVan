@@ -377,6 +377,41 @@ const MIGRATIONS: (string | ((db: DB) => void))[] = [
     turn_id TEXT PRIMARY KEY REFERENCES chat_turns(id) ON DELETE CASCADE,
     digest TEXT NOT NULL
   );`,
+  db => {
+    for (const table of ['chat_review_preferences', 'chat_reviews']) {
+      if (!db.prepare("SELECT 1 FROM pragma_table_info(?) WHERE name = 'effort'").get(table)) {
+        db.exec(`ALTER TABLE ${table} ADD COLUMN effort TEXT`);
+      }
+    }
+  },
+  // ACP providers can keep their own transcripts. Exclude these IDs even after chat deletion.
+  `CREATE TABLE IF NOT EXISTS chat_review_sessions (session_id TEXT PRIMARY KEY);`,
+  db => {
+    if (!db.prepare("SELECT 1 FROM pragma_table_info('chat_review_preferences') WHERE name = 'options'").get()) {
+      db.exec("ALTER TABLE chat_review_preferences ADD COLUMN options TEXT NOT NULL DEFAULT '{}'");
+    }
+    // Keep automatic turn dispatch unique while allowing independent manual reviews.
+    if (!db.prepare("SELECT 1 FROM pragma_table_info('chat_reviews') WHERE name = 'manual'").get()) {
+      db.exec(`
+        ALTER TABLE chat_reviews RENAME TO chat_reviews_old;
+        CREATE TABLE chat_reviews (
+          id TEXT PRIMARY KEY, chat_id TEXT NOT NULL REFERENCES chats(id) ON DELETE CASCADE,
+          turn_id TEXT NOT NULL, reviewer TEXT NOT NULL, model TEXT NOT NULL, status TEXT NOT NULL,
+          reason_code TEXT, reason TEXT, input_digest TEXT, file_count INTEGER NOT NULL DEFAULT 0,
+          patch_count INTEGER NOT NULL DEFAULT 0, duration_ms INTEGER, cost_usd REAL,
+          findings TEXT NOT NULL DEFAULT '[]', created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+          completed_at TEXT, effort TEXT, manual INTEGER NOT NULL DEFAULT 0, options TEXT NOT NULL DEFAULT '{}'
+        );
+        INSERT INTO chat_reviews
+          SELECT id, chat_id, turn_id, reviewer, model, status, reason_code, reason, input_digest,
+            file_count, patch_count, duration_ms, cost_usd, findings, created_at, updated_at, completed_at, effort, 0, '{}'
+          FROM chat_reviews_old;
+        DROP TABLE chat_reviews_old;
+        CREATE INDEX chat_reviews_chat ON chat_reviews (chat_id, created_at);
+        CREATE UNIQUE INDEX chat_reviews_automatic ON chat_reviews (chat_id, turn_id, reviewer) WHERE manual = 0;
+      `);
+    }
+  },
 ];
 
 // Only index fields visible on the summary card. A damaged cache entry must not prevent startup.

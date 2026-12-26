@@ -77,6 +77,9 @@ test('Codex add/delete payloads contain literal file contents, even for blank an
     assert.ok(entries.every(l => l.prefix === (kind === 'add' ? '+' : '-')));
     assert.equal(kind === 'add' ? entries[3]!.newLine : entries[3]!.oldLine, 4);
     assert.equal(parseCodexPatch('const token = "abcdefgh";', kind).ok, false);
+    const empty = parseCodexPatch('', kind);
+    assert.ok(empty.ok);
+    assert.deepEqual([...empty.linesById.values()].map(l => l.content), ['']);
   }
 });
 

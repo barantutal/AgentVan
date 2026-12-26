@@ -9,7 +9,7 @@ import {
   type SummaryProvider,
   type TranscriptItem,
 } from '@agentvan/shared';
-import { parseTurn } from './orchestration/providers.ts';
+import { codexReviewArgs, parseTurn } from './orchestration/providers.ts';
 import { cleanEnv } from './util.ts';
 
 // Session summarization. Design: docs/04-session-summary.md.
@@ -360,7 +360,7 @@ export function buildSchemaPrompt(system: string, schema: object, prompt: string
 function runProcess(
   bin: string,
   args: string[],
-  opts: { cwd: string; env?: NodeJS.ProcessEnv; input: string; signal?: AbortSignal; label: string },
+  opts: { cwd: string; env?: NodeJS.ProcessEnv; input: string; signal?: AbortSignal; label: string; timeoutMs?: number },
 ): Promise<{ stdout: string; stderr: string; code: number | null }> {
   return new Promise((resolve, reject) => {
     const child = spawn(bin, args, {
@@ -381,7 +381,7 @@ function runProcess(
     const timer = setTimeout(() => {
       child.kill('SIGKILL');
       finish(() => reject(new SummarizerError('The model call timed out.')));
-    }, TIMEOUT_MS);
+    }, opts.timeoutMs ?? TIMEOUT_MS);
     const onAbort = () => {
       child.kill('SIGKILL');
       finish(() => reject(new SummarizerError('The model call was cancelled.')));
@@ -445,6 +445,7 @@ export class ClaudeCliRunner implements LlmRunner {
       '--json-schema',
       JSON.stringify(schema),
     ];
+    if (this.options.strictOutput) args.push('--settings', '{"disableAllHooks":true}');
     if (effort) args.push('--effort', effort);
 
     const { stdout, stderr, code } = await runProcess(this.bin, args, {
@@ -452,6 +453,7 @@ export class ClaudeCliRunner implements LlmRunner {
       input: prompt,
       signal,
       label: 'claude',
+      timeoutMs: this.options.strictOutput && signal ? 310_000 : TIMEOUT_MS,
     });
 
     let parsed: { is_error?: boolean; result?: unknown; structured_output?: unknown; total_cost_usd?: number };
@@ -488,6 +490,7 @@ export class CodexCliRunner implements LlmRunner {
     private readonly bin: string,
     readonly model: string,
     private readonly cwd: string,
+    private readonly options: { review?: boolean } = {},
   ) {
     fs.mkdirSync(cwd, { recursive: true });
   }
@@ -500,11 +503,12 @@ export class CodexCliRunner implements LlmRunner {
     args.push('-');
 
     const fullPrompt = buildSchemaPrompt(system, schema, prompt);
-    const { stdout, stderr, code } = await runProcess(this.bin, args, {
+    const { stdout, stderr, code } = await runProcess(this.bin, this.options.review ? codexReviewArgs(resolvedModel, effort) : args, {
       cwd: this.cwd,
       input: fullPrompt,
       signal,
       label: 'codex',
+      timeoutMs: this.options.review && signal ? 310_000 : TIMEOUT_MS,
     });
 
     let parsed;
@@ -516,7 +520,9 @@ export class CodexCliRunner implements LlmRunner {
         `codex produced unexpected output (code ${code}): ${err instanceof Error ? err.message : detail}`,
       );
     }
-    const content = extractJsonObject(parsed.text);
+    if (this.options.review && code !== 0) throw new SummarizerError('Codex CLI did not exit successfully.');
+    if (this.options.review && parsed.usedTools) throw new SummarizerError('Codex review reported unexpected tool use.');
+    const content = this.options.review ? JSON.parse(parsed.text) : extractJsonObject(parsed.text);
     if (content === undefined) throw new SummarizerError('Codex did not return valid JSON.');
     return { content, costUsd: parsed.reportedUsd };
   }

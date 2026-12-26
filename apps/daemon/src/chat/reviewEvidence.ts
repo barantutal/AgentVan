@@ -60,6 +60,7 @@ export interface FrozenReviewEvidence {
   readonly fileCount: number;
   readonly patchCount: number;
   readonly patches: readonly ReviewPatch[];
+  readContext?(files: string[]): Promise<string>;
   resolveAnchor(patchId: string, lineId: string): ResolvedReviewAnchor | null;
 }
 
@@ -133,7 +134,8 @@ export function parseCodexPatch(
   if (!['add', 'update', 'delete'].includes(kind)) {
     return { ok: false, reasonCode: 'unsupported_patch', reason: 'Skipped review because the patch operation is unsupported.' };
   }
-  if (typeof rawDiff !== 'string' || !rawDiff.trim()) {
+  // Add and delete carry literal file bodies, so an empty file such as __init__.py is valid.
+  if (typeof rawDiff !== 'string' || (kind === 'update' && !rawDiff.trim())) {
     return { ok: false, reasonCode: 'unsupported_patch', reason: 'Skipped review because an applied patch was empty.' };
   }
   if (UNSAFE_TEXT.test(rawDiff)) {
@@ -492,4 +494,61 @@ export class ReviewEvidenceCollector {
     };
     return { ok: true, evidence };
   }
+}
+
+/** Split large project comparisons at line boundaries without renumbering citations. */
+export function reviewBatches(evidence: FrozenReviewEvidence, limit = 192 * 1024): FrozenReviewEvidence[] {
+  if (evidence.byteLength <= limit) return [evidence];
+  const batches: FrozenReviewEvidence[] = [];
+  let lines: string[] = [];
+  let keys = new Set<string>();
+  let size = 0;
+  function flush() {
+    if (!keys.size) return;
+    const serialized = lines.join('\n');
+    const visible = keys;
+    batches.push({
+      ...evidence, serialized, byteLength: Buffer.byteLength(serialized),
+      resolveAnchor: (patchId, lineId) => visible.has(patchId + ':' + lineId)
+        ? evidence.resolveAnchor(patchId, lineId) : null,
+    });
+    lines = [];
+    keys = new Set();
+    size = 0;
+  }
+  function append(line: string) {
+    lines.push(line);
+    size += Buffer.byteLength(line) + 1;
+  }
+  for (const patch of evidence.patches) {
+    const block = serializePatch(patch);
+    if (size + Buffer.byteLength(block) + 2 > limit) flush();
+    const [header, ...body] = block.split('\n');
+    if (lines.length) append('');
+    append(header!);
+    let hunk = '';
+    let pendingHeader = false;
+    for (const line of body) {
+      if (line.startsWith('@@')) {
+        hunk = line;
+        pendingHeader = true;
+        continue;
+      }
+      const id = /^\[(L\d+)[\] ]/.exec(line)?.[1];
+      if (!id || Buffer.byteLength(line) + Buffer.byteLength(header!) + Buffer.byteLength(hunk) + 3 > limit) {
+        throw new Error('Review line too large.');
+      }
+      if (size + Buffer.byteLength(line) + (pendingHeader ? Buffer.byteLength(hunk) + 1 : 0) + 1 > limit) {
+        flush();
+        append(header!);
+        pendingHeader = true;
+      }
+      if (pendingHeader) append(hunk);
+      pendingHeader = false;
+      append(line);
+      keys.add(patch.patchId + ':' + id);
+    }
+  }
+  flush();
+  return batches;
 }

@@ -6,7 +6,9 @@ import {
   findingLocation,
   hasActiveReviews,
   REVIEW_CLEAN_LABEL,
-  REVIEW_DISCLOSURE,
+  projectDisclosure,
+  scopeName,
+  reviewDisclosure,
   REVIEW_SCOPE_NOTE,
   reviewHeaderSummary,
   reviewModeBadge,
@@ -27,8 +29,8 @@ const uploadFinding = {
 };
 
 test('review copy, location and header summaries match specification', () => {
-  assert.match(REVIEW_DISCLOSURE, /applied patches.*context lines.*relative file names/i);
-  assert.match(REVIEW_DISCLOSURE, /no chat history.*cannot edit/i);
+  assert.match(reviewDisclosure('codex'), /applied patches.*context lines.*relative file names/i);
+  assert.match(reviewDisclosure('codex'), /no chat history.*cannot edit/i);
   assert.match(REVIEW_SCOPE_NOTE, /Shell edits|external tools/i);
   assert.equal(REVIEW_CLEAN_LABEL, 'No issues found in the reviewed patches');
 
@@ -55,6 +57,9 @@ test('review copy, location and header summaries match specification', () => {
     createdAt: '',
     updatedAt: '',
   };
+  assert.match(reviewDisclosure('antigravity'), /Antigravity.*may save/);
+  assert.equal(reviewHeaderSummary({ ...base, reviewer: 'codex' }), 'Codex is reviewing 2 files');
+  assert.equal(reviewHeaderSummary({ ...base, reviewer: 'gemini', status: 'completed' }), 'Gemini · 2 files reviewed');
   assert.equal(reviewHeaderSummary(base), 'Claude is reviewing 2 files');
   assert.equal(
     reviewHeaderSummary({ ...base, status: 'completed', findings: [uploadFinding] }),
@@ -64,6 +69,19 @@ test('review copy, location and header summaries match specification', () => {
     reviewHeaderSummary({ ...base, status: 'completed', findings: [] }),
     'Claude Code · 2 files reviewed',
   );
+});
+
+test('scope labels distinguish broader access and explain what each comparison shares', () => {
+  assert.equal(scopeName({}), 'This turn');
+  assert.equal(scopeName({ scope: 'working-tree', fallback: true }), 'Auto → Working tree');
+  assert.equal(scopeName({ scope: 'working-tree' }), 'Working tree');
+  assert.equal(scopeName({ scope: 'branch', target: 'origin/main' }), 'Branch vs origin/main');
+  assert.equal(scopeName({ scope: 'pr', target: '12' }), 'Pull request #12');
+  assert.match(projectDisclosure('codex', 'working-tree'), /other work.*untracked files.*Codex.*tracked source/);
+  assert.match(projectDisclosure('gemini', 'branch'), /common ancestor.*Gemini.*multiple calls/);
+  assert.match(projectDisclosure('claude-code', 'pr'), /PR diff via gh.*Claude Code/);
+  assert.doesNotMatch(projectDisclosure('claude-code', 'pr'), /tracked source/);
+  assert.match(reviewHeaderSummary({ reviewer: 'codex', status: 'running', fileCount: 0 }), /Preparing comparison/);
 });
 
 test('appendFindingsToDraft preserves existing text, quotes feedback and enforces draft length', () => {

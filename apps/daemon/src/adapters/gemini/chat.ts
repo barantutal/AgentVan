@@ -34,17 +34,38 @@ decision = "allow"
 priority = 995
 `;
 
-export function ensureGeminiReadOnlyPolicy(settingsDir?: string): string {
+/**
+ * Deny-all Gemini CLI policy for isolated Second opinion reviews.
+ * Blocks every tool—including file reads and directory listing—before execution.
+ */
+export const GEMINI_NO_TOOLS_POLICY_TOML = `# Managed by AgentVan for tool-less Gemini reviews.
+# Blocks all tools, including file reads, searches, edits, commands, web access and MCP.
+[[rule]]
+toolName = "*"
+decision = "deny"
+priority = 990
+denyMessage = "AgentVan Second opinion blocks all tools during review."
+`;
+
+function writeGeminiPolicy(fileName: string, body: string, settingsDir?: string): string {
   const dir = settingsDir ?? path.join(os.tmpdir(), 'agentvan-gemini-policy');
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-  const filePath = path.join(dir, 'gemini-chat-readonly.toml');
+  const filePath = path.join(dir, fileName);
   try {
-    if (fs.readFileSync(filePath, 'utf8') === GEMINI_READONLY_POLICY_TOML) return filePath;
+    if (fs.readFileSync(filePath, 'utf8') === body) return filePath;
   } catch {
     // file does not exist yet
   }
-  fs.writeFileSync(filePath, GEMINI_READONLY_POLICY_TOML, { mode: 0o600 });
+  fs.writeFileSync(filePath, body, { mode: 0o600 });
   return filePath;
+}
+
+export function ensureGeminiReadOnlyPolicy(settingsDir?: string): string {
+  return writeGeminiPolicy('gemini-chat-readonly.toml', GEMINI_READONLY_POLICY_TOML, settingsDir);
+}
+
+export function ensureGeminiNoToolsPolicy(settingsDir?: string): string {
+  return writeGeminiPolicy('gemini-review-notools.toml', GEMINI_NO_TOOLS_POLICY_TOML, settingsDir);
 }
 
 export function geminiChatArgs(policyPath: string): string[] {
@@ -506,6 +527,7 @@ export interface GeminiChatOptions {
   getApiKey?: (cwd?: string) => string | null;
   spawnArgs?: (policyPath: string) => string[];
   closeGraceMs?: number;
+  denyAllTools?: boolean;
 }
 
 export function geminiChat(opts: GeminiChatOptions | string): ChatProvider {
@@ -513,7 +535,9 @@ export function geminiChat(opts: GeminiChatOptions | string): ChatProvider {
   const closeGraceMs = options.closeGraceMs ?? CLOSE_GRACE_MS;
 
   return (chat, resume, text, emit, images) => {
-    const policyPath = ensureGeminiReadOnlyPolicy(options.settingsDir);
+    const policyPath = options.denyAllTools
+      ? ensureGeminiNoToolsPolicy(options.settingsDir)
+      : ensureGeminiReadOnlyPolicy(options.settingsDir);
     const args = options.spawnArgs ? options.spawnArgs(policyPath) : geminiChatArgs(policyPath);
     const apiKey = options.getApiKey?.(chat.cwd) ?? null;
     const env = geminiChatEnv(process.env, apiKey);

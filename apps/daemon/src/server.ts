@@ -1,6 +1,6 @@
 import { chatCheckouts, chatFiles, ReviewError } from './chat/changes.ts';
 import { HandoffGitError, receiveGit } from './chat/handoffGit.ts';
-import type { ChatAgent, HandoffGit } from '@agentvan/shared';
+import type { ChatAgent, HandoffGit, ManualReviewRequest, ChatReviewOptions } from '@agentvan/shared';
 import type { ActivityService } from './activity.ts';
 import { ChatError, projectDirectory, type ChatService } from './chat/service.ts';
 import { ChatReviewError, type ChatReviewService } from './chat/reviewService.ts';
@@ -495,6 +495,7 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
     reply.header('cache-control', 'no-store');
     if (!deps.chatReviews) {
       return {
+        reviewers: [],
         reviewer: 'claude-code' as const,
         available: false,
         unavailableReason: 'Second opinion reviews are unavailable.',
@@ -515,7 +516,18 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
     }
   });
 
-  app.post<{ Params: { id: string }; Body: { mode?: unknown; model?: unknown; reviewer?: unknown } | undefined }>(
+  app.post<{ Params: { id: string }; Body: ManualReviewRequest }>('/api/chats/:id/reviews', async (req, reply) => {
+    reply.header('cache-control', 'no-store');
+    if (!deps.chatReviews) return reply.code(503).send({ error: 'Chat review is unavailable.' });
+    try {
+      return deps.chatReviews.startManual(req.params.id, req.body);
+    } catch (err) {
+      if (err instanceof ChatReviewError) return reply.code(err.status).send({ error: err.message });
+      throw err;
+    }
+  });
+
+  app.post<{ Params: { id: string }; Body: ChatReviewOptions & { expectedUpdatedAt?: unknown; mode?: unknown; model?: unknown; reviewer?: unknown; effort?: unknown } }>(
     '/api/chats/:id/review-preference',
     async (req, reply) => {
       reply.header('cache-control', 'no-store');
@@ -523,17 +535,30 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
       const mode = req.body?.mode;
       const model = req.body?.model;
       const reviewer = req.body?.reviewer;
+      const effort = req.body?.effort;
+      if (effort !== undefined && typeof effort !== 'string') {
+        return reply.code(400).send({ error: 'Invalid review effort.' });
+      }
+      // A stale settings dialog must not restore a working-tree grant revoked in another tab.
+      if (mode !== 'off' && req.body?.expectedUpdatedAt !== undefined &&
+          req.body.expectedUpdatedAt !== (deps.chatReviews.getPreference(req.params.id).updatedAt ?? null)) {
+        return reply.code(409).send({ error: 'Review settings changed. Reopen Second opinion.' });
+      }
       if (mode === 'update-model') {
-        if (typeof model !== 'string') return reply.code(400).send({ error: 'Invalid Claude review model.' });
+        if (typeof model !== 'string') return reply.code(400).send({ error: 'Invalid review model.' });
         // A stale model picker must never grant consent after another tab revoked it.
-        if (deps.chatReviews.getPreference(req.params.id).mode !== 'auto') {
+        const current = deps.chatReviews.getPreference(req.params.id);
+        if (reviewer !== undefined && current.reviewer !== reviewer) {
+          return reply.code(409).send({ error: 'Reviewer changed. Reopen Second opinion.' });
+        }
+        if (current.mode !== 'auto') {
           return reply.code(409).send({ error: 'Auto-review is off. Enable it before changing the model.' });
         }
       } else if (mode !== 'off' && mode !== 'auto') {
         return reply.code(400).send({ error: 'Invalid review mode.' });
       }
       if (model !== undefined && typeof model !== 'string') {
-        return reply.code(400).send({ error: 'Invalid Claude review model.' });
+        return reply.code(400).send({ error: 'Invalid review model.' });
       }
       if (reviewer !== undefined && typeof reviewer !== 'string') {
         return reply.code(400).send({ error: 'Invalid reviewer agent.' });
@@ -541,7 +566,11 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
       try {
         return deps.chatReviews.setPreference(req.params.id, {
           mode: mode === 'update-model' ? 'auto' : mode,
+          scope: req.body.scope,
+          instructions: req.body.instructions,
+          allowWorkingTree: req.body.allowWorkingTree,
           ...(model !== undefined ? { model } : {}),
+          ...(effort !== undefined ? { effort } : {}),
           ...(reviewer !== undefined ? { reviewer: reviewer as ChatAgent } : {}),
         });
       } catch (err) {
