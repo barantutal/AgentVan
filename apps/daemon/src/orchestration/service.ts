@@ -648,7 +648,7 @@ export class Orchestrator {
       const identify = () => projectIdentity(fs.realpathSync(r.cwd), input.kind);
       const projectId = identify();
       const session = this.permissions.session({ runId: r.id, taskId: activityKey, projectId,
-        agent: input.kind, model: input.model ?? 'default', policyRevision: r.revision }, this.accounts, input.signal, () => identify() === projectId);
+        agent: input.kind, model: input.model ?? 'default', policyRevision: r.revision }, this.accounts, input.signal, () => identify() === projectId, path.basename(r.cwd));
       try {
         return await withAccountReads(session, assigned, input.prompt,
           () => r.activities?.[activityKey]?.attemptId,

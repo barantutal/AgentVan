@@ -13,6 +13,7 @@ type Entry = {
   resolve: (allowed: boolean) => void;
   allowed: Promise<boolean>;
   detach: () => void;
+  reviewed?: (share: boolean) => void;
 };
 
 function parameters(account: IntegrationAccount, operation: string, args: Record<string, unknown>) {
@@ -67,6 +68,7 @@ export class ReadPermissions {
     entry.detach();
     entry.controller.abort();
     entry.resolve(false);
+    entry.reviewed?.(false);
     this.db.transaction(() => {
       this.db.prepare('UPDATE task_permissions SET state=?,remaining=0 WHERE id=?').run(reason, id);
       this.event(id, reason);
@@ -85,6 +87,15 @@ export class ReadPermissions {
     if (!entry) throw new Error(stale);
     const r = entry.request;
     if (choice === 'revoke') return this.end(id, 'revoked');
+    if (r.state === 'review' && (choice === 'private' || choice === 'share')) {
+      this.check(entry);
+      if (!entry.reviewed || (choice === 'share' && !r.review?.slot)) throw new Error(stale);
+      this.event(id, choice);
+      const resolve = entry.reviewed;
+      delete entry.reviewed;
+      resolve(choice === 'share');
+      return;
+    }
     if (r.state !== 'pending') throw new Error(stale);
     if (choice === 'deny') return this.end(id, 'denied');
     if (choice !== 'once' && choice !== 'task') throw new Error('Unknown permission decision.');
@@ -131,17 +142,34 @@ export class ReadPermissions {
     return entry;
   }
 
-  session(task: TaskScope, accounts: IntegrationAccounts, signal: AbortSignal, current = () => true) {
+  session(task: TaskScope, accounts: IntegrationAccounts, signal: AbortSignal, current = () => true, project?: string) {
     const used: Entry[] = [];
+    const group = new AbortController();
+    const combined = AbortSignal.any([signal, group.signal]);
+    const invalidate = () => group.abort();
     const check = () => {
-      signal.throwIfAborted();
+      combined.throwIfAborted();
       if (!current()) throw new Error(stale);
       for (const entry of used) this.check(entry);
     };
     return {
       check,
-      signal: () => AbortSignal.any([signal, ...used.map(e => e.controller.signal)]),
-      finish: () => this.cancel(r => used.some(e => e.request.id === r.id), 'ended'),
+      signal: () => combined,
+      review: async (text: string, slot?: string) => {
+        check();
+        const entry = used.at(-1)!;
+        this.event(entry.request.id, 'review');
+        entry.request.review = { text: text.slice(0, 4000), slot };
+        entry.request.state = 'review';
+        const share = await new Promise<boolean>(resolve => { entry.reviewed = resolve; });
+        check();
+        return share && slot ? 'User-approved time slot (UTC) ' + slot : '[Private account response withheld]';
+      },
+      finish: () => {
+        for (const entry of used) entry.controller.signal.removeEventListener('abort', invalidate);
+        this.cancel(r => used.some(e => e.request.id === r.id), 'ended');
+        group.abort();
+      },
       read: async (account: IntegrationAccount, operation: string, args: Record<string, unknown>, attemptId: string) => {
         check();
         if (!attemptId || !task.taskId || !task.runId || !task.projectId || !task.agent) throw new Error(stale);
@@ -150,7 +178,9 @@ export class ReadPermissions {
           r.parameters === params && r.remaining > 0);
         if (!entry) {
           entry = this.ask({ ...task, accountId: account.id, provider: account.provider, operation, attemptId,
-            lockRevision: this.gate?.snapshot().revision ?? '' }, account.label, params, signal);
+            lockRevision: this.gate?.snapshot().revision ?? '' }, account.label, params, combined);
+          entry.controller.signal.addEventListener('abort', invalidate, { once: true });
+          entry.request.project = project;
           used.push(entry);
           if (!await entry.allowed) throw new Error(stale);
         }

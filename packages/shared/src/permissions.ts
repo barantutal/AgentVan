@@ -13,7 +13,7 @@ export interface ReadScope extends TaskScope {
   attemptId: string;
   lockRevision: string;
 }
-export type PermissionChoice = 'once' | 'task' | 'deny' | 'revoke';
+export type PermissionChoice = 'once' | 'task' | 'deny' | 'revoke' | 'private' | 'share';
 export interface PermissionRequest extends ReadScope {
   id: string;
   label: string;
@@ -21,7 +21,9 @@ export interface PermissionRequest extends ReadScope {
   expires: number;
   remaining: number;
   lastUsed: number | null;
-  state: 'pending' | 'active';
+  state: 'pending' | 'active' | 'review';
+  review?: { text: string; slot?: string };
+  project?: string;
 }
 export interface PermissionEvent extends ReadScope {
   at: number;

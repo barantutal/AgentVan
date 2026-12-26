@@ -425,6 +425,10 @@ test('two workers on the same provider cannot share calendar access', async t =>
   assert.equal(reads, 0);
   service.permissions.decide(request.id, 'once');
   assert.throws(() => service.permissions.decide(request.id, 'once'));
+  for (let i = 0; i < 250 && !service.permissions.list()[0]?.review; i++) await sleep(20);
+  assert.equal(service.permissions.list()[0]?.review?.text, 'private calendar response');
+  assert.throws(() => service.permissions.decide(request.id, 'share'));
+  service.permissions.decide(request.id, 'private');
   const reviewed = await wait(service, id, 'review');
   assert.ok(second);
   assert.equal(reads, 1);

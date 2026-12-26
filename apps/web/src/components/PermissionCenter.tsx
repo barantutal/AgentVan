@@ -1,6 +1,24 @@
 import { useEffect, useState } from 'react';
 import type { PermissionChoice, PermissionRequest, PermissionSnapshot } from '@agentvan/shared';
+import { useStore } from '../store.ts';
+import { ProjectPermissions, useProjectPermissions } from './ProjectPermissions.tsx';
 import { api } from '../api.ts';
+
+export function PermissionsSettings() {
+  const chat = useStore(s => s.active?.kind === 'chat' ? s.chats[s.active.id] : undefined);
+  const project = useProjectPermissions(chat?.cwd ?? '', chat?.agent ?? 'codex');
+  return <div className="space-y-4 text-[13px]">
+    <h3 className="font-semibold">Task permissions</h3>
+    <PermissionCenter />
+    <h3 className="border-t border-border pt-4 font-semibold">Project permissions</h3>
+    <p className="text-xs text-muted">Chat decisions are recorded in the conversation as one-time, turn or project approvals.
+      Saved rules are specific to a project and provider. They cannot authorize account reads.</p>
+    {chat && chat.agent !== 'gemini' ? <>
+      <p className="break-all text-xs">{chat.agent} · {chat.cwd}</p>
+      <ProjectPermissions key={project.key} project={project} disabled={false} />
+    </> : <p className="text-xs">Open a chat with project rules to manage its permissions here.</p>}
+  </div>;
+}
 
 function fields(r: PermissionRequest) {
   if (r.provider === 'calendar') return 'Busy start and end times, and whether results are incomplete.';
@@ -57,14 +75,20 @@ export function PermissionCenter({ runId, taskId }: { runId?: string; taskId?: s
         );
         return <article key={r.id} className="space-y-2 rounded-lg border border-border bg-panel p-3">
           <h4 role="status" className="font-semibold">{r.state === 'pending' ? 'Review account access' : 'Active access'} · {r.taskId}</h4>
-          <p>Project {r.projectId.slice(0, 10)} · Run {r.runId.slice(0, 8)} · {r.agent} · {r.model}</p>
+          <p>Project {r.project} · {r.projectId.slice(0, 10)} · Run {r.runId.slice(0, 8)} · {r.agent} · {r.model}</p>
           <p><bdi>{r.label}</bdi> · {r.provider} · {r.operation}</p>
-          <pre className="whitespace-pre-wrap rounded bg-background p-2" dir="ltr">{JSON.stringify(JSON.parse(r.parameters), null, 2)}</pre>
+          <pre className="whitespace-pre-wrap rounded bg-bg p-2" dir="ltr">{JSON.stringify(JSON.parse(r.parameters), null, 2)}</pre>
           <p>Shared with the model · {fields(r)}</p>
           <p className="text-muted">Ends with this worker or at {time(r.expires)}.
             {r.lastUsed && ' Last used ' + time(r.lastUsed) + '.'} Revoking cannot recall data already sent.</p>
+          {r.review && <div>
+            <strong>Private answer · untrusted model output</strong>
+            <p className="max-h-44 overflow-auto whitespace-pre-wrap"><bdi>{r.review.text}</bdi></p>
+            {r.review.slot && <p>Only this slot will be saved and shared with the run · {r.review.slot}</p>}
+          </div>}
           <div className="flex flex-wrap items-center gap-2">
-            {r.state === 'pending' ? <>{button('deny', 'Deny')}{button('once', 'Allow once')}
+            {r.review ? <>{button('private', 'Finish privately')}{r.review.slot && button('share', 'Share slot with run')}</> :
+             r.state === 'pending' ? <>{button('deny', 'Deny')}{button('once', 'Allow once')}
               {button('task', 'Allow up to 4 identical reads')}</> :
               <>{button('revoke', 'Revoke')} {r.remaining} reads left</>}
           </div>

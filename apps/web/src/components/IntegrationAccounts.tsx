@@ -110,6 +110,7 @@ export function IntegrationAccounts() {
       <p className="text-xs leading-snug text-muted">
         Optional read-only OAuth integrations for Orchestrator runs. AgentVan runs locally without a central server, so
         connecting Gmail, Google Calendar, or Slack uses your own OAuth client credentials (encrypted locally on disk).
+        Disconnecting cancels local permissions. Revoke OAuth access separately in Google or Slack.
       </p>
 
       {data && data.accounts.length > 0 && (

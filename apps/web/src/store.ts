@@ -73,7 +73,7 @@ export type Pane =
 
 export type AgentTabFilter = 'all' | 'active' | 'pinned' | 'hidden';
 export type TabFilter = AgentTabFilter | 'terminals';
-export type SettingsTab = 'general' | 'agents' | 'summaries' | 'integrations' | 'mobile' | 'updates';
+export type SettingsTab = 'general' | 'agents' | 'summaries' | 'integrations' | 'permissions' | 'mobile' | 'updates';
 export type RailView = 'chat' | 'sessions' | 'terminals' | 'orchestration' | 'memory';
 
 export function currentView({ active, tabFilter, selectedTabGroupId }: Pick<State, 'active' | 'tabFilter' | 'selectedTabGroupId'>): RailView {

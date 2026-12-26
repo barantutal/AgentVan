@@ -77,3 +77,42 @@ test('restart invalidates pending continuations and a failed journal blocks read
   await assert.rejects(session.read(account, 'events', args, 'new'));
   assert.equal(calls, 0);
 });
+
+test('only identical searches can reuse an approval within the same worker', async t => {
+  const { permissions, session, accounts, signal } = setup(t);
+  const gmail = { ...account, provider: 'gmail' as const };
+  const slack = { ...account, id: 'other', provider: 'slack' as const };
+  let calls = 0;
+  accounts.read = async () => { calls++; return {} as never; };
+  const query = { query: 'private search' };
+  const first = session.read(gmail, 'search', query, 'a');
+  const grant = permissions.list()[0]!.id;
+  permissions.decide(grant, 'task');
+  await first;
+  await session.read(gmail, 'search', query, 'b');
+  const body = session.read(gmail, 'get', { messageId: 'msg' }, 'c');
+  assert.equal(permissions.list()[1]!.state, 'pending');
+  permissions.decide(grant, 'revoke');
+  await assert.rejects(body);
+  assert.equal(permissions.list().length, 0);
+  for (const candidate of [slack, gmail]) {
+    const other = permissions.session({ ...task, projectId: 'another' }, accounts, signal.signal);
+    const pending = other.read(candidate, 'search', query, 'a');
+    assert.equal(permissions.list()[0]!.state, 'pending');
+    permissions.decide(permissions.list()[0]!.id, 'deny');
+    await assert.rejects(pending);
+  }
+  assert.equal(calls, 2);
+  assert.doesNotMatch(JSON.stringify(permissions.history()), /private search|msg/);
+});
+
+test('calendar handoff permits only a reviewed free slot with no raw model fields', async () => {
+  const { suggestedSlot } = await import('../integrations/agent-read.ts');
+  const slot = { start: '2027-02-05T10:00:00Z', end: '2027-02-05T11:00:00Z', notes: 'private' };
+  const text = JSON.stringify(slot);
+  const data = { busy: [], incomplete: false };
+  assert.equal(suggestedSlot(text, args, data), slot.start + ' – ' + slot.end);
+  assert.equal(suggestedSlot(text, args, { ...data, incomplete: true }), undefined);
+  assert.equal(suggestedSlot(text, args, { ...data, busy: [slot] }), undefined);
+  assert.equal(suggestedSlot(text, { ...args, timeMax: slot.start }, data), undefined);
+});

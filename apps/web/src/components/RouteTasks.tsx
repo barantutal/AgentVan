@@ -94,6 +94,8 @@ function TaskDetails({ task, select }: { task: RouteTask; select: (id: string) =
   );
 }
 
+import { PermissionCenter } from './PermissionCenter.tsx';
+
 export function RouteTasks({ run, connected }: { run: OrchestrationRunSummary; connected: boolean }) {
   const [data, setData] = useState<RouteRun>();
   const [failed, setFailed] = useState(false);
@@ -141,6 +143,7 @@ export function RouteTasks({ run, connected }: { run: OrchestrationRunSummary; c
       {failed && connected && <p role="status">Could not refresh tasks. <button className="underline" onClick={() => refresh.current()}>Retry</button></p>}
       {!current && !failed && connected && <p role="status">Loading tasks…</p>}
       {current && <>
+        {connected && <PermissionCenter key={run.id} runId={run.id} taskId={current.id} />}
         <div className="flex flex-wrap gap-x-4 gap-y-1 text-muted">
           <span>{tasks.filter(t => t.role === 'worker' && t.status === 'done').length} of {tasks.length - 1} tasks done</span>
           {data?.checks.map((value, i) => <span key={i} className={value === 'failed' ? 'text-error' : ''}>Check {i + 1} · {value}</span>)}

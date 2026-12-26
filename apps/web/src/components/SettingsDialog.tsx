@@ -17,6 +17,7 @@ import {
 } from '@agentvan/shared';
 import { useEffect, useRef, useState } from 'react';
 import { api } from '../api.ts';
+import { PermissionsSettings } from './PermissionCenter.tsx';
 import { type SettingsTab, useStore } from '../store.ts';
 import { modes, toolProfileOptions } from './ChatComposer.tsx';
 import { Icon } from './Icon.tsx';
@@ -30,6 +31,7 @@ const baseTabs: ReadonlyArray<{ id: SettingsTab; label: string }> = [
   { id: 'general', label: 'General' },
   { id: 'agents', label: 'Agents' },
   { id: 'summaries', label: 'Memory & Summaries' },
+  { id: 'permissions', label: 'Permissions' },
   { id: 'integrations', label: 'Integrations' },
   { id: 'mobile', label: 'Mobile approvals' },
 ];
@@ -869,6 +871,9 @@ export function SettingsDialog({ tab }: { tab: SettingsTab }) {
           </fieldset>
         </div>
 
+        <div {...panel('permissions')}>
+          {activeTab === 'permissions' && <PermissionsSettings />}
+        </div>
         <div {...panel('integrations')}>
           <fieldset className="min-w-0">
             <legend className="mb-3 text-[13px] font-semibold">Google Gemini API</legend>
