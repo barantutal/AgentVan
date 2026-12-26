@@ -1,4 +1,4 @@
-import { codexAgentsEnabled, continuationPrompt, nativeChatCommand, phoneChatRestriction, searchTerms, type AgentModelChoice, type ChatSlashCommand, type ChatSubagentTranscript, type ChatToolProfile, type ReplyImageRef, type SessionChatPreview, type ChatAgent, type ChatAnswer, type ChatCommand, type ChatPermission, type ChatFrame, type ChatRequest, type ChatSummary, type ChatTurn } from '@agentvan/shared';
+import { codexAgentsEnabled, continuationPrompt, nativeChatCommand, phoneChatRestriction, searchTerms, type AgentModelChoice, type ChatReviewFinding, type ChatReviewMode, type ChatReviewRecord, type ChatReviewsResponse, type ChatSlashCommand, type ChatSubagentTranscript, type ChatToolProfile, type ReplyImageRef, type SessionChatPreview, type ChatAgent, type ChatAnswer, type ChatCommand, type ChatPermission, type ChatFrame, type ChatRequest, type ChatSummary, type ChatTurn } from '@agentvan/shared';
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useStore as useComposer } from 'zustand';
 import { desktopComposer, questionDraftsFor, pruneQuestions } from '../desktopDrafts.ts';
@@ -7,14 +7,18 @@ import { chatImageUrl, hasReplyImageCandidates, NO_REPLY_IMAGES } from '../reply
 import { ReplyImagesProvider, type ReplyImageAdapter } from './ReplyImageCard.tsx';
 import { activityLabel, chatStatusLabel, groupActivity, toolTitle } from '../chatActivity.ts';
 import { collectChatSubagents } from '../chatSubagents.ts';
-import { chatDefaults, chatToolProfile, needsNewChat, switchedPermission } from '../newSession.ts';
+import { chatDefaults, chatToolProfile, needsNewChat, projectPermissionKey, resolvedNewChatPermission, resolvedNewChatToolProfile, switchedPermission } from '../newSession.ts';
 import { agents, chatAgentLabel, chatEffort, effortChoices, effortLabel, useAgentModels } from '../chatModels.ts';
 import { EarlierMessages, OriginalSession, SourceEditor, type SessionDraft } from './SessionChat.tsx';
 import { chatCostUsd, formatContext, formatCost, IS_MAC, sessionTitle } from '../format.ts';
 import { contextStamp, newChatPane, type Find, useStore } from '../store.ts';
 import { CompactNotice, ContextNotice, useContextWeight } from './ContextNotice.tsx';
-import { AttachButton, CheckoutPicker, ChatTools, DraftFiles, PermissionPicker, useAttachments } from './ChatComposer.tsx';
+import { AttachButton, CheckoutPicker, ChatTools, DraftFiles, PermissionPicker, useAttachments, useChatCheckouts } from './ChatComposer.tsx';
+import { ChatReviewCard } from './ChatReviewCard.tsx';
+import { SecondOpinionControl } from './SecondOpinionControl.tsx';
+import { appendFindingsToDraft, expireReviewExcerpts, hasActiveReviews } from '../chatReview.ts';
 import { ChatSubagentBar, SubagentContextView } from './ChatSubagents.tsx';
+import { ChatScroller } from './ChatScroller.tsx';
 import { ChatPanel, ChatShell, type ChatTab } from './ChatWorkspace.tsx';
 import { FindBar, useConversationFind } from './FindBar.tsx';
 import { HighlightTerms } from './Highlight.tsx';
@@ -546,19 +550,29 @@ export function ChatView({
     setText(next);
     input.current?.focus();
   };
+  const settings = useStore(s => s.settings);
   const supervisedCapable = agent === 'codex' || agent === 'antigravity';
-  const project = useProjectPermissions(chat?.cwd ?? cwd.trim(), agent);
-  const override = mode && mode.turnId === chat?.turnId && mode.key === project.key ? mode.value : undefined;
-  const permission: ChatPermission = isGemini
-    ? 'deny-edits'
-    : (override ?? chat?.permission ?? (!id ? project.data?.mode : undefined) ?? (!id && supervisedCapable ? 'supervised' : 'ask'));
+  const activeCwd = chat?.cwd ?? cwd.trim();
+  const checkouts = useChatCheckouts(activeCwd);
+  const project = useProjectPermissions(activeCwd, agent);
+  // Only the validated preference scope may carry permission and tool overrides between checkouts.
+  const repoRoot = project.data?.defaultScopePath;
+  const projectDisplayCwd = repoRoot ?? (!project.data && !project.error ? checkouts.repoRoot : undefined) ?? cwd;
+  const permissionKey = projectPermissionKey(repoRoot ?? activeCwd, agent);
+  const matchesPermissionScope = (key: string) => key === permissionKey || key === project.key;
+  const override = mode && mode.turnId === chat?.turnId && matchesPermissionScope(mode.key) ? mode.value : undefined;
+  const permission: ChatPermission = id
+    ? (isGemini ? 'deny-edits' : (override ?? chat?.permission ?? 'ask'))
+    : resolvedNewChatPermission(agent, settings, project.data, override);
   const savedTools = agent === 'codex'
     ? (chat?.status === 'working' ? data?.turns.at(-1)?.codexProfile : chat?.codexProfile)
     : agent === 'antigravity'
       ? chat?.antigravityProfile
       : chat?.claudeProfile;
-  const selectedTools = tools && tools.turnId === chat?.turnId && tools.key === project.key ? tools.value : savedTools;
-  const toolProfile = chatToolProfile(!id, permission, selectedTools);
+  const selectedTools = tools && tools.turnId === chat?.turnId && matchesPermissionScope(tools.key) ? tools.value : savedTools;
+  const toolProfile = id
+    ? chatToolProfile(false, permission, selectedTools)
+    : resolvedNewChatToolProfile(agent, permission, settings, project.data, selectedTools);
   const restriction = phoneChatRestriction(toolProfile, permission);
   const claudeProfile = agent === 'claude-code' ? toolProfile : undefined;
   const codexProfile = agent === 'codex' && toolProfile !== 'files' ? toolProfile : undefined;
@@ -569,6 +583,188 @@ export function ChatView({
   const message = origin && !fork ? [summary.trim(), text.trim()].filter(Boolean).join('\n\n') : text;
   const available = (kind: ChatAgent) => !(origin && kind === 'gemini') && (installed?.includes(kind) ?? kind === 'claude-code');
   const models = useAgentModels(agent, !id || !!chat);
+  const claudeReviewModels = useAgentModels('claude-code', agent === 'codex');
+  const [reviewConfig, setReviewConfig] = useState<{ available: boolean; unavailableReason?: string; defaultModel: string }>();
+  const [reviewData, setReviewData] = useState<ChatReviewsResponse>();
+  const [reviewBusy, setReviewBusy] = useState(false);
+  const [draftReviewMode, setDraftReviewMode] = useState<ChatReviewMode>('off');
+  const [draftReviewModel, setDraftReviewModel] = useState<string>('sonnet');
+  const [nextTurnReview, setNextTurnReview] = useState(false);
+  const [nextTurnReviewModel, setNextTurnReviewModel] = useState<string>('');
+
+  useEffect(() => {
+    setNextTurnReview(false);
+    setNextTurnReviewModel('');
+    if (!id) setReviewData(undefined);
+  }, [id]);
+
+  useEffect(() => {
+    if (agent !== 'codex') return;
+    let live = true;
+    void api.chatReviewConfig().then(cfg => {
+      if (!live) return;
+      setReviewConfig(cfg);
+      setDraftReviewModel(prev => prev || cfg.defaultModel);
+    }).catch(() => {});
+    return () => { live = false; };
+  }, [agent]);
+
+  const reviewRequest = useRef(0);
+  const refreshReviews = useCallback(async (chatId: string) => {
+    const request = ++reviewRequest.current;
+    try {
+      const next = await api.chatReviews(chatId);
+      if (request === reviewRequest.current) setReviewData(next);
+    } catch {
+      // Keep last known review state on transient network error.
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!id || chat?.agent !== 'codex') return;
+    void refreshReviews(id);
+  }, [id, chat?.agent, chat?.turnId, chat?.status, refreshReviews]);
+
+  useEffect(() => {
+    if (!id || chat?.agent !== 'codex') return;
+    const onFocus = () => { if (!document.hidden) void refreshReviews(id); };
+    window.addEventListener('focus', onFocus);
+    document.addEventListener('visibilitychange', onFocus);
+    return () => {
+      window.removeEventListener('focus', onFocus);
+      document.removeEventListener('visibilitychange', onFocus);
+    };
+  }, [id, chat?.agent, refreshReviews]);
+
+  const reviewsActive = Boolean(reviewData && hasActiveReviews(reviewData.reviews));
+  useEffect(() => {
+    if (!reviewData) return;
+    let earliest = Infinity;
+    for (const review of reviewData.reviews) {
+      for (const finding of review.findings) earliest = Math.min(earliest, finding.excerptExpiresAt ?? Infinity);
+    }
+    if (!Number.isFinite(earliest)) return;
+    const timer = window.setTimeout(() => {
+      setReviewData(prev => prev && { ...prev, reviews: expireReviewExcerpts(prev.reviews, Date.now()) });
+    }, Math.max(0, earliest - Date.now()));
+    return () => window.clearTimeout(timer);
+  }, [reviewData]);
+
+  useEffect(() => {
+    if (!id || chat?.agent !== 'codex' || !reviewsActive) return;
+    const timer = window.setInterval(() => {
+      if (!document.hidden) void refreshReviews(id);
+    }, 1500);
+    return () => window.clearInterval(timer);
+  }, [id, chat?.agent, reviewsActive, refreshReviews]);
+
+  const reviewByTurn = useMemo(() => {
+    const map = new Map<string, ChatReviewRecord>();
+    if (reviewData?.reviews) {
+      for (const r of reviewData.reviews) map.set(r.turnId, r);
+    }
+    return map;
+  }, [reviewData]);
+
+  const reviewAvailable = id ? (reviewData?.available ?? reviewConfig?.available ?? false) : (reviewConfig?.available ?? false);
+  const reviewUnavailableReason = id ? (reviewData?.unavailableReason ?? reviewConfig?.unavailableReason) : reviewConfig?.unavailableReason;
+  const effectiveReviewMode: ChatReviewMode = id
+    ? (reviewData?.preference.mode === 'auto' ? 'auto' : nextTurnReview ? 'next-turn' : 'off')
+    : draftReviewMode;
+  const effectiveReviewModel = id
+    ? ((effectiveReviewMode !== 'auto' && nextTurnReviewModel) || reviewData?.preference.model || reviewConfig?.defaultModel || 'sonnet')
+    : (draftReviewModel || reviewConfig?.defaultModel || 'sonnet');
+
+  async function handleSelectReviewMode(nextMode: ChatReviewMode) {
+    if (!id) {
+      setDraftReviewMode(nextMode);
+      return;
+    }
+    setReviewBusy(true);
+    setError('');
+    try {
+      if (nextMode === 'off') {
+        setNextTurnReview(false);
+        // A one-shot review has no job row until the author turn finishes.
+        // Always revoke on the daemon, even when this tab sees no active jobs.
+        await api.setChatReviewPreference(id, { mode: 'off' });
+        await refreshReviews(id);
+      } else if (nextMode === 'next-turn') {
+        if (reviewData?.preference.mode === 'auto') {
+          await api.setChatReviewPreference(id, { mode: 'off', model: effectiveReviewModel });
+          await refreshReviews(id);
+        }
+        setNextTurnReview(true);
+      } else {
+        setNextTurnReview(false);
+        await api.setChatReviewPreference(id, { mode: 'auto', model: effectiveReviewModel });
+        await refreshReviews(id);
+      }
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Could not update second opinion setting.');
+    } finally {
+      setReviewBusy(false);
+    }
+  }
+
+  async function handleSelectReviewModel(model: string) {
+    if (!id) {
+      setDraftReviewModel(model);
+      return;
+    }
+    if (reviewData?.preference.mode === 'auto') {
+      setReviewBusy(true);
+      try {
+        await api.setChatReviewPreference(id, { mode: 'update-model', model });
+      } catch (e) {
+        setError(e instanceof Error ? e.message : 'Could not update reviewer model.');
+      } finally {
+        await refreshReviews(id);
+        setReviewBusy(false);
+      }
+    } else {
+      setNextTurnReviewModel(model);
+    }
+  }
+
+  async function handleCancelReview(review: ChatReviewRecord) {
+    if (!id) return;
+    setReviewBusy(true);
+    try {
+      const updated = await api.cancelChatReview(id, review.id, review.turnId);
+      setReviewData(prev => prev ? { ...prev, reviews: prev.reviews.map(r => r.id === updated.id ? updated : r) } : prev);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Could not cancel review.');
+    } finally {
+      setReviewBusy(false);
+    }
+  }
+
+  async function handleDismissFinding(review: ChatReviewRecord, findingId: string, dismissed: boolean) {
+    if (!id) return;
+    setReviewBusy(true);
+    try {
+      const updated = await api.dismissChatReviewFinding(id, review.id, review.turnId, findingId, dismissed);
+      setReviewData(prev => prev ? { ...prev, reviews: prev.reviews.map(r => r.id === updated.id ? updated : r) } : prev);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Could not update finding.');
+    } finally {
+      setReviewBusy(false);
+    }
+  }
+
+  function handleAddFindingsToDraft(findings: ChatReviewFinding[]) {
+    if (locked) return;
+    const res = appendFindingsToDraft(text, findings, 64000);
+    if (!res.ok) {
+      setError(res.error);
+      return;
+    }
+    shortcuts.reset();
+    setError('');
+    setText(res.text);
+    requestAnimationFrame(() => input.current?.focus());
+  }
   const savedChoice: ModelChoice | undefined = chat
     ? { model: chat.model, effort: chat.effort ?? '', fast: !!chat.fast }
     : undefined;
@@ -648,9 +844,11 @@ export function ChatView({
       }
       const { selection } = checked;
       const trimmedCwd = cwd.trim();
+      let targetScope = repoRoot ?? trimmedCwd;
       if (selection.agent !== agent && trimmedCwd) {
         try {
-          await api.chatPreferences({ action: 'read', cwd: trimmedCwd, agent: selection.agent });
+          const targetPrefs = await api.chatPreferences({ action: 'read', cwd: trimmedCwd, agent: selection.agent });
+          targetScope = targetPrefs.defaultScopePath ?? trimmedCwd;
         } catch {
           setApplyError(formatApplyFailure('preferences_unavailable'));
           return;
@@ -663,7 +861,7 @@ export function ChatView({
         }
       }
 
-      const transition = computeSmartRouteApplyTransition(agent, selection, trimmedCwd);
+      const transition = computeSmartRouteApplyTransition(agent, selection, targetScope);
       if (transition.switchedAgent) {
         setLimits(undefined);
         setSelected(transition.agent);
@@ -833,8 +1031,9 @@ export function ChatView({
     setPicking(true);
     setError('');
     try {
+      const start = projectDisplayCwd || undefined;
       const choose = window.agentvanDesktop?.pickDirectory;
-      const path = choose ? await choose(cwd || undefined) : (await api.pickDirectory(cwd || undefined)).path;
+      const path = choose ? await choose(start) : (await api.pickDirectory(start)).path;
       if (path) setCwd(path);
     } catch { setError('Could not open the folder picker. Enter a project path.'); }
     finally { setPicking(false); }
@@ -860,6 +1059,8 @@ export function ChatView({
         setMode(undefined);
         setTools(undefined);
         setModelOverride(undefined);
+        setNextTurnReview(false);
+        setDraftReviewMode('off');
         const active = useStore.getState().active;
         if (cmd.action === 'create' && active === pane && active?.kind === 'chat' && !active.id && active.sourceId === origin?.session.id) open(response.id);
         else input.current?.focus();
@@ -893,6 +1094,12 @@ export function ChatView({
     const content = template ?? message;
     if (!canSend(content)) return;
     if (permission === 'full' && !window.confirm(`Allow ${label} full access for this turn? It can run commands, change files outside the project and use the network without prompts.`)) return;
+    const isSlash = Boolean(nativeChatCommand(agent, content));
+    const reviewIntent = agent === 'codex' && !isSlash
+      ? (!chat
+        ? (draftReviewMode !== 'off' ? { mode: draftReviewMode, reviewer: 'claude-code' as const, model: effectiveReviewModel } : undefined)
+        : (nextTurnReview ? { mode: 'next-turn' as const, reviewer: 'claude-code' as const, model: effectiveReviewModel } : undefined))
+      : undefined;
     const prompt = {
       confirmFull: permission === 'full',
       turnId: crypto.randomUUID(),
@@ -902,6 +1109,7 @@ export function ChatView({
       claudeProfile,
       codexProfile,
       antigravityProfile,
+      ...(reviewIntent ? { review: reviewIntent } : {}),
     };
     const source = origin && { id: origin.session.id, revision: origin.preview.revision,
       mode: fork ? 'fork' as const : 'summary' as const };
@@ -1002,7 +1210,7 @@ export function ChatView({
                 type="button"
                 aria-label="Live Routes"
                 title={`Live Routes (${IS_MAC ? '⌘⇧O' : 'Ctrl ⇧ O'})`}
-                onClick={() => useStore.getState().openRoutes(chat.checkoutRoot ?? chat.cwd)}
+                onClick={() => useStore.getState().openRoutes(chat.repoRoot ?? chat.checkoutRoot ?? chat.cwd)}
                 className="flex items-center gap-1.5 rounded-md p-2 hover:bg-hover"
               >
                 <Icon name="routes" size={15} />
@@ -1082,10 +1290,7 @@ export function ChatView({
               scrollSeq={contextScrollSeq}
             />
           ) : (
-          <div ref={scroller} onScroll={e => {
-            const el = e.currentTarget;
-            pinned.current = el.scrollHeight - el.scrollTop - el.clientHeight < 56;
-          }} className="min-h-0 flex-1 overflow-y-auto">
+          <ChatScroller scroller={scroller} pinned={pinned}>
             {activeFind && !chatFind.open && (
               <div className="sticky top-0 z-10 flex items-center justify-between gap-2 border-b border-border bg-raised/95 px-4 py-1.5 text-xs backdrop-blur">
                 <span className="truncate text-muted">
@@ -1111,24 +1316,38 @@ export function ChatView({
             )}
             <div className={column + ' space-y-6 py-6 @min-[900px]/chat:space-y-8'}>
               {origin && <EarlierMessages messages={origin.preview.messages} terms={highlightTerms} />}
-              {data?.turns.map((turn, index) => (
-                <Turn
-                  key={turn.id}
-                  turn={turn}
-                  quote={quote}
-                  chatId={chat?.id}
-                  modelBadge={turnModelBadge(turn, index > 0 ? data.turns[index - 1] : undefined, models)}
-                  onOpenSubagent={subagents.length ? openSubagent : undefined}
-                  terms={highlightTerms}
-                  targetItemId={chatFind.open ? undefined : activeFind?.itemId}
-                />
-              ))}
+              {data?.turns.map((turn, index) => {
+                const turnReview = reviewByTurn.get(turn.id);
+                return (
+                  <div key={turn.id} className="space-y-3">
+                    <Turn
+                      turn={turn}
+                      quote={quote}
+                      chatId={chat?.id}
+                      modelBadge={turnModelBadge(turn, index > 0 ? data.turns[index - 1] : undefined, models)}
+                      onOpenSubagent={subagents.length ? openSubagent : undefined}
+                      terms={highlightTerms}
+                      targetItemId={chatFind.open ? undefined : activeFind?.itemId}
+                    />
+                    {turnReview && (
+                      <ChatReviewCard
+                        review={turnReview}
+                        isOlderTurn={index < data.turns.length - 1}
+                        busy={reviewBusy}
+                        onCancel={r => void handleCancelReview(r)}
+                        onDismiss={(r, fid, d) => void handleDismissFinding(r, fid, d)}
+                        onAddToDraft={handleAddFindingsToDraft}
+                      />
+                    )}
+                  </div>
+                );
+              })}
               {id && <div role="status" className="flex items-center gap-2 px-3 text-xs text-muted">
                 {running && <span className="size-2 animate-pulse rounded-full bg-accent" />}
                 {missing ? 'Chat unavailable. Start a new chat.' : !online ? 'Connecting…' : chat?.archived ? 'Sending a message will restore this chat.' : chat && chatStatusLabel[chat.status]}
               </div>}
             </div>
-          </div>
+          </ChatScroller>
           )}
             </div>
             </ReplyImagesProvider>
@@ -1142,7 +1361,7 @@ export function ChatView({
               permission === 'deny-edits' ? `Choose a project. ${label} can read files but cannot edit them.` :
               `Choose a project. ${label} can read its files and will ask before editing.`}</p>
             <div className="mt-5">
-              <ProjectDirectory label="Project folder" cwd={cwd} change={path => { setError(''); setCwd(path); }}
+              <ProjectDirectory label="Project folder" cwd={projectDisplayCwd} change={path => { setError(''); setCwd(path); }}
                 browse={pick} picking={picking} disabled={locked} />
             </div>
           </div>
@@ -1359,7 +1578,7 @@ export function ChatView({
                   setLimits(undefined);
                   setSelected(kind);
                   setTools(undefined);
-                  setMode(switchedPermission(cwd, kind, override));
+                  setMode(switchedPermission(repoRoot ?? activeCwd, kind, override));
                   setChoice({ model: '', effort: '', fast: false });
                   setError('');
                 }}
@@ -1410,12 +1629,25 @@ export function ChatView({
             </div>
           </div>
           <div className="mt-1.5 flex flex-wrap items-center justify-between gap-1">
-            <CheckoutPicker cwd={chat?.cwd ?? cwd.trim()} change={id || origin ? undefined : setCwd} browse={() => void pick()} disabled={locked} />
+            <CheckoutPicker cwd={activeCwd} checkouts={checkouts} change={id || origin ? undefined : setCwd} browse={() => void pick()} disabled={locked} />
             <div className="ml-auto flex shrink-0 items-center">
+              {agent === 'codex' && (
+                <SecondOpinionControl
+                  mode={effectiveReviewMode}
+                  model={effectiveReviewModel}
+                  available={reviewAvailable}
+                  unavailableReason={reviewUnavailableReason}
+                  claudeModels={claudeReviewModels}
+                  disabled={locked || reviewBusy || (!!id && !online)}
+                  onOpen={() => { if (id) void refreshReviews(id); }}
+                  onSelectMode={m => void handleSelectReviewMode(m)}
+                  onSelectModel={m => void handleSelectReviewModel(m)}
+                />
+              )}
               {!isGemini && <ChatTools ref={toolsSelect} agent={agent} value={toolProfile} readOnly={permission === 'deny-edits'}
-                change={value => setTools({ turnId: chat?.turnId, key: project.key, value })}
+                change={value => setTools({ turnId: chat?.turnId, key: permissionKey, value })}
                 disabled={locked || !!waiting} />}
-              <PermissionPicker ref={permissionSelect} supervisedCapable={supervisedCapable} planCapable={agent === 'claude-code'} readOnlyOnly={isGemini} value={permission} change={value => setMode({ turnId: chat?.turnId, value, key: project.key })}
+              <PermissionPicker ref={permissionSelect} supervisedCapable={supervisedCapable} planCapable={agent === 'claude-code'} readOnlyOnly={isGemini} value={permission} change={value => setMode({ turnId: chat?.turnId, value, key: permissionKey })}
                 disabled={locked || !!waiting} />
               {!isGemini && <ProjectPermissions key={project.key} project={project} disabled={locked || (!!id && !online)} />}
             </div>
@@ -1429,7 +1661,7 @@ export function ChatView({
           </p>
           {!id && project.error && !override && <p role="alert" className="px-2 text-xs text-error">{project.error}
             <button className="ml-2 underline" onClick={() => void project.update()}>Retry</button></p>}
-          {!id && project.data?.mode && !override && <p className="px-2 text-xs text-muted">Using the project default for {label}</p>}
+          {!id && ((project.data?.mode && !override) || (project.data?.toolProfile && !selectedTools && permission !== 'deny-edits')) && <p className="px-2 text-xs text-muted">Using the project default for {label}</p>}
           {chat && !running && codexAgentsEnabled(codexProfile) && !codexAgentsEnabled(chat.codexProfile) &&
             <p className="mt-1 px-2 text-xs text-attention">Enabling subagents starts a new Codex thread in this chat. It receives excerpts from the first and last five turns. Reattach any files you still need.</p>}
           {fork && codexAgentsEnabled(codexProfile) && <p className="mt-1 px-2 text-xs text-attention">

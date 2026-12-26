@@ -5,6 +5,8 @@ import { claudeChat } from './adapters/claude-code/chat.ts';
 import { geminiChat } from './adapters/gemini/chat.ts';
 import { sessionSource } from './chat/source.ts';
 import { ChatService } from './chat/service.ts';
+import { ClaudeReviewRunner } from './chat/reviewRunner.ts';
+import { ChatReviewService } from './chat/reviewService.ts';
 import { ChatUploads } from './chat/uploads.ts';
 import { ReplyImageService } from './chat/replyImages.ts';
 import { ProjectCatalog } from './projects.ts';
@@ -200,6 +202,11 @@ async function main() {
   );
   const reviews = new MemoryReviews(path.join(config.home, 'memory-reviews'), memory,
     orchestration.providers, readUserTurns(store, adapters, memory, search), memoryChanged);
+  const chatReviewRunner = new ClaudeReviewRunner({
+    bin: detected.bin,
+    cwd: path.join(config.home, 'tmp', 'chat-review'),
+  });
+  const chatReviews = new ChatReviewService(db, chatReviewRunner);
   let chats!: ChatService;
   const projectCatalog = new ProjectCatalog({
     store,
@@ -228,7 +235,7 @@ async function main() {
     store.emit('change', { type: 'chat', chat });
     if (request) notifier.chatRequest(chat, request);
   }, id => sessionSource(store, search, id), path.join(config.home, 'answer-images'), undefined, config.claudeProjectsDir,
-    new ChatUploads(path.join(config.home, 'chat-uploads')), replyImages);
+    new ChatUploads(path.join(config.home, 'chat-uploads')), chatReviews, replyImages);
   replyImages.bindChats(chats);
   const offChatActivity = activity.bindChats(chats);
   const offChatSearch = chats.onSaved((chat, turn) => search.upsertChatTurn(chat.id, turn));
@@ -242,6 +249,7 @@ async function main() {
     activity,
     chats,
     replyImages,
+    chatReviews,
     devices,
     reviews,
     accounts,
@@ -275,6 +283,7 @@ async function main() {
   }
 
   chats.recover();
+  chatReviews.recover();
   orchestration.recover();
   for (const i of indexers) void i.start();
 
@@ -344,6 +353,7 @@ async function main() {
     externalHooks.clearPortFile();
     for (const i of indexers) i.stop();
     chats.close();
+    chatReviews.close();
     offChatActivity();
     offChatSearch();
     episodes.stop();

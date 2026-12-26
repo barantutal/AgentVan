@@ -214,6 +214,7 @@ async function makeServerFixture(t: TestContext) {
     undefined,
     undefined,
     undefined,
+    undefined,
     replyImages,
   );
   replyImages.bindChats(chats);
@@ -415,6 +416,7 @@ rl.on('line', (line) => {
     () => {},
     undefined,
     path.join(home, 'answer-images'),
+    undefined,
     undefined,
     undefined,
     undefined,

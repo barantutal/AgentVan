@@ -5,6 +5,7 @@ import { activityLabel, groupActivity, toolTitle } from '../chatActivity.ts';
 import { formatSubagentDuration, formatSubagentTokens, subagentSummaryLabel, visibleBarSubagents } from '../chatSubagents.ts';
 import { shortModel } from '../format.ts';
 import { HighlightTerms } from './Highlight.tsx';
+import { ChatScroller } from './ChatScroller.tsx';
 import { Icon } from './Icon.tsx';
 import { ReplyImagesContext } from './ReplyImageCard.tsx';
 import { Item } from './TranscriptView.tsx';
@@ -284,14 +285,7 @@ export function SubagentContextView({
   const hasUserPrompt = items.some(i => i.kind === 'user');
 
   return (
-    <div
-      ref={scroller}
-      onScroll={e => {
-        const el = e.currentTarget;
-        pinned.current = el.scrollHeight - el.scrollTop - el.clientHeight < 56;
-      }}
-      className="min-h-0 flex-1 overflow-y-auto"
-    >
+    <ChatScroller scroller={scroller} pinned={pinned}>
       <div className="sticky top-0 z-10 border-b border-border bg-panel/95 backdrop-blur-sm">
         <div className={columnClass + ' flex flex-wrap items-center gap-2 py-2.5 text-xs'}>
           <button
@@ -389,6 +383,6 @@ export function SubagentContextView({
           </div>
         )}
       </div>
-    </div>
+    </ChatScroller>
   );
 }

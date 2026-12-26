@@ -3,6 +3,7 @@ import { HandoffGitError, receiveGit } from './chat/handoffGit.ts';
 import type { ChatAgent, HandoffGit } from '@agentvan/shared';
 import type { ActivityService } from './activity.ts';
 import { ChatError, projectDirectory, type ChatService } from './chat/service.ts';
+import { ChatReviewError, type ChatReviewService } from './chat/reviewService.ts';
 import { UploadError } from './chat/uploads.ts';
 import { providerInfo, type InfoAgent } from './chat/providerInfo.ts';
 import { homedir } from 'node:os';
@@ -103,6 +104,7 @@ export interface ServerDeps {
   activity?: ActivityService;
   chats?: ChatService;
   replyImages?: ReplyImageService;
+  chatReviews?: ChatReviewService;
   accounts: IntegrationAccounts;
   orchestration: Orchestrator;
   reviews: MemoryReviews;
@@ -488,6 +490,107 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
     }
     return { ok: true, destination, mode };
   };
+
+  app.get('/api/chat-review-config', async (_req, reply) => {
+    reply.header('cache-control', 'no-store');
+    if (!deps.chatReviews) {
+      return {
+        reviewer: 'claude-code' as const,
+        available: false,
+        unavailableReason: 'Second opinion reviews are unavailable.',
+        defaultModel: 'sonnet',
+      };
+    }
+    return deps.chatReviews.getConfig();
+  });
+
+  app.get<{ Params: { id: string } }>('/api/chats/:id/reviews', async (req, reply) => {
+    reply.header('cache-control', 'no-store');
+    if (!deps.chatReviews) return reply.code(503).send({ error: 'Chat review is unavailable.' });
+    try {
+      return deps.chatReviews.listForChat(req.params.id);
+    } catch (err) {
+      if (err instanceof ChatReviewError) return reply.code(err.status).send({ error: err.message });
+      throw err;
+    }
+  });
+
+  app.post<{ Params: { id: string }; Body: { mode?: unknown; model?: unknown; reviewer?: unknown } | undefined }>(
+    '/api/chats/:id/review-preference',
+    async (req, reply) => {
+      reply.header('cache-control', 'no-store');
+      if (!deps.chatReviews) return reply.code(503).send({ error: 'Chat review is unavailable.' });
+      const mode = req.body?.mode;
+      const model = req.body?.model;
+      const reviewer = req.body?.reviewer;
+      if (mode === 'update-model') {
+        if (typeof model !== 'string') return reply.code(400).send({ error: 'Invalid Claude review model.' });
+        // A stale model picker must never grant consent after another tab revoked it.
+        if (deps.chatReviews.getPreference(req.params.id).mode !== 'auto') {
+          return reply.code(409).send({ error: 'Auto-review is off. Enable it before changing the model.' });
+        }
+      } else if (mode !== 'off' && mode !== 'auto') {
+        return reply.code(400).send({ error: 'Invalid review mode.' });
+      }
+      if (model !== undefined && typeof model !== 'string') {
+        return reply.code(400).send({ error: 'Invalid Claude review model.' });
+      }
+      if (reviewer !== undefined && typeof reviewer !== 'string') {
+        return reply.code(400).send({ error: 'Invalid reviewer agent.' });
+      }
+      try {
+        return deps.chatReviews.setPreference(req.params.id, {
+          mode: mode === 'update-model' ? 'auto' : mode,
+          ...(model !== undefined ? { model } : {}),
+          ...(reviewer !== undefined ? { reviewer: reviewer as ChatAgent } : {}),
+        });
+      } catch (err) {
+        if (err instanceof ChatReviewError) return reply.code(err.status).send({ error: err.message });
+        throw err;
+      }
+    },
+  );
+
+  app.post<{ Params: { id: string; reviewId: string }; Body: { turnId?: unknown } | undefined }>(
+    '/api/chats/:id/reviews/:reviewId/cancel',
+    async (req, reply) => {
+      reply.header('cache-control', 'no-store');
+      if (!deps.chatReviews) return reply.code(503).send({ error: 'Chat review is unavailable.' });
+      const turnId = req.body?.turnId;
+      if (typeof turnId !== 'string' || !turnId.trim()) {
+        return reply.code(400).send({ error: 'turnId is required.' });
+      }
+      try {
+        return deps.chatReviews.cancelReview(req.params.id, turnId, req.params.reviewId);
+      } catch (err) {
+        if (err instanceof ChatReviewError) return reply.code(err.status).send({ error: err.message });
+        throw err;
+      }
+    },
+  );
+
+  app.post<{ Params: { id: string; reviewId: string }; Body: { turnId?: unknown; findingId?: unknown; dismissed?: unknown } | undefined }>(
+    '/api/chats/:id/reviews/:reviewId/dismiss',
+    async (req, reply) => {
+      reply.header('cache-control', 'no-store');
+      if (!deps.chatReviews) return reply.code(503).send({ error: 'Chat review is unavailable.' });
+      const turnId = req.body?.turnId;
+      const findingId = req.body?.findingId;
+      const dismissed = req.body?.dismissed;
+      if (typeof turnId !== 'string' || !turnId.trim() || typeof findingId !== 'string' || !findingId.trim()) {
+        return reply.code(400).send({ error: 'turnId and findingId are required.' });
+      }
+      if (dismissed !== undefined && typeof dismissed !== 'boolean') {
+        return reply.code(400).send({ error: 'dismissed must be a boolean.' });
+      }
+      try {
+        return deps.chatReviews.dismissFinding(req.params.id, turnId, req.params.reviewId, findingId, dismissed ?? true);
+      } catch (err) {
+        if (err instanceof ChatReviewError) return reply.code(err.status).send({ error: err.message });
+        throw err;
+      }
+    },
+  );
 
   app.get<{ Params: { id: string; view: string }; Querystring: { file?: string; destination?: string; mode?: string } }>(
     '/api/chats/:id/:view', async (req, reply) => {

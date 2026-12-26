@@ -104,6 +104,7 @@ async function setupMobileFixture(t: TestContext) {
     undefined,
     undefined,
     undefined,
+    undefined,
     replyImages,
   );
   replyImages.bindChats(chats);

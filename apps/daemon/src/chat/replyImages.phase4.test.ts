@@ -84,6 +84,7 @@ function openStack(home: string, maxArtifactBytes?: number) {
     undefined,
     undefined,
     undefined,
+    undefined,
     replyImages,
   );
   replyImages.bindChats(chats);

@@ -3,8 +3,18 @@ import Database from 'better-sqlite3';
 
 export type DB = Database.Database;
 
+const CHAT_DEFAULTS_V2 = `CREATE TABLE chat_defaults_v2 (
+    project TEXT PRIMARY KEY,
+    mode TEXT,
+    tool_profile TEXT
+  );
+  INSERT INTO chat_defaults_v2 (project, mode)
+    SELECT project, mode FROM chat_defaults;
+  DROP TABLE chat_defaults;
+  ALTER TABLE chat_defaults_v2 RENAME TO chat_defaults;`;
+
 // Each entry is a schema version; never reorder, only append.
-const MIGRATIONS: string[] = [
+const MIGRATIONS: (string | ((db: DB) => void))[] = [
   `
   CREATE TABLE terminals (
     id          TEXT PRIMARY KEY,
@@ -280,6 +290,50 @@ const MIGRATIONS: string[] = [
   BEGIN
     INSERT OR IGNORE INTO chat_previous_sessions VALUES (json_extract(OLD.summary, '$.sessionId'), NEW.id);
   END;`,
+  CHAT_DEFAULTS_V2,
+  (db) => {
+    // Early worktree builds used the chat-defaults version for repo_root instead.
+    // Upgrade either layout without rebuilding a table that already has tool profiles.
+    if (!db.prepare("SELECT 1 FROM pragma_table_info('chat_defaults') WHERE name = 'tool_profile'").get()) {
+      db.exec(CHAT_DEFAULTS_V2);
+    }
+    if (!db.prepare("SELECT 1 FROM pragma_table_info('sessions') WHERE name = 'repo_root'").get()) {
+      db.exec('ALTER TABLE sessions ADD COLUMN repo_root TEXT');
+    }
+  },
+  `
+  -- Independent second-opinion reviews for local Chat turns (docs/24-agent-review-agent.md).
+  -- Raw patch text is never persisted; only metadata and validated findings are stored.
+  CREATE TABLE IF NOT EXISTS chat_review_preferences (
+    chat_id    TEXT PRIMARY KEY REFERENCES chats(id) ON DELETE CASCADE,
+    mode       TEXT NOT NULL,
+    reviewer   TEXT NOT NULL,
+    model      TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  );
+
+  CREATE TABLE IF NOT EXISTS chat_reviews (
+    id           TEXT PRIMARY KEY,
+    chat_id      TEXT NOT NULL REFERENCES chats(id) ON DELETE CASCADE,
+    turn_id      TEXT NOT NULL,
+    reviewer     TEXT NOT NULL,
+    model        TEXT NOT NULL,
+    status       TEXT NOT NULL,
+    reason_code  TEXT,
+    reason       TEXT,
+    input_digest TEXT,
+    file_count   INTEGER NOT NULL DEFAULT 0,
+    patch_count  INTEGER NOT NULL DEFAULT 0,
+    duration_ms  INTEGER,
+    cost_usd     REAL,
+    findings     TEXT NOT NULL DEFAULT '[]',
+    created_at   TEXT NOT NULL,
+    updated_at   TEXT NOT NULL,
+    completed_at TEXT,
+    UNIQUE (chat_id, turn_id, reviewer)
+  );
+  CREATE INDEX IF NOT EXISTS chat_reviews_chat ON chat_reviews (chat_id, created_at ASC);
+  `,
   `
   -- Content-addressed managed image artifacts (kept separate from transcript text).
   CREATE TABLE IF NOT EXISTS reply_image_blobs (
@@ -340,11 +394,16 @@ export function openDb(file: string): DB {
   db.pragma('foreign_keys = ON');
 
   const current = db.pragma('user_version', { simple: true }) as number;
-  for (let v = current; v < MIGRATIONS.length; v += 1) {
+  // Review previews also used v23. Replay the idempotent worktree migration
+  // when upgrading that layout so session queries can rely on repo_root.
+  const reviewPreview = current === 23 &&
+    !db.prepare("SELECT 1 FROM pragma_table_info('sessions') WHERE name = 'repo_root'").get();
+  for (let v = reviewPreview ? 22 : current; v < MIGRATIONS.length; v += 1) {
     const sql = MIGRATIONS[v];
     if (!sql) continue;
     db.transaction(() => {
-      db.exec(sql);
+      if (typeof sql === 'string') db.exec(sql);
+      else sql(db);
       db.pragma(`user_version = ${v + 1}`);
     })();
   }

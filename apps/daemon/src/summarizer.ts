@@ -420,6 +420,7 @@ export class ClaudeCliRunner implements LlmRunner {
     private readonly bin: string,
     readonly model: string,
     private readonly cwd: string,
+    private readonly options: { strictOutput?: boolean } = {},
   ) {
     fs.mkdirSync(cwd, { recursive: true });
   }
@@ -463,9 +464,14 @@ export class ClaudeCliRunner implements LlmRunner {
     if (parsed.is_error) {
       throw new SummarizerError(`The model returned an error: ${String(parsed.result ?? '').slice(0, 300)}`);
     }
+    if (this.options.strictOutput && code !== 0) {
+      throw new SummarizerError('Claude CLI did not exit successfully.');
+    }
     let content = parsed.structured_output;
     if (content === undefined && typeof parsed.result === 'string') {
-      content = extractJsonObject(parsed.result);
+      // A fragment inside an incomplete or contradictory reply cannot establish
+      // that a review was clean. Summaries still allow conversational wrappers.
+      content = this.options.strictOutput ? JSON.parse(parsed.result) : extractJsonObject(parsed.result);
     }
     if (content === undefined) {
       throw new SummarizerError('The model returned no structured output.');

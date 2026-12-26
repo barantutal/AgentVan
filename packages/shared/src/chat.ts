@@ -1,7 +1,8 @@
 import type { HandoffTriggerKind, PhoneMessage, PhoneQuestion, TranscriptItem } from './index.ts';
 
 export type ChatAgent = 'claude-code' | 'codex' | 'antigravity' | 'gemini';
-export type ChatToolProfile = 'files' | 'core' | 'lean' | 'full';
+export const CHAT_TOOL_PROFILES = ['files', 'core', 'lean', 'full'] as const;
+export type ChatToolProfile = (typeof CHAT_TOOL_PROFILES)[number];
 export type CodexChatProfile = Exclude<ChatToolProfile, 'files'>;
 export function codexAgentsEnabled(profile?: CodexChatProfile) {
   return profile === 'lean' || profile === 'full';
@@ -14,6 +15,68 @@ export const CHAT_UPLOAD_FILE_LIMIT = 20 * 1024 * 1024;
 export const CHAT_UPLOAD_COMBINED_LIMIT = 20 * 1024 * 1024;
 export type ChatPermission = 'ask' | 'deny-edits' | 'plan' | 'supervised' | 'accept-edits' | 'auto' | 'full';
 export type ProjectMode = Exclude<ChatPermission, 'full'>;
+
+export type ConfigurableChatAgent = Exclude<ChatAgent, 'gemini'>;
+export const CONFIGURABLE_CHAT_AGENTS: readonly ConfigurableChatAgent[] = ['claude-code', 'codex', 'antigravity'] as const;
+
+export interface ChatAgentDefaults {
+  mode: ProjectMode;
+  toolProfile: ChatToolProfile;
+}
+
+export type ChatGlobalDefaults = Record<ConfigurableChatAgent, ChatAgentDefaults>;
+export type ChatGlobalDefaultsPatch = Partial<Record<ConfigurableChatAgent, Partial<ChatAgentDefaults>>>;
+
+export const DEFAULT_CHAT_DEFAULTS: ChatGlobalDefaults = {
+  'claude-code': { mode: 'ask', toolProfile: 'full' },
+  codex: { mode: 'supervised', toolProfile: 'full' },
+  antigravity: { mode: 'supervised', toolProfile: 'full' },
+};
+
+export function validProjectMode(agent: ChatAgent, value: unknown): value is ProjectMode {
+  if (agent === 'gemini') return value === 'deny-edits';
+  return (
+    value === 'ask' ||
+    value === 'deny-edits' ||
+    value === 'accept-edits' ||
+    value === 'auto' ||
+    (agent === 'claude-code' && value === 'plan') ||
+    ((agent === 'codex' || agent === 'antigravity') && value === 'supervised')
+  );
+}
+
+export function validChatToolProfile(value: unknown): value is ChatToolProfile {
+  return value === 'files' || value === 'core' || value === 'lean' || value === 'full';
+}
+
+export function projectModeOptions(agent: ChatAgent): ProjectMode[] {
+  if (agent === 'gemini') return ['deny-edits'];
+  if (agent === 'codex' || agent === 'antigravity') {
+    return ['supervised', 'ask', 'deny-edits', 'accept-edits', 'auto'];
+  }
+  return ['ask', 'plan', 'deny-edits', 'accept-edits', 'auto'];
+}
+
+export function defaultChatPermission(agent: ChatAgent, chatDefaults?: ChatGlobalDefaultsPatch): ProjectMode {
+  if (agent === 'gemini') return 'deny-edits';
+  const configured = chatDefaults?.[agent]?.mode;
+  return validProjectMode(agent, configured) ? configured : DEFAULT_CHAT_DEFAULTS[agent].mode;
+}
+
+export function configuredChatToolProfile(agent: ChatAgent, chatDefaults?: ChatGlobalDefaultsPatch): ChatToolProfile {
+  if (agent === 'gemini') return 'files';
+  const configured = chatDefaults?.[agent]?.toolProfile;
+  return validChatToolProfile(configured) ? configured : DEFAULT_CHAT_DEFAULTS[agent].toolProfile;
+}
+
+export function defaultChatToolProfile(
+  agent: ChatAgent,
+  permission: ChatPermission,
+  chatDefaults?: ChatGlobalDefaultsPatch,
+): ChatToolProfile {
+  if (agent === 'gemini' || permission === 'deny-edits') return 'files';
+  return configuredChatToolProfile(agent, chatDefaults);
+}
 
 /** Tool profiles and automatic approvals are independent restrictions. */
 export function phoneChatRestriction(profile?: ChatToolProfile, permission?: ChatPermission): 'tools' | 'permissions' | undefined {
@@ -32,11 +95,14 @@ export function phoneChatText(raw: unknown): string | undefined {
 export interface ChatPreferences {
   projectId: string;
   mode?: ProjectMode;
+  toolProfile?: ChatToolProfile;
+  /** Parent project path where project defaults are stored when different from the checkout `cwd` (linked Git worktree). */
+  defaultScopePath?: string;
   rules: { id: string; label: string }[];
 }
 export type ChatPreferenceRequest = { cwd: string; agent: ChatAgent } & (
   | { action: 'read' }
-  | { action: 'default'; projectId: string; mode: ProjectMode | null }
+  | { action: 'default'; projectId: string; mode: ProjectMode | null; toolProfile?: ChatToolProfile | null }
   | { action: 'revoke'; projectId: string; id: string }
 );
 export interface ChatQuestion extends PhoneQuestion {
@@ -66,6 +132,10 @@ export interface ChatCheckout {
   path: string;
   branch: string;
   current: boolean;
+  /** True when this checkout is the primary (main) worktree of the Git repository. */
+  main?: boolean;
+  /** Main repository root shared across linked worktrees when the main worktree is non-bare. */
+  repoRoot?: string;
 }
 export type ChatStatus = 'working' | 'approval' | 'stopping' | 'ready' | 'stopped' | 'error';
 
@@ -106,6 +176,10 @@ export interface ChatSummary {
   sessionId?: string;
   cwd: string;
   checkoutRoot?: string;
+  /** Main Git repository root when `cwd` is a linked worktree, used for project grouping. */
+  repoRoot?: string;
+  /** Branch observed for a linked worktree checkout, used as a sidebar hint. */
+  worktreeBranch?: string;
   claudeProfile?: ChatToolProfile;
   codexProfile?: CodexChatProfile;
   antigravityProfile?: ChatToolProfile;
@@ -254,6 +328,7 @@ interface ChatPrompt {
   uploads?: string[];
   permission?: ChatPermission;
   confirmFull?: boolean;
+  review?: ChatTurnReviewIntent;
 }
 
 export type ChatCommand =
@@ -275,4 +350,89 @@ export interface ChatChanges {
     edited: boolean;
   }[];
   diff?: { staged?: string; unstaged?: string; notice?: string };
+}
+
+export type ChatReviewMode = 'off' | 'next-turn' | 'auto';
+export type ChatReviewPreferenceMode = 'off' | 'auto';
+export type ChatReviewStatus = 'queued' | 'running' | 'completed' | 'failed' | 'cancelled' | 'skipped';
+export type ChatReviewSeverity = 'high' | 'medium' | 'low';
+export type ChatReviewReasonCode =
+  | 'no_patches'
+  | 'limit_files'
+  | 'limit_bytes'
+  | 'secret_detected'
+  | 'invalid_evidence'
+  | 'unsupported_patch'
+  | 'revoked'
+  | 'queue_full'
+  | 'reviewer_unavailable'
+  | 'timeout'
+  | 'invalid_output'
+  | 'quota_or_error'
+  | 'cancelled'
+  | 'interrupted_restart'
+  | 'storage_error';
+
+export interface ChatTurnReviewIntent {
+  mode: 'next-turn' | 'auto';
+  reviewer?: ChatAgent;
+  model?: string;
+}
+
+export interface ChatReviewFinding {
+  id: string;
+  patchId: string;
+  patchOrdinal: number;
+  lineId: string;
+  lineNumber?: number;
+  path: string;
+  severity: ChatReviewSeverity;
+  title: string;
+  impact: string;
+  suggestion: string;
+  dismissed: boolean;
+  /** Cited hunk excerpt while retained in bounded in-memory cache (up to 15 min). */
+  excerpt?: string;
+  /** Unix time in milliseconds when the client must discard the excerpt. */
+  excerptExpiresAt?: number;
+  /** 1-based line offset within `excerpt` corresponding to `lineId`. */
+  highlightLine?: number;
+  /** True once the cited hunk snapshot expired from memory. */
+  excerptExpired?: boolean;
+}
+
+export interface ChatReviewRecord {
+  id: string;
+  chatId: string;
+  turnId: string;
+  reviewer: ChatAgent;
+  model: string;
+  status: ChatReviewStatus;
+  reasonCode?: ChatReviewReasonCode;
+  reason?: string;
+  inputDigest?: string;
+  fileCount: number;
+  patchCount: number;
+  durationMs?: number;
+  costUsd?: number | null;
+  findings: ChatReviewFinding[];
+  createdAt: string;
+  updatedAt: string;
+  completedAt?: string;
+}
+
+export interface ChatReviewPreference {
+  chatId: string;
+  mode: ChatReviewPreferenceMode;
+  reviewer: ChatAgent;
+  model: string;
+  updatedAt?: string;
+}
+
+export interface ChatReviewsResponse {
+  preference: ChatReviewPreference;
+  reviews: ChatReviewRecord[];
+  available: boolean;
+  unavailableReason?: string;
+  defaultModel: string;
 }
