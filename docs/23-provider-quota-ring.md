@@ -1,6 +1,6 @@
 # 23 — Provider quota ring
 
-**Proposal for desktop and web.** Place one ring immediately above the **Keyboard shortcuts** (?) button in the left rail. Opening it teaches the three positions. After that, a glance at the closed ring should answer “Which provider is running low?” The ring reports the lowest remaining percentage among the limits each local CLI can report. Session token counts, context size, daily spend and credits cannot tell us that percentage.
+The desktop and web apps show a three-part indicator above **Settings & more** in the left rail. Each slice shows the lowest remaining percentage among the limits its local CLI can report. Opening the indicator reveals the provider names, percentages and reset times.
 
 ![Rail button and expanded popover with Codex above, Antigravity on the lower right and Claude on the lower left](assets/provider-quota-ring.svg)
 
@@ -8,7 +8,7 @@
 
 ## One visual rule
 
-Use the same SVG component and clockwise slot table at both sizes. Start at 12 o’clock and measure clockwise. Leave a narrow gap at each boundary so identical colors remain distinguishable. Keep arc lengths fixed even at 0% and 100%. Never rotate, sort, hide or redistribute slots when a CLI is missing.
+Use the same SVG component and clockwise slot table at both sizes. Each provider gets an equal rounded slice, even at 0% and 100%. Gaps keep adjacent slices distinct when their colors match. Never rotate, sort, hide or redistribute slots when a CLI is missing.
 
 | Slot | Center | Provider key | Label |
 | --- | --- | --- | --- |
@@ -16,9 +16,9 @@ Use the same SVG component and clockwise slot table at both sizes. Start at 12 o
 | Lower right | 4 o’clock | `antigravity` | Antigravity |
 | Lower left | 8 o’clock | `claude-code` | Claude |
 
-Each slot spans 120° including its gap. Use a 22 px ring with a 3 px stroke inside the existing 40 px button and a roughly 116 px ring in the popover. Use the [shell color tokens](../apps/web/src/index.css). Proposed starting thresholds use the remaining value before display rounding.
+Each slot spans 120° including its gap. The 22 px icon inside the 40 px rail button uses proportionally wider gaps and heavier outlines than the 116 px popover graphic (96 px on narrow screens). The outlines mix [shell status colors](../apps/web/src/index.css) with the muted text color, retaining more red for critical readings. The thresholds use the remaining value before display rounding.
 
-| Remaining | Arc | Text equivalent |
+| Remaining | Slice | Text equivalent |
 | --- | --- | --- |
 | Above 30% | Green (`--done`) | Available |
 | Above 10% through 30% | Orange (`--attention`) | Low |
@@ -29,9 +29,9 @@ Show the same summary on hover and keyboard focus, for example “Codex 68% left
 
 ## Interaction
 
-- In [Sidebar.tsx](../apps/web/src/components/Sidebar.tsx), insert `ProviderQuotaButton` inside `Rail` between `RailSleepIndicator` and the help button. Keep it available with the sidebar collapsed. It opens an overlay without changing the selected view or chat. Keep the bottom controls reachable on short screens, including when Machines and the sleep indicator are visible.
+- In [Sidebar.tsx](../apps/web/src/components/Sidebar.tsx), insert `ProviderQuotaButton` inside `Rail` between `RailSleepIndicator` and `RailMenu`. Keep it available with the sidebar collapsed. It opens an overlay without changing the selected view or chat. Keep the bottom controls reachable on short screens, including when Machines and the sleep indicator are visible.
 - Open on click, Enter or Space. Anchor to the right, constrain to the viewport and allow internal scrolling. Follow [Dropdown](../apps/web/src/components/Dropdown.tsx) for native `popover="auto"` behavior. Use a labelled non-modal dialog with `aria-expanded` and `aria-controls`. Focus **Refresh** when opened by keyboard. Escape restores trigger focus. Outside click and a second click dismiss it.
-- Position each provider’s name and **% left** next to its own arc. Below, show the limiting window, model group if applicable and next reset in local time, including the day when needed. **All limits** expands the full breakdown with remaining percentages, resets and check times. At narrow widths keep the ring orientation and use position-labelled rows below it.
+- Position each provider’s name and **% left** next to its own slice. Below, show the limiting window, model group if applicable and next reset in local time, including the day when needed. **All limits** expands the full breakdown with remaining percentages, resets and check times. At narrow widths keep the ring orientation and use position-labelled rows below it.
 - Label the source **This computer** even while viewing a remote chat. Explain that the provider CLIs may contact their services. Show a shared check time only for a single successful refresh cycle. For mixed results show times and errors per provider. **Refresh** rechecks installed providers independently.
 
 ## Data and calculation
@@ -46,12 +46,12 @@ The local Antigravity sample included multiple model groups, `5h` and `weekly` w
 
 1. Normalize each reported limit to `{ group?, minutes, remainingPct, resetsAt? }` in a separate view model. Keep existing shared phone and Chat payloads compatible. For Codex and Claude use `100 - used`. For Antigravity multiply the fraction by 100, map known durations to minutes and parse ISO resets to epoch milliseconds. Accept an absent reset as “Reset unknown” only for a valid Antigravity bucket.
 2. Reject non-finite or out-of-range numbers, malformed dates, unknown durations and windows whose reset is at or before now. Never silently replace missing values with zero. Mark partial coverage when some reported groups cannot be read.
-3. Choose the **minimum** remaining percentage across valid windows and groups. Break ties by shorter duration then stable group label. Example — 82% left for five hours and 6% left for the week gives a red 6% weekly reading. For Antigravity, prefer the **Gemini** model group(s) when present so third-party pools (such as Claude and GPT models) do not override Antigravity's primary Gemini arc, falling back to all groups if no Gemini group is reported. For Claude, a model-scoped weekly limit (such as Fable) is listed in **All limits** and in the Chat usage command, but the account-wide windows drive the arc while any is active. Smart routing ignores model-scoped limits. Name the limiting group and show all groups in **All limits**. Never imply all models are blocked.
+3. Choose the **minimum** remaining percentage across valid windows and groups. Break ties by shorter duration then stable group label. Example — 82% left for five hours and 6% left for the week gives a red 6% weekly reading. For Antigravity, prefer the **Gemini** model group(s) when present so third-party pools (such as Claude and GPT models) do not override Antigravity's primary Gemini slice, falling back to all groups if no Gemini group is reported. For Claude, a model-scoped weekly limit (such as Fable) is listed in **All limits** and in the Chat usage command, but the account-wide windows drive the slice while any is active. Smart routing ignores model-scoped limits. Name the limiting group and show all groups in **All limits**. Never imply all models are blocked.
 4. Format to whole percentages where possible, keeping enough precision at boundaries to explain the color. Show “<1% left” for a positive remainder below 1%. Never infer a refill from the clock. When a window resets, drop it and recompute from the others while fetching a new reading.
 
 ## Keeping the closed ring useful
 
-- Once the daemon is connected, the document is visible and `chatAgents` discovery has completed, fetch installed providers concurrently. Render each response as it arrives. Distinguish a missing CLI, unsupported version, empty result and failed lookup where the source permits. Keep the other arcs usable on failure.
+- Once the daemon is connected, the document is visible and `chatAgents` discovery has completed, fetch installed providers concurrently. Render each response as it arrives. Distinguish a missing CLI, unsupported version, empty result and failed lookup where the source permits. Keep the other slices usable on failure.
 - Start with a five-minute refresh interval while visible, including with the popover closed. Recheck on opening or returning to the foreground if the observation is at least one minute old. Schedule the earliest known reset separately. Coalesce concurrent triggers per provider and rate-limit repeated reset and manual retries. Back off on failures. Avoid probes on keystrokes, tab changes and component rerenders.
 - Keep readings in memory, timestamped at successful receipt. A failed refresh can retain an unexpired reading with a visible warning and its original timestamp. At ten minutes turn it gray, including when the reset is unknown. On disconnect clear the readings and stop timers. Re-evaluate expiry on wake before showing colors. Ignore superseded responses after reconnect or provider changes.
 - Each lookup can start a CLI. Measure startup cost, process cleanup and request frequency with several windows before shipping. Share in-flight work across clients in the daemon. If periodic probes prove expensive, favor a longer visible interval with explicit refresh and adjust the stale cutoff accordingly.

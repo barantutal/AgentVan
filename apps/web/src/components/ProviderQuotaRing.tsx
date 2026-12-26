@@ -1,15 +1,14 @@
 import { PROVIDER_QUOTA_SLOTS, type ProviderQuotaSlotView, type QuotaTone } from '../providerQuota.ts';
 
-/**
- * Shared 112-degree top arc (8-degree gap at each 120-degree boundary) on a radius-50 circle.
- * Rotated 0° (Codex, 12 o'clock), 120° (Antigravity, 4 o'clock), 240° (Claude, 8 o'clock).
- */
-const TOP_ARC_PATH = 'M-41.45 -27.96 A50 50 0 0 1 41.45 -27.96';
+// Rotate one rounded sector about the origin. Give the small rail icon wider
+// gutters so neighboring providers stay distinct even when their tones match.
+const RAIL_SLICE = 'M-6.26 -6.81 A9.25 9.25 0 0 1 6.26 -6.81 Q7.1 -5.9 6.1 -5.37 L0.45 -2.11 Q0 -1.85 -0.45 -2.11 L-6.1 -5.37 Q-7.1 -5.9 -6.26 -6.81Z';
+const PANEL_SLICE = 'M-7.76 -7 A10.45 10.45 0 0 1 7.76 -7 Q8.75 -6.1 7.49 -5.31 L0.55 -1.3 Q0 -0.98 -0.55 -1.3 L-7.49 -5.31 Q-8.75 -6.1 -7.76 -7Z';
 
-const TONE_STROKE: Record<QuotaTone, string> = {
-  available: 'var(--done)',
-  low: 'var(--attention)',
-  critical: 'var(--error)',
+const TONE_COLOR: Record<QuotaTone, string> = {
+  available: 'color-mix(in srgb, var(--done) 68%, var(--muted))',
+  low: 'color-mix(in srgb, var(--attention) 68%, var(--muted))',
+  critical: 'color-mix(in srgb, var(--error) 85%, var(--muted))',
   unavailable: 'var(--faint)',
 };
 
@@ -22,14 +21,19 @@ export function ProviderQuotaRing({
   size: number;
   className?: string;
 }) {
+  const compact = size <= 24;
   return (
     <svg
       aria-hidden="true"
       focusable="false"
       width={size}
       height={size}
-      viewBox="-60 -60 120 120"
-      fill="none"
+      viewBox="-12 -12 24 24"
+      fill="currentColor"
+      fillOpacity={0.24}
+      stroke="currentColor"
+      strokeWidth={compact ? 1.6 : 0.65}
+      strokeLinejoin="round"
       className={`shrink-0 ${className}`}
     >
       {PROVIDER_QUOTA_SLOTS.map((def, index) => {
@@ -38,10 +42,8 @@ export function ProviderQuotaRing({
         return (
           <path
             key={def.agent}
-            d={TOP_ARC_PATH}
-            stroke={TONE_STROKE[tone]}
-            strokeWidth={16}
-            strokeLinecap="butt"
+            d={compact ? RAIL_SLICE : PANEL_SLICE}
+            color={TONE_COLOR[tone]}
             transform={def.rotation ? `rotate(${def.rotation})` : undefined}
           />
         );
