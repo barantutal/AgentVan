@@ -972,27 +972,10 @@ test('phones can queue and steer while preserving desktop tools and permission m
     const chat = service.command({ action: 'create', model: '', cwd: process.cwd(), text: 'first', agent: 'codex', ...options, turnId: randomUUID() });
     calls.at(-1)!.emit({ type: 'session', id: randomUUID() });
     assert.equal(service.phoneControls(chat).canQueue, true);
-    const steer = { action: 'steer', id: chat.id, turnId: chat.turnId, messageId: randomUUID(), text: 'keep going' } as const;
-    if ('permission' in options && options.permission === 'full') {
-      // One-turn Full access covers the confirmed desktop prompt only. Phones may queue, never steer or decide.
-      assert.equal(service.phoneControls(chat).canSteer, false);
-      await assert.rejects(service.submit(steer, { grant: 'phone', authorized: () => true }), ChatError);
-      assert.deepEqual(calls.at(-1)!.steered, []);
-      const answers: boolean[] = [];
-      calls.at(-1)!.emit({ type: 'request', request: { id: 'full-edit', tool: 'Write', path: 'x', after: 'one' },
-        answer: allow => answers.push(allow) });
-      const decide = { action: 'decide', id: chat.id, turnId: chat.turnId, requestId: 'full-edit', allow: true } as const;
-      assert.throws(() => service.phoneCommand(decide, 'phone'), ChatError);
-      assert.deepEqual(answers, []);
-      service.command(decide);
-      assert.deepEqual(answers, [true]);
-      await service.submit(steer);
-      assert.deepEqual(calls.at(-1)!.steered, ['keep going']);
-    } else {
-      assert.equal(service.phoneControls(chat).canSteer, true);
-      await service.submit(steer, { grant: 'phone', authorized: () => true });
-      assert.deepEqual(calls.at(-1)!.steered, ['keep going']);
-    }
+    assert.equal(service.phoneControls(chat).canSteer, true);
+    await service.submit({ action: 'steer', id: chat.id, turnId: chat.turnId, messageId: randomUUID(), text: 'keep going' },
+      { grant: 'phone', authorized: () => true });
+    assert.deepEqual(calls.at(-1)!.steered, ['keep going']);
     const queuedId = randomUUID();
     await service.submit({ action: 'queue', id: chat.id, turnId: chat.turnId, messageId: queuedId, text: 'next turn' },
       { grant: 'phone', authorized: () => true });

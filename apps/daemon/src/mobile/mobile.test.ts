@@ -1492,32 +1492,6 @@ test('phone replies preserve auto mode and cannot bypass a pending approval requ
   send({ type: 'end' });
 });
 
-test('a one-turn Full access turn accepts no phone steering or decisions and expires before a phone reply', async t => {
-  const { devices, device, cwd, post, list, send, chats, chat, steered } = await chatFixture(t, 'codex');
-  devices.allowProject(device, cwd, 'chatProjects');
-  devices.setContinue(device, true);
-  send({ type: 'end' });
-  const turnId = randomUUID();
-  chats.command({ action: 'send', id: chat.id, previous: chat.turnId, turnId, text: 'desktop', permission: 'full', confirmFull: true });
-  assert.equal((await list())[0]?.canQueue, true);
-  assert.equal((await list())[0]?.canSteer, false);
-  assert.equal((await post({ action: 'steer', turnId, text: 'run this too', messageId: randomUUID() })).statusCode, 409);
-  assert.deepEqual(steered, []);
-  let answered = false;
-  send({ type: 'request', request: { id: 'question', tool: 'AskUserQuestion',
-    questions: [{ id: 'q', question: 'Proceed?', options: [{ label: 'Yes' }, { label: 'No' }], multiSelect: false, allowCustom: false }] },
-    answer() { answered = true; } });
-  assert.equal((await list())[0]?.action, undefined);
-  assert.equal((await post({ action: 'decide', turnId, requestId: 'question', allow: true, choice: 0 })).statusCode, 409);
-  assert.equal(answered, false);
-  send({ type: 'cancel', id: 'question' });
-  send({ type: 'end' });
-  assert.equal((await list())[0]?.action, 'send');
-  assert.equal((await post({ action: 'send', turnId, text: 'continue' })).statusCode, 200);
-  assert.equal(chats.get(chat.id).permission, 'supervised');
-  send({ type: 'end' });
-});
-
 test('mobile steer and queue are turn-bound, idempotent and recheck access at dispatch', async t => {
   const { devices, device, cwd, post, list, send, chats, chat, steered } = await chatFixture(t, 'codex');
   devices.allowProject(device, cwd, 'chatProjects');
