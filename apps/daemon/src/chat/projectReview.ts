@@ -67,8 +67,10 @@ export function projectPatches(diff: string): ChatFileChange[] {
     const del = /^deleted file mode 100(644|755)$/.test(lines[1]!);
     const i = add || del ? 2 : 1;
     const index = /^index [a-f0-9]{4,64}\.\.[a-f0-9]{4,64}( 100(?:644|755))?$/.exec(lines[i]!);
-    if (!index || !!index[1] !== (!add && !del) ||
-        lines[i + 1]?.replace(/\t$/, '') !== '--- ' + (add ? '/dev/null' : 'a/' + file) ||
+    if (!index || !!index[1] !== (!add && !del)) throw new SnapshotError(unsupported);
+    // Git prints no hunks when an empty file is added or deleted.
+    if ((add || del) && lines.length === i + 2 && lines[i + 1] === '') return { path: file, kind: add ? 'add' : 'delete', diff: '' };
+    if (lines[i + 1]?.replace(/\t$/, '') !== '--- ' + (add ? '/dev/null' : 'a/' + file) ||
         lines[i + 2]?.replace(/\t$/, '') !== '+++ ' + (del ? '/dev/null' : 'b/' + file) ||
         !lines[i + 3]?.startsWith('@@ ')) throw new SnapshotError(unsupported);
     return { path: file, kind: 'update', diff: lines.slice(i + 3).join('\n') };

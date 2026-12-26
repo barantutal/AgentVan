@@ -106,15 +106,22 @@ export function stripToolSummary(value: unknown): RecordObj {
   return out;
 }
 
-/** Builds a clean unified diff hunk for snippet replacements, locating the line in the pre-edit file when readable. */
-function formatSnippetDiff(filePath: string, chunks: readonly { target: string; replacement: string; startLine?: number }[]): string {
+/**
+ * Builds a clean unified diff hunk for snippet replacements, locating the line in the pre-edit file when readable.
+ * An applied edit no longer contains its target, so keep those hunks patch-relative instead of guessing a line.
+ */
+function formatSnippetDiff(
+  filePath: string, chunks: readonly { target: string; replacement: string; startLine?: number }[], applied: boolean,
+): string {
   let fileText: string | undefined;
-  try {
-    const stat = fs.statSync(filePath);
-    if (stat.isFile() && stat.size <= 1024 * 1024) {
-      fileText = fs.readFileSync(filePath, 'utf8').replaceAll('\r\n', '\n');
-    }
-  } catch { /* File may not exist yet or be unreadable. */ }
+  if (!applied) {
+    try {
+      const stat = fs.statSync(filePath);
+      if (stat.isFile() && stat.size <= 1024 * 1024) {
+        fileText = fs.readFileSync(filePath, 'utf8').replaceAll('\r\n', '\n');
+      }
+    } catch { /* File may not exist yet or be unreadable. */ }
+  }
 
   const sections: string[] = [];
   for (const chunk of chunks) {
@@ -129,7 +136,7 @@ function formatSnippetDiff(filePath: string, chunks: readonly { target: string; 
     }
     const oldLines = before === '' ? [] : before.replace(/\n$/, '').split('\n');
     const newLines = after === '' ? [] : after.replace(/\n$/, '').split('\n');
-    const header = `@@ -${lineNo},${oldLines.length} +${lineNo},${newLines.length} @@`;
+    const header = applied ? '@@' : `@@ -${lineNo},${oldLines.length} +${lineNo},${newLines.length} @@`;
     sections.push([
       header,
       ...oldLines.map(line => '-' + line),
@@ -173,7 +180,7 @@ export interface FileApprovalResult {
   paths: string[];
 }
 
-export function extractFileApproval(toolCall: RecordObj): FileApprovalResult | undefined {
+export function extractFileApproval(toolCall: RecordObj, applied = false): FileApprovalResult | undefined {
   const input = isRecord(toolCall.rawInput) ? toolCall.rawInput : {};
   const content = Array.isArray(toolCall.content) ? toolCall.content : [];
   const diffs = content.filter(entry => isRecord(entry) && entry.type === 'diff') as RecordObj[];
@@ -210,14 +217,14 @@ export function extractFileApproval(toolCall: RecordObj): FileApprovalResult | u
       if (!isRecord(edit) || typeof edit.Target !== 'string' || typeof edit.Replacement !== 'string') return;
       chunks.push({ target: edit.Target, replacement: edit.Replacement });
     }
-    const change: ChatFileChange = { path: inputPath, kind: 'update', diff: formatSnippetDiff(inputPath, chunks) };
+    const change: ChatFileChange = { path: inputPath, kind: 'update', diff: formatSnippetDiff(inputPath, chunks, applied) };
     return { request: { id: randomUUID(), tool: 'Patch', changes: [change] }, paths: [inputPath] };
   }
 
   // 4. `replace_file_content` / `multi_replace_file_content` chunks
   const chunks = readReplacementChunks(input);
   if (chunks && inputPath) {
-    const change: ChatFileChange = { path: inputPath, kind: 'update', diff: formatSnippetDiff(inputPath, chunks) };
+    const change: ChatFileChange = { path: inputPath, kind: 'update', diff: formatSnippetDiff(inputPath, chunks, applied) };
     return { request: { id: randomUUID(), tool: 'Patch', changes: [change] }, paths: [inputPath] };
   }
 
@@ -265,7 +272,7 @@ export function extractFileApproval(toolCall: RecordObj): FileApprovalResult | u
       const oldText = typeof diff.oldText === 'string' ? diff.oldText : '';
       const patchText = isAdd
         ? diff.newText.replaceAll('\r\n', '\n').split('\n').map(l => '+' + l).join('\n')
-        : formatSnippetDiff(filePath, [{ target: oldText, replacement: diff.newText }]);
+        : formatSnippetDiff(filePath, [{ target: oldText, replacement: diff.newText }], applied);
       changes.push({ path: filePath, kind: isAdd ? 'add' : 'update', diff: patchText });
       paths.push(filePath);
     }

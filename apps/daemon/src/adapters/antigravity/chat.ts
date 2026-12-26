@@ -698,7 +698,7 @@ export function antigravityProtocol(
         const isEditTool = current?.kind === 'edit' || current?.kind === 'delete' || current?.kind === 'move' ||
           ['edit_file', 'write_file', 'write_to_file', 'replace_file_content', 'multi_replace_file_content'].includes(current?.name ?? '');
         const edit = acceptedEdits.get(u.toolCallId) ?? (!isFailed && unprompted && isEditTool
-          ? extractFileApproval({ ...current }) : undefined);
+          ? extractFileApproval({ ...current }, true) : undefined);
         const fallbackPaths = !isFailed && !edit && unprompted && isEditTool && current
           ? (describeAntigravityToolCall({ ...current }).files ?? []) : undefined;
         const paths = edit?.paths ?? (fallbackPaths?.length ? fallbackPaths : undefined);

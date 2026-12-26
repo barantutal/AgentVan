@@ -428,6 +428,8 @@ exit ${code}
   const clean = '{"findings":[]}';
   assert.deepEqual((await run(clean)).rawOutput, { findings: [] });
   assert.deepEqual((await run(clean, 0, [{ type: 'item.completed', item: { type: 'reasoning', text: 'checked' } }])).rawOutput, { findings: [] });
+  // Codex emits non-fatal CLI warnings as error items. They are not tool calls.
+  assert.deepEqual((await run(clean, 0, [{ type: 'item.completed', item: { type: 'error', message: 'Model metadata not found.' } }])).rawOutput, { findings: [] });
   const args = fs.readFileSync(path.join(cwd, 'args'), 'utf8').trim().split('\n');
   for (const arg of ['--ephemeral', '--ignore-user-config', 'read-only', 'gpt-5.4', 'model_reasoning_effort="high"']) {
     assert.ok(args.includes(arg));

@@ -26,7 +26,7 @@ Keep the active choice visible beside the composer. For example, after Codex cha
 
 - Codex, Claude Code and Antigravity can each be reviewed by either of the other two or by Gemini. Gemini Chat cannot edit files. Each automatic review uses one independent reviewer. Manual reviews are separate and leave chat preferences unchanged.
 - Limit automatic review to direct local Chat sends. Exclude terminal sessions, orchestration, remote and phone submissions, slash commands, queued messages and review-generated requests. A steering message belongs to its existing turn. Leave edit approvals, automatic permission review, memory review and handoff unchanged.
-- **This turn only** reviews the applied patch sequence. Shell edits, external tools and changes made outside Chat may be missing. **Auto** starts with the same evidence. Only explicit permission allows it to switch to **Working tree** on size or file-count overflow. A skipped card offers a separately confirmed **Review working tree** action.
+- **This turn only** reviews the applied patch sequence. Shell edits, subagent edits, external tools and changes made outside Chat may be missing. **Auto** starts with the same evidence. Only explicit permission allows it to switch to **Working tree** on size or file-count overflow. A skipped card offers a separately confirmed **Review working tree** action.
 - Keep fixes user-directed. No automatic reply, write, commit, merge, blocking gate or loop between agents. A user-sent fix is a new turn and can receive its own review.
 
 ## From a completed edit to a finding

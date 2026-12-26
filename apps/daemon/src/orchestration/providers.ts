@@ -346,10 +346,10 @@ export function parseTurn(kind: string, output: string, _streamed = false) {
       const detail = failed?.error?.message ?? failed?.message ?? 'Codex turn failed.';
       throw new Error(String(detail).slice(-2000));
     }
+    // Codex reports non-fatal warnings (config, deprecation, model metadata) as `error` items.
     usedTools = events.some(
       (e) => (e.type === 'item.started' || e.type === 'item.updated' || e.type === 'item.completed')
-        && e.item?.type !== 'agent_message'
-        && e.item?.type !== 'reasoning',
+        && !['agent_message', 'reasoning', 'error'].includes(e.item?.type),
     );
     text = events.findLast((e) => e.type === 'item.completed' && e.item?.type === 'agent_message')?.item?.text;
     const u = completed.usage;

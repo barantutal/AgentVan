@@ -28,7 +28,7 @@ export function projectDisclosure(reviewer: ChatReviewRecord['reviewer'], scope:
 }
 
 export const REVIEW_SCOPE_NOTE =
-  'Covers reported file edits only. Shell edits and changes made by external tools may be missing.';
+  'Covers reported file edits only. Shell edits, subagent edits and changes made by external tools may be missing.';
 
 export const REVIEW_CLEAN_LABEL = 'No issues found in the reviewed patches';
 

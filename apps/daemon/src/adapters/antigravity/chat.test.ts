@@ -1048,3 +1048,29 @@ test('Antigravity native Auto never silently omits oversized writes or unrecogni
     invalidEvidence: true,
   });
 });
+
+test('Antigravity native Auto keeps applied snippet edits patch-relative instead of guessing a line', t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agentvan-agy-applied-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const file = path.join(dir, 'big.ts');
+  // The tool already replaced the target on line 250 when the completion arrives.
+  fs.writeFileSync(file, Array.from({ length: 300 }, (_, i) => i === 249 ? 'changed' : 'line ' + (i + 1)).join('\n'));
+  const { events, rpc } = harness(baseChat({ cwd: dir, model: '', permission: 'auto', antigravityProfile: 'full' }), 'edit');
+  const sessionId = randomUUID();
+  rpc.start();
+  rpc.receive({ id: 'init', result: { protocolVersion: 2, agentCapabilities: { sessionCapabilities: { resume: {} } } } });
+  rpc.receive({
+    id: 'session',
+    result: {
+      sessionId,
+      configOptions: [{ id: 'mode', category: 'mode', type: 'select', currentValue: 'auto', options: [{ value: 'default' }, { value: 'auto' }] }],
+    },
+  });
+  const update = (value: object) => rpc.receive({ method: 'session/update', params: { sessionId, update: value } });
+  update({ sessionUpdate: 'tool_call', toolCallId: 'tc', name: 'edit_file', kind: 'edit',
+    rawInput: { Path: file, Edits: [{ Target: 'line 250', Replacement: 'changed' }] } });
+  update({ sessionUpdate: 'tool_call_update', toolCallId: 'tc', status: 'completed' });
+  assert.deepEqual(events.at(-1), {
+    type: 'edited', paths: [file], itemId: 'tc', changes: [{ path: file, kind: 'update', diff: '@@\n-line 250\n+changed' }],
+  });
+});

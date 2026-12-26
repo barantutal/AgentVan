@@ -207,7 +207,8 @@ export class CliReviewRunner implements ChatReviewerRunner {
         Array.isArray(data.findings) && Array.isArray(data.contextFiles) && data.contextFiles.length <= 3 &&
         data.contextFiles.every(f => typeof f === 'string' && f.length <= 512)) {
       if (!data.contextFiles.length) res.content = { findings: data.findings };
-      else if (!data.findings.length) {
+      else {
+        // The schema permits early findings beside a request. The follow-up returns the complete list.
         const context = await evidence.readContext(data.contextFiles);
         signal?.throwIfAborted();
         const final = await this.cli.run({

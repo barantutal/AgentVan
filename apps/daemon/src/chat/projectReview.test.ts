@@ -78,6 +78,40 @@ test('working tree and branch exclude each other, screen new files and bound rel
   assert.equal((await tree()).ok, false);
 });
 
+test('empty tracked files stay reviewable and early findings do not block the context round', async t => {
+  const { cwd, git, write } = repo(t);
+  write('gone.ts', '');
+  git('add', '.');
+  git('commit', '-qm', 'empty');
+  git('checkout', '-qb', 'topic');
+  git('rm', '-q', 'gone.ts');
+  write('__init__.py', '');
+  write('file one.ts', 'changed\n');
+  git('add', '.');
+  git('commit', '-qm', 'feature');
+  const branch = await captureProjectReview('c', 't', { scope: 'branch', cwd, target: 'main' }, new AbortController().signal);
+  assert.ok(branch.ok);
+  assert.deepEqual(branch.evidence.patches.map(p => [p.path, p.kind]),
+    [['__init__.py', 'add'], ['file one.ts', 'update'], ['gone.ts', 'delete']]);
+  const mode = 'diff --git a/a.sh b/a.sh\nold mode 100644\nnew mode 100755\n';
+  assert.throws(() => projectPatches(mode));
+  assert.throws(() => projectPatches('diff --git a/a.ts b/a.ts\nindex 1111111..2222222 100644\n'));
+
+  const finding = { patchId: 'p2', lineId: 'L1', severity: 'low', title: 'Title', impact: 'Impact', suggestion: 'Fix' };
+  const prompts: string[] = [];
+  const cli = new CliReviewRunner('codex', { cliRunner: {
+    model: '',
+    async run(req) {
+      prompts.push(req.prompt);
+      return { content: { findings: [finding], ...(prompts.length === 1 ? { contextFiles: ['util.ts'] } : {}) }, costUsd: 1 };
+    },
+  } });
+  const review = await cli.run({ scope: 'branch', evidence: branch.evidence });
+  assert.equal(prompts.length, 2);
+  assert.match(prompts[1]!, /answer = 42/);
+  assert.deepEqual(review.rawOutput, { findings: [finding] });
+});
+
 test('PR review binds a numeric PR to the checkout and rejects missing coverage and unsafe diff headers', async t => {
   const { cwd, git, write } = repo(t);
   write('util.ts', 'change\n');

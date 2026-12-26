@@ -134,7 +134,8 @@ export function parseCodexPatch(
   if (!['add', 'update', 'delete'].includes(kind)) {
     return { ok: false, reasonCode: 'unsupported_patch', reason: 'Skipped review because the patch operation is unsupported.' };
   }
-  if (typeof rawDiff !== 'string' || !rawDiff.trim()) {
+  // Add and delete carry literal file bodies, so an empty file such as __init__.py is valid.
+  if (typeof rawDiff !== 'string' || (kind === 'update' && !rawDiff.trim())) {
     return { ok: false, reasonCode: 'unsupported_patch', reason: 'Skipped review because an applied patch was empty.' };
   }
   if (UNSAFE_TEXT.test(rawDiff)) {
