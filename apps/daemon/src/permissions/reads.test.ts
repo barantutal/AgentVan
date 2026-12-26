@@ -116,3 +116,88 @@ test('calendar handoff permits only a reviewed free slot with no raw model field
   assert.equal(suggestedSlot(text, args, { ...data, busy: [slot] }), undefined);
   assert.equal(suggestedSlot(text, { ...args, timeMax: slot.start }, data), undefined);
 });
+
+test('permission routes reject untrusted callers, changed scope and duplicate decisions', async t => {
+  const { buildServer } = await import('../server.ts');
+  const { permissions, accounts, session, db } = setup(t);
+  const host = '127.0.0.1:4777';
+  const origin = 'http://' + host;
+  const headers = { host, origin, cookie: 'agentvan_token=fixture' };
+  const app = await buildServer({ accounts, orchestration: { permissions },
+    config: { token: 'fixture', allowedOrigins: [origin], webDist: '/nonexistent' },
+  } as unknown as Parameters<typeof buildServer>[0]);
+  t.after(() => app.close());
+  let calls = 0;
+  accounts.read = async () => { calls++; return { busy: ['private result'] } as never; };
+  const pending = session.read(account, 'events', args, 'attempt');
+  const url = '/api/permissions';
+  const payload = { id: permissions.list()[0]!.id, choice: 'once' };
+  const post = () => app.inject({ method: 'POST', url, headers, payload });
+  const current = await app.inject({ url, headers });
+  assert.equal(current.headers['cache-control'], 'no-store');
+  assert.equal(current.json().requests[0].label, account.label);
+  assert.equal((await app.inject({ url: url + '?taskId=other', headers })).json().requests.length, 0);
+  assert.equal((await app.inject({ url, headers: { host } })).statusCode, 401);
+  assert.equal((await app.inject({ method: 'POST', url, headers: { ...headers, cookie: 'mobile=fixture' }, payload })).statusCode, 401);
+  assert.equal((await app.inject({ method: 'POST', url, headers: { ...headers, origin: 'https://other.invalid' }, payload })).statusCode, 403);
+  assert.equal((await app.inject({ method: 'POST', url, headers, payload: { ...payload, taskId: 'other' } })).statusCode, 400);
+  assert.equal(calls, 0);
+  const results = await Promise.all([post(), post()]);
+  assert.deepEqual(results.map(r => r.statusCode).sort(), [200, 409]);
+  await pending;
+  session.dispatch();
+  session.finish();
+  assert.equal(calls, 1);
+  assert.equal(permissions.history(task.runId, 'other').length, 0);
+  assert.equal(permissions.history()[1]?.reason, 'model_dispatch');
+  const journal = db.prepare('SELECT * FROM task_permissions JOIN permission_events ON grant_id=id').all();
+  assert.doesNotMatch(JSON.stringify(journal), /private|2027-02/i);
+  db.prepare('UPDATE permission_events SET at=0').run();
+  assert.deepEqual(permissions.history(), []);
+});
+
+test('legacy assignment hints, rollback and unrelated checkouts cannot authorize reads', t => {
+  const { accounts, permissions } = setup(t);
+  accounts.list = () => [account];
+  const legacy = [{ accountId: account.id, agent: task.agent }];
+  assert.deepEqual(accounts.assigned(legacy, task.agent, task.taskId), []);
+  assert.deepEqual(accounts.assigned([{ ...legacy[0]!, taskId: task.taskId }], 'other', task.taskId), []);
+  assert.equal(permissions.enabled(process.cwd(), 'off'), false);
+  assert.equal(permissions.enabled(process.cwd(), 'malformed'), false);
+  assert.equal(permissions.enabled(process.cwd(), process.cwd()), true);
+  assert.equal(permissions.enabled(process.cwd(), '/'), false);
+});
+
+test('an exhausted search approval cannot authorize a retry or a different parameter', async t => {
+  const { permissions, accounts, session } = setup(t);
+  const slack = { ...account, provider: 'slack' as const };
+  let calls = 0;
+  accounts.read = async () => { calls++; throw new Error('private message'); };
+  const read = () => session.read(slack, 'search', { query: 'test' }, 'a');
+  const first = read();
+  permissions.decide(permissions.list()[0]!.id, 'once');
+  await assert.rejects(first, /Account read failed/);
+  const again = read();
+  const second = permissions.list()[1]!;
+  assert.equal(second.state, 'pending');
+  permissions.decide(second.id, 'deny');
+  await assert.rejects(again);
+  assert.equal(calls, 1);
+});
+
+test('invalid scopes never prompt, and a changed checkout stops result delivery', async t => {
+  const { accounts, permissions, signal } = setup(t);
+  let current = true;
+  const session = permissions.session(task, accounts, signal.signal, () => current);
+  await assert.rejects(session.read(account, 'events', { ...args, timeMax: args.timeMin }, 'attempt'));
+  await assert.rejects(session.read(account, 'events', { ...args, query: 'broader' }, 'attempt'));
+  assert.deepEqual(permissions.list(), []);
+  accounts.read = async () => ({ busy: [] }) as never;
+  const read = session.read(account, 'events', args, 'attempt');
+  permissions.decide(permissions.list()[0]!.id, 'once');
+  await read;
+  current = false;
+  assert.throws(session.dispatch);
+  assert.equal(permissions.history()[0]!.reason, 'scope_changed');
+  assert.equal(permissions.list().length, 0);
+});

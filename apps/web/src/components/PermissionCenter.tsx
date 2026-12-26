@@ -27,6 +27,15 @@ function fields(r: PermissionRequest) {
     (r.operation === 'get' ? ', including the message body.' : '.');
 }
 
+const reasons: Record<string, string> = {
+  scope_changed: 'Project or policy changed', requested: 'Awaiting approval', once: 'Allowed once', task: 'Allowed up to four reads',
+  consumed: 'Read started', received: 'Result received', model_dispatch: 'Submitted to model CLI',
+  read_failed: 'Read failed', locked: 'Launches locked', ended: 'Worker finished', denied: 'Denied',
+  cancelled: 'Cancelled', revoked: 'Revoked', restart: 'Daemon restarted', expired: 'Expired',
+  disconnected: 'Account disconnected', reconnected: 'Account reconnected', review: 'Private answer ready',
+  private: 'Answer kept private', share: 'Approved slot shared',
+};
+
 const time = (value: number) => new Date(value).toLocaleString();
 
 export function PermissionCenter({ runId, taskId }: { runId?: string; taskId?: string }) {
@@ -40,7 +49,7 @@ export function PermissionCenter({ runId, taskId }: { runId?: string; taskId?: s
     let timer: ReturnType<typeof setTimeout>;
     async function poll() {
       try {
-        const next = await api.permissions(runId);
+        const next = await api.permissions(runId, taskId);
         if (live) { setData(next); setOffline(false); }
       } catch {
         if (live) { setData(undefined); setOffline(true); }
@@ -50,7 +59,7 @@ export function PermissionCenter({ runId, taskId }: { runId?: string; taskId?: s
     }
     void poll();
     return () => { live = false; clearTimeout(timer); };
-  }, [runId, refresh]);
+  }, [runId, taskId, refresh]);
 
   async function decide(id: string, choice: PermissionChoice) {
     setBusy(true);
@@ -74,7 +83,7 @@ export function PermissionCenter({ runId, taskId }: { runId?: string; taskId?: s
             onClick={() => void decide(r.id, choice)}>{label}</button>
         );
         return <article key={r.id} className="space-y-2 rounded-lg border border-border bg-panel p-3">
-          <h4 role="status" className="font-semibold">{r.state === 'pending' ? 'Review account access' : 'Active access'} · {r.taskId}</h4>
+          <h4 role="status" className="font-semibold">{r.review ? 'Review private answer' : r.state === 'pending' ? 'Review account access' : 'Active access'} · {r.taskId}</h4>
           <p>Project {r.project} · {r.projectId.slice(0, 10)} · Run {r.runId.slice(0, 8)} · {r.agent} · {r.model}</p>
           <p><bdi>{r.label}</bdi> · {r.provider} · {r.operation}</p>
           <pre className="whitespace-pre-wrap rounded bg-bg p-2" dir="ltr">{JSON.stringify(JSON.parse(r.parameters), null, 2)}</pre>
@@ -98,7 +107,7 @@ export function PermissionCenter({ runId, taskId }: { runId?: string; taskId?: s
         <summary className="cursor-pointer font-medium">Permission history · {history.length}</summary>
         <ol className="mt-2 max-h-56 overflow-auto">
           {history.map((r, i) => <li key={i} className="border-t border-border py-1">
-            {time(r.at)} · {r.taskId} · {r.agent} · {r.provider} {r.operation} · <strong>{r.reason}</strong>
+            {time(r.at)} · {r.runId.slice(0, 8)} · {r.taskId} · {r.agent} · {r.provider} {r.operation} · {r.accountId.slice(0, 8)} · <strong>{reasons[r.reason] ?? r.reason}</strong>
           </li>)}
         </ol>
       </details>}

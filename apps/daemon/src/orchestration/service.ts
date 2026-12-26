@@ -646,15 +646,16 @@ export class Orchestrator {
     this.gate?.check();
     const assigned = phase === 'worker' && this.accounts?.assigned(r.accountAssignments, input.kind, activityKey);
     if (this.accounts && assigned && assigned.length) {
+      if (!this.permissions.enabled(r.cwd)) throw new Error('Account reads disabled for this project. Remove task account selections to continue.');
       const identify = () => projectIdentity(fs.realpathSync(r.cwd), input.kind);
       const projectId = identify();
       const session = this.permissions.session({ runId: r.id, taskId: activityKey, projectId,
-        agent: input.kind, model: input.model ?? 'default', policyRevision: r.revision }, this.accounts, input.signal, () => identify() === projectId, path.basename(r.cwd));
+        agent: input.kind, model: input.model ?? 'default', policyRevision: r.revision }, this.accounts, input.signal, () => identify() === projectId && this.permissions.enabled(r.cwd), path.basename(r.cwd));
       try {
         return await withAccountReads(session, assigned, input.prompt,
           () => r.activities?.[activityKey]?.attemptId,
           (prompt, includesResults) => this.recordedTurn(r, task, activityKey, phase,
-            { ...input, prompt, privatePrompt: true, readOnly: input.readOnly || includesResults, signal: session.signal() }));
+            { ...input, prompt, privatePrompt: true, beforeLaunch: session.dispatch, readOnly: input.readOnly || includesResults, signal: session.signal() }));
       } finally {
         session.finish();
       }
@@ -724,6 +725,7 @@ export class Orchestrator {
         });
         if (input.privatePrompt) {
           this.endActivity(r, activityKey, 'failed', 'Private turn stopped');
+          if (errKind === 'quota') throw new Error('Private turn quota exhausted.');
           throw new Error('Private turn stopped. Review the task before retrying.');
         }
         if (!wasSteered && errKind === 'transient' && transientAttempt < maxRetries) {
@@ -1273,6 +1275,7 @@ export class Orchestrator {
         nextModel = '';
         nextEffort = '';
       }
+      r.accountAssignments = r.accountAssignments?.filter(a => a.taskId !== task.id);
       Object.assign(task, { agent: choice.agent, model: nextModel, effort: nextEffort, reason: safeText(choice.reason) });
       this.agentEvents?.run(r, 'provider_changed', String(r.revision), { taskId: task.id });
       this.save(r);

@@ -733,3 +733,38 @@ test('required isolated checks stop the run before delivery on a denied write or
   assert.equal(paused.verification?.results[0], 'failed');
   await assert.rejects(fs.access(target));
 });
+
+test('quota after a private lookup discards the result before provider reassignment', async t => {
+  const { db, cwd, dir, providers } = await fixture(t, { tasks: [item('first')], checks: [[process.execPath, '-e', 'process.exit(0)']] });
+  const account = { id: 'aaaa1111-2222-4333-8444-555555555555', provider: 'slack' as const, label: 'Private team', identity: 'fixture' };
+  const accounts = new IntegrationAccounts(db, 'fixture', 4777);
+  accounts.list = () => [account];
+  accounts.read = async () => ({ messages: [{ text: 'private reply' }] }) as never;
+  const service = new Orchestrator(db, dir, providers, accounts);
+  providers.inventory = async () => resources.map(r => ({ ...r, quotaPool: r.kind }));
+  const turn = providers.turn;
+  providers.turn = async input => {
+    const usage = { agent: input.kind, durationMs: 1, tokens: 1, reportedUsd: null };
+    if (input.kind === 'claude-code') {
+      if (input.prompt.includes('private reply')) throw new Error('quota exhausted, private reply');
+      return { text: JSON.stringify({ readIntegration: { accountId: account.id, operation: 'search', args: { query: 'private search' } } }), usage };
+    }
+    assert.doesNotMatch(input.prompt, /private reply|private search|Private team/);
+    if (input.prompt.startsWith('Reassign')) {
+      assert.equal(service.permissions.list().length, 0);
+      return { text: JSON.stringify({ agent: 'codex', model: '', effort: '', reason: 'Available' }), usage };
+    }
+    return turn(input);
+  };
+  const { id } = await service.create({ ...options, cwd });
+  const planned = await wait(service, id, 'plan');
+  const saved = await service.action(id, { action: 'accounts', revision: planned.revision,
+    accountAssignments: [{ taskId: 'first', agent: 'claude-code', accountId: account.id }] });
+  await service.action(id, { action: 'approve', revision: saved.revision });
+  for (let i = 0; i < 250 && !service.permissions.list().length; i++) await sleep(20);
+  service.permissions.decide(service.permissions.list()[0]!.id, 'task');
+  const reviewed = await wait(service, id, 'review');
+  assert.equal(reviewed.plan!.tasks[0]!.agent, 'codex');
+  assert.deepEqual(reviewed.accountAssignments, []);
+  assert.doesNotMatch(JSON.stringify(reviewed), /private reply|private search|Private team/);
+});

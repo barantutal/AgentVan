@@ -27,6 +27,7 @@ export interface AgentTurn {
   project: string;
   prompt: string;
   privatePrompt?: boolean;
+  beforeLaunch?: () => void;
   /** One-shot memory decisions in an empty directory, without the normal worker tools. */
   memoryReview?: boolean;
   readOnly: boolean;
@@ -674,6 +675,7 @@ export class CliProviders implements Providers {
     t.onProgress?.({ step: 'Starting CLI…' });
     if (allowed && !allowed()) throw new Error('Agent launches are locked.');
     t.signal.throwIfAborted();
+    t.beforeLaunch?.();
     const { stdout } = await command(
       bin,
       turnArgs({ ...t, paid: allowPaidEnv }, resource.models),

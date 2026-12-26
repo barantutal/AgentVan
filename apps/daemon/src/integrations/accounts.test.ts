@@ -116,6 +116,7 @@ test('OAuth callbacks consume state, save only encrypted credentials and authori
   ]);
   assert.deepEqual(refreshed, ['gmail-refresh', 'slack-refresh']);
   assert.match(JSON.stringify(search), /"subject":"Release"/);
+  assert.doesNotMatch(JSON.stringify(search), /Release at noon|bodyHtml|"body"/);
   assert.match(JSON.stringify(message), /Release at noon\./);
   assert.deepEqual(events, { busy: [{ start: '2027-01-01T10:30:00.000Z', end: '2027-01-01T11:00:00.000Z' }], incomplete: true });
   assert.match(JSON.stringify(slack), /Release approved/);

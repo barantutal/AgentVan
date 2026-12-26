@@ -132,12 +132,22 @@ export class IntegrationAccounts {
     return ids.size ? this.list().filter(account => ids.has(account.id)) : [];
   }
 
-  async read(account: IntegrationAccount, operation: string, args: Record<string, unknown>, signal: AbortSignal) {
+  async read(account: IntegrationAccount, operation: string, args: Record<string, unknown>, signal: AbortSignal,
+    check: () => void = () => {}) {
     signal.throwIfAborted();
     const row = this.account(account.id);
     const credentials = await this.currentCredentials(row);
     signal.throwIfAborted();
-    const result = await readService(this.fetcher, row.provider, credentials.access, operation, args, signal);
+    const guarded: typeof fetch = (url, init) => {
+      signal.throwIfAborted();
+      check();
+      const current = this.account(row.id);
+      if (current.provider !== account.provider || current.label !== account.label || current.identity !== account.identity) {
+        throw new IntegrationError('Account changed. Review access again.');
+      }
+      return this.fetcher(url, init);
+    };
+    const result = await readService(guarded, row.provider, credentials.access, operation, args, signal);
     this.account(row.id); // A disconnect during the fetch invalidates the read as well.
     return result;
   }

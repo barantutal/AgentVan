@@ -16,6 +16,7 @@ import {
   type WorkPlan,
 } from '@agentvan/shared';
 import { api } from '../api.ts';
+import { PermissionCenter } from './PermissionCenter.tsx';
 import { projectLabels } from '../format.ts';
 import { formatCommandArgs } from '../planEditing.ts';
 import { useStore } from '../store.ts';
@@ -80,8 +81,6 @@ function statusBadgeClass(status: string): string {
   }
   return 'bg-raised text-muted';
 }
-
-import { PermissionCenter } from './PermissionCenter.tsx';
 
 function AccountPicker({
   accounts,

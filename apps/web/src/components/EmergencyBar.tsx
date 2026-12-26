@@ -17,10 +17,30 @@ export function EmergencyBar() {
   const state = useStore(s => s.launchLock);
   const connected = useStore(s => s.connected);
   const [view, setView] = useState<'preview' | 'report'>();
-  if (!state?.emergencyEnabled && !state?.locked) return null;
+  const running = useStore(s => Object.values(s.orchestrationRuns).some(r => r.phase === 'running'));
+  const settings = useStore(s => s.setSettingsTab);
+  const [count, setCount] = useState(0);
+  useEffect(() => {
+    if (!running || !connected) { setCount(0); return; }
+    let live = true;
+    let timer: ReturnType<typeof setTimeout>;
+    async function poll() {
+      try {
+        const next = await api.pendingAccess();
+        if (live) setCount(next.count);
+      } catch { if (live) setCount(0); }
+      finally { if (live) timer = setTimeout(poll, 3000); }
+    }
+    void poll();
+    return () => { live = false; clearTimeout(timer); };
+  }, [connected, running]);
+  const pending = count > 0 && <button type="button" className="text-xs font-semibold text-attention hover:underline"
+    onClick={() => settings('permissions')}>Review account requests ({count})</button>;
+  if (!state?.emergencyEnabled && !state?.locked) return pending || null;
   const stopping = state.report?.stopping;
   return (
     <div className="flex shrink-0 flex-wrap items-center justify-end gap-2 border-b border-border bg-panel px-3 py-1.5 text-xs">
+      {pending}
       <span role="status" className={state.locked ? 'font-medium text-attention' : 'text-muted'}>
         {!state.persisted ? 'Lock not saved' : stopping ? 'Stopping agents…' : state.locked ? 'Launches locked' : 'This computer'}
       </span>

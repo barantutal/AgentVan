@@ -1,7 +1,10 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import type { IntegrationAccount, PermissionChoice, PermissionEvent, PermissionRequest, ReadScope, TaskScope } from '@agentvan/shared';
 import type { DB } from '../db.ts';
 import type { LaunchGate } from '../launch-gate.ts';
+import { calendarTimestamp } from '../integrations/providers.ts';
 import type { IntegrationAccounts } from '../integrations/accounts.ts';
 
 const ttl = 600_000;
@@ -19,13 +22,20 @@ type Entry = {
 function parameters(account: IntegrationAccount, operation: string, args: Record<string, unknown>) {
   const fields = account.provider === 'calendar' && operation === 'events' ? ['timeMin', 'timeMax']
     : account.provider === 'gmail' && operation === 'get' ? ['messageId']
-    : account.provider !== 'calendar' && operation === 'search' ? ['query'] : [];
+    : (account.provider === 'gmail' || account.provider === 'slack') && operation === 'search' ? ['query'] : [];
   if (!fields.length || Array.isArray(args) || Object.keys(args).length !== fields.length ||
       fields.some(k => typeof args[k] !== 'string' || !(args[k] as string).trim() ||
         (args[k] as string).length > 512 || /[\x00-\x1f\u202a-\u202e\u2066-\u2069]/.test(args[k] as string))) {
     throw new Error('Unsupported account request.');
   }
-  return JSON.stringify(Object.fromEntries(fields.map(k => [k, args[k]])));
+  if (account.provider === 'calendar') {
+    const timeMin = calendarTimestamp(args.timeMin);
+    const timeMax = calendarTimestamp(args.timeMax);
+    if (!timeMin || timeMin >= timeMax) throw new Error('Invalid calendar interval.');
+    return JSON.stringify({ timeMin, timeMax });
+  }
+  if (operation === 'get' && !/^[a-z0-9_-]{1,128}$/i.test(String(args.messageId))) throw new Error('Invalid Gmail message ID.');
+  return JSON.stringify(Object.fromEntries(fields.map(k => [k, String(args[k]).trim()])));
 }
 
 // Only the live daemon holds original arguments and continuations. A database
@@ -34,13 +44,25 @@ export class ReadPermissions {
   private entries = new Map<string, Entry>();
 
   constructor(private db: DB, private gate?: LaunchGate) {
-    db.exec("UPDATE task_permissions SET state='expired', remaining=0 WHERE state IN ('pending','active')");
+    db.transaction(() => {
+      db.prepare(`INSERT INTO permission_events(at,grant_id,reason)
+        SELECT ?,id,'restart' FROM task_permissions WHERE state IN ('pending','active')`).run(Date.now());
+      db.exec("UPDATE task_permissions SET state='expired', remaining=0 WHERE state IN ('pending','active')");
+    })();
     this.prune();
     gate?.onLock(() => this.cancel(() => true, 'locked'));
   }
 
+  enabled(cwd: string, policy = process.env.AGENTVAN_ACCOUNT_READS ?? 'on') {
+    if (policy === 'on') return true;
+    if (!path.isAbsolute(policy)) return false;
+    try { return fs.realpathSync(cwd) === fs.realpathSync(policy); } catch { return false; }
+  }
+
   private prune() {
-    this.db.prepare('DELETE FROM task_permissions WHERE expires < ?').run(Date.now() - 30 * 86400000);
+    const cutoff = Date.now() - 30 * 86400000;
+    this.db.prepare('DELETE FROM permission_events WHERE at < ?').run(cutoff);
+    this.db.prepare('DELETE FROM task_permissions WHERE expires < ?').run(cutoff + ttl);
   }
 
   private event(id: string, reason: string) {
@@ -51,12 +73,12 @@ export class ReadPermissions {
     return [...this.entries.values()].map(e => ({ ...e.request }));
   }
 
-  history(runId?: string): PermissionEvent[] {
-    this.prune();
+  history(runId?: string, taskId?: string): PermissionEvent[] {
     const rows = this.db.prepare(`SELECT at,grant_id AS id,reason,scope FROM permission_events
       JOIN task_permissions ON grant_id=task_permissions.id
-      WHERE (? IS NULL OR json_extract(scope,'$.runId')=?) ORDER BY seq DESC LIMIT 100`)
-      .all(runId ?? null, runId ?? null) as { at: number; id: string; reason: string; scope: string }[];
+      WHERE at>=? AND (? IS NULL OR json_extract(scope,'$.runId')=?)
+        AND (? IS NULL OR json_extract(scope,'$.taskId')=?) ORDER BY seq DESC LIMIT 100`)
+      .all(Date.now() - 30 * 86400000, runId ?? null, runId ?? null, taskId ?? null, taskId ?? null) as { at: number; id: string; reason: string; scope: string }[];
     return rows.map(({ scope, ...row }) => ({ ...JSON.parse(scope), ...row }));
   }
 
@@ -122,6 +144,7 @@ export class ReadPermissions {
   private ask(scope: ReadScope, label: string, parameters: string, signal: AbortSignal) {
     this.gate?.check();
     signal.throwIfAborted();
+    this.prune();
     const id = randomUUID();
     const request: PermissionRequest = { ...scope, label, parameters, id, state: 'pending',
       remaining: 0, expires: Date.now() + ttl, lastUsed: null };
@@ -149,12 +172,21 @@ export class ReadPermissions {
     const invalidate = () => group.abort();
     const check = () => {
       combined.throwIfAborted();
-      if (!current()) throw new Error(stale);
+      if (!current()) {
+        this.cancel(r => used.some(e => e.request.id === r.id), 'scope_changed');
+        throw new Error(stale);
+      }
       for (const entry of used) this.check(entry);
     };
     return {
       check,
       signal: () => combined,
+      dispatch: () => {
+        check();
+        this.db.transaction(() => {
+          for (const e of used) this.event(e.request.id, 'model_dispatch');
+        })();
+      },
       review: async (text: string, slot?: string) => {
         check();
         const entry = used.at(-1)!;
@@ -175,7 +207,7 @@ export class ReadPermissions {
         if (!attemptId || !task.taskId || !task.runId || !task.projectId || !task.agent) throw new Error(stale);
         const params = parameters(account, operation, args);
         let entry = used.find(({ request: r }) => r.accountId === account.id && r.operation === operation &&
-          r.parameters === params && r.remaining > 0);
+          r.provider === account.provider && r.parameters === params && r.remaining > 0);
         if (!entry) {
           entry = this.ask({ ...task, accountId: account.id, provider: account.provider, operation, attemptId,
             lockRevision: this.gate?.snapshot().revision ?? '' }, account.label, params, combined);
@@ -195,7 +227,7 @@ export class ReadPermissions {
         })();
         r.remaining--;
         r.lastUsed = now;
-        const data = await accounts.read(account, operation, JSON.parse(params), entry.controller.signal).catch(() => {
+        const data = await accounts.read(account, operation, JSON.parse(params), entry.controller.signal, check).catch(() => {
           this.event(r.id, 'read_failed');
           throw new Error('Account read failed or was cancelled. Review access before retrying.');
         });

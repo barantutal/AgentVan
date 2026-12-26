@@ -207,11 +207,16 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
     return reply.redirect('/');
   });
 
-  app.get<{ Querystring: { runId?: string } }>('/api/permissions', async (req, reply) => {
+  app.get('/api/permissions/pending', async (_req, reply) => {
+    reply.header('Cache-Control', 'no-store');
+    return { count: deps.orchestration.permissions.list().filter(r => r.state !== 'active').length };
+  });
+  app.get<{ Querystring: { runId?: string; taskId?: string } }>('/api/permissions', async (req, reply) => {
     reply.header('Cache-Control', 'no-store');
     const service = deps.orchestration.permissions;
-    return { requests: service.list().filter(r => !req.query.runId || r.runId === req.query.runId),
-      history: service.history(req.query.runId) };
+    return { requests: service.list().filter(r => (!req.query.runId || r.runId === req.query.runId) &&
+      (!req.query.taskId || r.taskId === req.query.taskId)),
+      history: service.history(req.query.runId, req.query.taskId) };
   });
   app.post<{ Body: { id: string; choice: import('@agentvan/shared').PermissionChoice } }>('/api/permissions', async (req, reply) => {
     if (typeof req.body?.id !== 'string' || Object.keys(req.body).length !== 2 || !Object.hasOwn(req.body, 'choice')) {
@@ -244,7 +249,8 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
     const result = await deps.accounts.complete(req.params.provider, req.query.state, req.query.code);
     reply.header('cache-control', 'no-store').header('referrer-policy', 'no-referrer').type('text/plain; charset=utf-8');
     if (result.status === 'failed') return reply.code(400).send(result.error);
-    return reply.send('Account connected. Return to AgentVan to assign it to an agent.');
+    if (result.status === 'connected') deps.orchestration?.permissions?.cancel(r => r.accountId === result.account.id, 'reconnected');
+    return reply.send('Account connected. Return to AgentVan to select it for a task.');
   });
 
   const mobile = config.home ? setupMobile(app, deps) : undefined;

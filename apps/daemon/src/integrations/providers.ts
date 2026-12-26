@@ -86,7 +86,7 @@ function optionalString(value: unknown, max = 512) {
   return value.trim();
 }
 
-function timestamp(value: unknown) {
+export function calendarTimestamp(value: unknown) {
   const time = optionalString(value, 40);
   if (!time) return '';
   if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:\d{2})$/i.test(time) || !Number.isFinite(Date.parse(time))) {
@@ -157,15 +157,12 @@ export async function readService(fetcher: typeof fetch, provider: IntegrationPr
     return { messages, nextPageToken: result.nextPageToken };
   }
   if (provider === 'calendar' && operation === 'events') {
-    const requestedTimeMin = timestamp(args.timeMin);
-    const timeMax = timestamp(args.timeMax);
-    const timeMin = requestedTimeMin;
+    const timeMin = calendarTimestamp(args.timeMin);
+    const timeMax = calendarTimestamp(args.timeMax);
     if (!timeMin || !timeMax) throw new IntegrationError('Calendar access needs a start and end time.');
-    if (timeMin && timeMax && timeMin >= timeMax) throw new IntegrationError('The end of the date range must be after its start.');
-    const q = optionalString(args.query);
-    const pageToken = optionalString(args.pageToken, 2048);
-    const result = await get<{ items?: Record<string, unknown>[]; nextPageToken?: string; timeZone?: string }>(CALENDAR, {
-      ...(timeMin ? { timeMin } : {}), ...(timeMax ? { timeMax } : {}), ...(q ? { q } : {}), ...(pageToken ? { pageToken } : {}),
+    if (timeMin >= timeMax) throw new IntegrationError('The end of the date range must be after its start.');
+    const result = await get<{ items?: Record<string, unknown>[]; nextPageToken?: string }>(CALENDAR, {
+      timeMin, timeMax,
       singleEvents: 'true', orderBy: 'startTime', maxResults: String(limit),
       fields: 'nextPageToken,items(status,transparency,start(dateTime),end(dateTime))',
     });
@@ -173,8 +170,8 @@ export async function readService(fetcher: typeof fetch, provider: IntegrationPr
     let incomplete = !!result.nextPageToken || !Array.isArray(result.items) || (result.items?.length ?? 0) > limit;
     for (const event of (result.items ?? []).slice(0, limit)) {
       if (event.status === 'cancelled' || event.transparency === 'transparent') continue;
-      const start = timestamp((event.start as { dateTime?: string })?.dateTime);
-      const end = timestamp((event.end as { dateTime?: string })?.dateTime);
+      const start = calendarTimestamp((event.start as { dateTime?: string })?.dateTime);
+      const end = calendarTimestamp((event.end as { dateTime?: string })?.dateTime);
       if (!start || !end || start >= end) { incomplete = true; continue; }
       if (start < timeMax && end > timeMin) busy.push({ start: start < timeMin ? timeMin : start, end: end > timeMax ? timeMax : end });
     }
