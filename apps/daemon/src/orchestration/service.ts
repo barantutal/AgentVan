@@ -25,6 +25,7 @@ import { addUsage } from '../daily-usage.ts';
 import type { IntegrationAccounts } from '../integrations/accounts.ts';
 import { withAccountReads } from '../integrations/agent-read.ts';
 import { command } from './process.ts';
+import { failure, signature, warning, type FailureWindow } from '../loop-warning.ts';
 import { dataRule, handoff, InvalidHandoff, safeTask, safeText, sanitizeStoredOutput } from './handoff.ts';
 import {
   overlaps,
@@ -60,6 +61,7 @@ export interface RunActionRequest {
 
 interface InternalRun extends OrchestrationRun {
   repairRounds?: number;
+  checkFailures?: FailureWindow;
 }
 
 function validateLimits(opts: Partial<RunOptions>) {
@@ -135,8 +137,11 @@ function computeDecision(r: InternalRun): PendingDecision | null {
   return null;
 }
 
-function toSummary(r: OrchestrationRun): OrchestrationRunSummary {
+function toSummary(r: InternalRun): OrchestrationRunSummary {
+  const key = r.checkFailures?.key;
+  const index = key ? r.plan?.checks.findIndex((args, i) => key === signature([i, args])) ?? -1 : -1;
   return {
+    loopWarning: index < 0 ? undefined : warning(r.checkFailures, 'check', 'Acceptance check ' + (index + 1)),
     dailyUsage: r.dailyUsage,
     waitingSince: r.waitingSince,
     id: r.id,
@@ -565,6 +570,7 @@ export class Orchestrator {
     const r = normalizeRun({
       ...input,
       dailyUsage: undefined,
+      checkFailures: undefined,
       verification: undefined,
       maxTaskDurationSec: input.maxTaskDurationSec ?? DEFAULT_MAX_TASK_DURATION_SEC,
       maxRetries: input.maxRetries ?? DEFAULT_MAX_RETRIES,
@@ -644,7 +650,11 @@ export class Orchestrator {
       const worker = phase === 'worker' || phase === 'repair';
       const details = { attemptId, provider: input.kind, model: input.model, taskId: worker ? activityKey : undefined };
       const activity = r.activities?.[activityKey];
-      if (activity) activity.attemptId = attemptId;
+      if (activity) {
+        activity.attemptId = attemptId;
+        activity.receivedFrom = phase === 'worker'
+          ? r.plan?.tasks.find(t => t.id === activityKey)?.dependsOn : undefined;
+      }
       if (phase === 'worker') {
         for (const dep of r.plan?.tasks.find(t => t.id === activityKey)?.dependsOn ?? []) {
           if (r.work[dep]?.summary) this.agentEvents?.run(r, 'handoff', attemptId + ':' + dep,
@@ -774,6 +784,7 @@ export class Orchestrator {
         const data = JSON.parse(stripCodeFence(text));
         if (!Array.isArray(data?.tasks)) throw new Error('Leader returned an invalid task list.');
         r.plan = validatePlan({ tasks: [...completed, ...data.tasks], checks: data.checks }, r, resources, completed);
+        r.checkFailures = undefined;
         r.verification = undefined;
         for (const [id, state] of Object.entries(r.work)) if (state.status !== 'done') delete r.work[id];
         r.repairProposal = null;
@@ -899,6 +910,7 @@ export class Orchestrator {
           if (changed) delete r.work[t.id];
         }
         this.agentEvents?.run(r, 'approval_approved', String(r.revision), { resultCode: 'plan' });
+        if (JSON.stringify(r.plan) !== JSON.stringify(validated)) r.checkFailures = undefined;
         r.plan = validated;
         r.verification = undefined;
         r.repairProposal = null;
@@ -1365,6 +1377,7 @@ export class Orchestrator {
         const label = JSON.stringify(args.map(arg => safeText(arg, 1024)));
         this.gate?.check();
         const checkId = randomUUID();
+        const key = signature([index, args]);
         this.updateActivity(r, 'leader', { step: `Running check [${index + 1}/${total}]: ${args.join(' ').slice(0, 80)}` });
         try {
           const { stdout, stderr } = await command(args[0]!, args.slice(1), {
@@ -1374,12 +1387,16 @@ export class Orchestrator {
             onLine: (line) => this.updateActivity(r, 'leader', { output: line }),
           });
           this.agentEvents?.run(r, 'check_passed', checkId, { attemptId: checkId, resultCode: String(index) });
+          if (r.checkFailures?.key === key) r.checkFailures = undefined;
           r.verification.results[index] = 'passed';
           r.evidence.push(label + ' ✓\n' + safeText(stdout + stderr, 4000));
         } catch (err) {
           r.failedChecks++;
           if (!signal.aborted) this.agentEvents?.run(r, 'check_failed', checkId, { attemptId: checkId, resultCode: String(index) });
-          if (!signal.aborted) r.verification.results[index] = 'failed';
+          if (!signal.aborted) {
+            r.verification.results[index] = 'failed';
+            r.checkFailures = failure(r.checkFailures, 'check', key, checkId, Date.now(), r.tip);
+          }
           const message = safeText((err as Error).message, 4000);
           r.evidence.push(label + ' ✗\n' + message);
           checkFailure = { args, message };

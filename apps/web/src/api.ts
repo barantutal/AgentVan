@@ -18,6 +18,7 @@ import type {
   OrchestrationResource,
   OrchestrationRun,
   OrchestrationRunSummary,
+  RouteRun,
   RepairItem,
   RunOptions,
   WorkPlan,
@@ -253,6 +254,8 @@ export const api = {
   runProject: (cwd: string) => request<{ changes: string }>('/api/orchestration/project?cwd=' + encodeURIComponent(cwd)),
   resources: (cwd: string) => request<OrchestrationResource[]>('/api/orchestration/resources?cwd=' + encodeURIComponent(cwd)),
   runList: () => request<OrchestrationRunSummary[]>('/api/orchestration/runs'),
+  routeRun: (id: string, signal: AbortSignal) =>
+    request<RouteRun>('/api/orchestration/runs/' + encodeURIComponent(id) + '/routes', { signal }),
   run: (id: string) => request<OrchestrationRun>('/api/orchestration/runs/' + id),
   createRun: (body: RunOptions) => request<OrchestrationRun>('/api/orchestration/runs', { method: 'POST', body }),
   assignRunAccounts: (run: OrchestrationRun, accountAssignments: AccountAssignment[]) =>

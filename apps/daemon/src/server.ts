@@ -16,6 +16,7 @@ import type { MemoryReviews } from './memory-review.ts';
 import type { ReviewRequest, ReviewAction } from '@agentvan/shared';
 import { git as orchestrationGit } from './orchestration/workspace.ts';
 import type { Orchestrator } from './orchestration/service.ts';
+import { routeRun } from './orchestration/routes.ts';
 import type { IntegrationConnectRequest } from '@agentvan/shared';
 import type { IntegrationAccounts } from './integrations/accounts.ts';
 import { IntegrationError } from './integrations/providers.ts';
@@ -356,6 +357,10 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
   app.get('/api/orchestration/resources', async (req: FastifyRequest<{ Querystring: { cwd?: string } }>) =>
     deps.orchestration.providers.inventory(req.query.cwd ?? ''));
   app.get('/api/orchestration/runs', async () => deps.orchestration.summaries());
+  app.get('/api/orchestration/runs/:id/routes', async (req: FastifyRequest<{ Params: { id: string } }>, reply) => {
+    try { return routeRun(deps.orchestration.get(req.params.id)); }
+    catch { return reply.code(404).send({ error: 'Unknown run.' }); }
+  });
   app.get('/api/orchestration/runs/:id', async (req: FastifyRequest<{ Params: { id: string } }>, reply) => {
     try { return deps.orchestration.get(req.params.id); }
     catch { return reply.code(404).send({ error: 'Unknown run.' }); }

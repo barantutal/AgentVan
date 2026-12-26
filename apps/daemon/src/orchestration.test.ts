@@ -11,6 +11,7 @@ import { LaunchGate } from './launch-gate.ts';
 import { handoff, InvalidHandoff, safeText } from './orchestration/handoff.ts';
 import { IntegrationAccounts } from './integrations/accounts.ts';
 import { Orchestrator } from './orchestration/service.ts';
+import { routeRun } from './orchestration/routes.ts';
 import { classifyTurnError, parseStreamProgress, parseTurn, turnArgs, type Providers, type AgentTurn } from './orchestration/providers.ts';
 import { git } from './orchestration/workspace.ts';
 import { validatePlan, overlaps } from './orchestration/plan.ts';
@@ -130,6 +131,12 @@ test('cross-CLI tasks use dependencies, two approvals and refreshed tests after 
   const { id } = await service.create({ ...options, cwd });
   const pending = await wait(service, id, 'plan');
   assert.equal(calls.length, 0);
+  const planned = routeRun(pending);
+  assert.deepEqual(planned.tasks.map(t => t.id), ['leader', 'first', 'second', 'third']);
+  assert.deepEqual(planned.tasks[3]?.dependsOn, ['first', 'second']);
+  assert.deepEqual(planned.tasks[3]?.receivedFrom, []);
+  assert.equal(planned.tasks[3]?.tokens, null);
+  assert.deepEqual(planned.checks, ['unknown']);
   await assert.rejects(service.action(id, { action: 'apply', revision: pending.revision }));
   await service.action(id, { action: 'approve', revision: pending.revision });
   const review = await wait(service, id, 'review');
@@ -140,6 +147,13 @@ test('cross-CLI tasks use dependencies, two approvals and refreshed tests after 
   assert.ok(links.every(e => e.taskId === 'third' && e.parentAgentId === 'run:' + id &&
     e.attemptId === review.activities?.third?.attemptId));
   assert.ok(events.some(e => e.kind === 'check_passed'));
+  const detail = routeRun({ ...review, diff: 'sensitive diff'.repeat(30000), evidence: ['sensitive evidence'] });
+  assert.deepEqual(detail.tasks[3]?.receivedFrom, ['first', 'second']);
+  assert.deepEqual(detail.checks, ['passed']);
+  assert.equal(detail.tasks[3]?.tokens, 20);
+  assert.equal(detail.tasks[3]?.usd, null);
+  assert.doesNotMatch(JSON.stringify(detail), /sensitive|Finished first|accessSync|Add fixtures|lastOutput|workspace/);
+  assert.ok(JSON.stringify(detail).length < 12000);
   assert.doesNotMatch(JSON.stringify(events), /Finished first|accessSync|Add fixtures/);
   assert.match(review.diff, /diff --git a\/third/);
   assert.equal(await git(cwd, ['status', '--porcelain']), '');
@@ -176,7 +190,35 @@ test('dirty snapshot preserves staged and untracked user work; failed checks can
   assert.match(await git(cwd, ['diff', '--cached']), /user edit/);
 });
 
+test('three user retries of one check produce one warning, changing the plan clears it', async t => {
+  const { service, cwd, calls } = await fixture(t, {
+    tasks: [item('first')], checks: [[process.execPath, '-e', 'process.exit(2)']],
+  });
+  const { id } = await service.create({ ...options, cwd });
+  let run = await wait(service, id, 'plan');
+  let seriesId: string | undefined;
+  for (let count = 1; count <= 4; count++) {
+    await service.action(id, { action: 'approve', revision: run.revision });
+    run = await wait(service, id, 'paused');
+    const alert = service.summaries()[0]?.loopWarning;
+    if (count < 3) assert.equal(alert, undefined);
+    else {
+      assert.equal(alert?.samples.length, count);
+      assert.ok(alert?.id);
+      seriesId ??= alert.id;
+      assert.equal(alert.id, seriesId);
+      assert.doesNotMatch(JSON.stringify(alert), /process.exit/);
+    }
+  }
+  assert.deepEqual(calls, ['first']);
+  await service.action(id, { action: 'approve', revision: run.revision,
+    plan: { ...run.plan!, checks: [[process.execPath, '-e', 'process.exit(0)']] } });
+  await wait(service, id, 'review');
+  assert.equal(service.summaries()[0]?.loopWarning, undefined);
+});
+
 test('plan enforces capabilities, ownership, ordered dependencies and funding', () => {
+  assert.throws(() => validatePlan({ ...plan, tasks: [item('leader')] }, options, resources));
   for (const patch of [{ effort: 'max' }, { agent: 'unknown' }, { model: 'unknown' }, { dependsOn: ['third'] }, { owns: ['../repo'] }]) {
     assert.throws(() => validatePlan({ ...plan, tasks: [{ ...item('a'), ...patch }] }, options, resources));
   }

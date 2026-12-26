@@ -162,6 +162,7 @@ export interface SessionChatPreview {
 }
 
 export interface ChatSummary {
+  loopWarning?: import('./index.ts').LoopWarning;
   /** Only present when a provider had to restart within the current turn. */
   retryAttemptId?: string;
   turnStartedAt?: string;

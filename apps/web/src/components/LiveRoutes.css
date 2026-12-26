@@ -41,6 +41,78 @@
   min-height: 100%;
 }
 
+.av-task-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr);
+  background: var(--routes-surface);
+  border: 1px solid var(--routes-edge);
+  border-radius: 14px;
+  overflow-wrap: anywhere;
+}
+.av-task-tree {
+  padding: 12px;
+  max-height: 355px;
+  overflow-y: auto;
+  border-right: 1px solid var(--routes-edge);
+}
+.av-task-tree li { position: relative; }
+.av-task-tree li + li { padding-left: 20px; }
+.av-task-tree li + li::before {
+  content: '';
+  position: absolute;
+  left: 15px;
+  top: 0;
+  height: 100%;
+  border-left: 1px solid var(--routes-edge);
+}
+.av-task-tree li:last-child::before { height: 50%; }
+.av-task-tree li + li::after {
+  content: '';
+  position: absolute;
+  top: 50%;
+  left: 15px;
+  width: 14px;
+  border-top: 1px solid var(--routes-edge);
+}
+.av-task-tree button {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 12px 10px;
+  text-align: left;
+  border-radius: 9px;
+  border: 1px solid transparent;
+}
+.av-task-tree button:hover { background: var(--routes-paper); }
+.av-task-tree button[aria-pressed=true] {
+  background: color-mix(in srgb, var(--routes-act-bg) 14%, transparent);
+  border-color: color-mix(in srgb, var(--routes-lime-text) 38%, transparent);
+}
+.av-task-grid :focus-visible { outline: 2px solid var(--routes-lime-text); }
+.av-task-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--routes-sub); }
+.av-task-dot[data-status=running] { background: var(--accent); }
+.av-task-dot[data-status=done] { background: var(--done); }
+.av-task-dot[data-status=failed] { background: var(--error); }
+.av-task-dot[data-status=blocked] { background: var(--attention); }
+.av-task-inspector { padding: 18px; display: grid; gap: 14px; align-content: start; }
+.av-task-metrics {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 8px;
+  border-block: 1px solid var(--routes-edge);
+  padding-block: 10px;
+  font-variant-numeric: tabular-nums;
+}
+.av-task-grid dt { color: var(--routes-sub); }
+.av-task-metrics dd { margin-top: 3px; font-weight: 600; }
+.av-task-facts { display: grid; grid-template-columns: auto 1fr; gap: 8px 16px; }
+@container (max-width: 720px) {
+  .av-task-grid { grid-template-columns: minmax(0, 1fr); }
+  .av-task-tree { max-height: 230px; border-right: none; border-bottom: 1px solid var(--routes-edge); }
+  .av-task-inspector { padding: 14px; }
+}
+
 /* Header */
 .av-routes-head {
   display: flex;
@@ -629,6 +701,11 @@
   }
   .av-routes-tracks {
     display: none;
+  }
+  .av-routes-status {
+    max-width: 38%;
+    white-space: normal;
+    overflow-wrap: anywhere;
   }
   .av-routes-lane {
     height: auto;

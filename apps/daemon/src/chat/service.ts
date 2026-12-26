@@ -16,6 +16,7 @@ import { indexedTranscript } from '../search.ts';
 import type { SessionSource } from './source.ts';
 import type { DB } from '../db.ts';
 import { addUsage } from '../daily-usage.ts';
+import { ToolFailures } from '../loop-warning.ts';
 import { filesInProject } from './paths.ts';
 import { defaultMode, preferences, projectIdentity, projectRule, projectScope, remember, remembered } from './preferences.ts';
 import { readChatGlobalDefaults } from '../settings.ts';
@@ -44,7 +45,7 @@ export type ChatEvent =
   | { type: 'session'; id: string }
   | { type: 'text'; text: string; separate?: boolean }
   | { type: 'edited'; paths: string[]; itemId?: string; changes?: ChatFileChange[]; invalidEvidence?: boolean }
-  | { type: 'tool'; name: string; detail: string; key?: string; files?: string[]; subagentId?: string }
+  | { type: 'tool'; name: string; detail: string; key?: string; files?: string[]; subagentId?: string; callSignature?: string }
   | { type: 'result'; key: string; status: string; files?: string[]; subagentId?: string }
   | {
       type: 'subagent';
@@ -132,6 +133,7 @@ export interface ChatReviewHooks {
 }
 
 interface Live {
+  failures?: ToolFailures;
   chat: ChatSummary;
   startedAt: number;
   holdQueue?: boolean;
@@ -716,6 +718,14 @@ export class ChatService {
     return { turns, before: cursor };
   }
 
+  private resetFailures(live: Live) {
+    live.failures?.reset();
+    if (live.chat.loopWarning) {
+      delete live.chat.loopWarning;
+      this.publish(live, live.chat.status);
+    }
+  }
+
   private publish(live: Live, status?: ChatStatus) {
     clearTimeout(live.flush);
     live.flush = undefined;
@@ -1070,6 +1080,7 @@ export class ChatService {
         })
         : event.paths;
       this.recordFiles(live.chat, projectPaths, false);
+      if (projectPaths.length) this.resetFailures(live);
       if (live.reviewCollector) {
         if (event.invalidEvidence) live.reviewCollector.recordInvalidEvidence();
         else live.reviewCollector.record(event.itemId, event.changes);
@@ -1080,6 +1091,7 @@ export class ChatService {
     const last = items.at(-1);
     const base = { id: randomUUID(), at: now() };
     if (event.type === 'request') {
+      this.resetFailures(live);
       live.hasProviderOutput = true;
       const { tool, id } = event.request;
       if (this.gate?.blocked || live.holdQueue) {
@@ -1187,6 +1199,9 @@ export class ChatService {
         ...(event.subagentId ? { subagentId: event.subagentId } : {}),
       };
       if (event.key) live.tools.set(event.key, item);
+      if (event.key && event.callSignature && !live.queue.length && !event.subagentId) {
+        (live.failures ??= new ToolFailures()).start(event.key, event.callSignature);
+      }
       items.push(item);
     } else if (event.type === 'result') {
       const item = live.tools.get(event.key);
@@ -1195,6 +1210,13 @@ export class ChatService {
         if (event.files) item.files = this.displayFiles(live, event.files);
         if (event.subagentId) item.subagentId = event.subagentId;
         live.tools.delete(event.key);
+        if (live.failures && !live.queue.length) {
+          const warning = live.failures.finish(event.key, event.status);
+          if (warning || live.chat.loopWarning) {
+            live.chat.loopWarning = warning;
+            this.publish(live, live.chat.status);
+          }
+        }
       }
     } else {
       const previous = !event.separate && last?.kind === 'assistant' ? last : undefined;
@@ -1458,6 +1480,8 @@ export class ChatService {
       live.steering = undefined;
       if (this.live.get(cmd.id) !== live) throw new ChatError(stale);
       live.turn.items.push({ kind: 'user', id: cmd.messageId, at: now(), text: cmd.text });
+      live.failures?.reset();
+      delete live.chat.loopWarning;
       this.publish(live, live.chat.status);
       return live.chat;
     }
@@ -1769,6 +1793,7 @@ export class ChatService {
       delete chat.archived;
       delete chat.retryAttemptId;
       chat.turnId = cmd.turnId;
+      delete chat.loopWarning;
     }
     if (claudeProfile && chat.permission === 'deny-edits') throw new ChatError('Read only requires the Files profile.');
     if (codexProfile && chat.permission === 'deny-edits') throw new ChatError('Read only requires the Local profile.');

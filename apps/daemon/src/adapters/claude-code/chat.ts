@@ -1,4 +1,5 @@
 import { appliedChanges } from '../../chat/appliedEdit.ts';
+import { toolSignature } from '../../loop-warning.ts';
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
@@ -510,7 +511,8 @@ export function claudeProtocol(
               ...(prompt ? { item: { kind: 'user', text: prompt } } : {}),
             });
           } else {
-            emit({ type: 'tool', key: block.id, name: String(block.name), detail: describeRequest(block.name, block.input) ?? '' });
+            emit({ type: 'tool', key: block.id, name: String(block.name), detail: describeRequest(block.name, block.input) ?? '',
+              ...toolSignature(block.name, block.input) });
           }
         }
       }

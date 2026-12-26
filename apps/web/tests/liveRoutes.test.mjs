@@ -16,6 +16,26 @@ import {
   writeProjectMode,
 } from '../src/liveRoutes.ts';
 
+test('paused and summary-only runs stay separate across projects and warnings preserve the selected route', () => {
+  const orchestrationRuns = Object.fromEntries(Array.from({ length: 9 }, (_, i) => [
+    String(i), { id: String(i), goal: 'Same task', cwd: i % 2 ? '/repo/a' : '/repo/b',
+      phase: i === 0 ? 'paused' : 'running', pendingDecision: null, updatedAt: String(i) },
+  ]));
+  const input = { orchestrationRuns, chats: {}, terminals: {}, sessions: {}, tabOrder: [], removedHistory: new Set() };
+  const selected = 'orchestration:0';
+  orchestrationRuns[1].loopWarning = { id: 'one' };
+  const { routes, projects } = collectLiveRoutes(input);
+  assert.equal(routes.length, 9);
+  assert.equal(routes.find(r => r.id === selected).status, 'idle');
+  assert.equal(projects.find(p => p.key === '/repo/a').warningCount, 1);
+  assert.equal(projects.find(p => p.key === '/repo/b').warningCount, 0);
+  assert.equal(reconcileRouteSelection(selected, routes), selected);
+  const { visible } = partitionVisibleRoutes(routes, false, selected);
+  assert.ok(visible.some(r => r.id === selected));
+  assert.ok(visible.some(r => r.id === 'orchestration:1' && r.warning.id === 'one'));
+  assert.equal(collectLiveRoutes({ ...input, dismissed: new Set(['one']) }).routes.some(r => r.warning), false);
+});
+
 function makeChat(overrides = {}) {
   return {
     id: 'c1',

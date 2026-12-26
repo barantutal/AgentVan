@@ -1105,6 +1105,8 @@ export interface AgentStepLog {
 
 export interface AgentActivity {
   attemptId?: string;
+  /** Dependencies whose results were included in this attempt's prompt. */
+  receivedFrom?: string[];
   role: 'leader' | 'worker';
   taskId: string;
   agent: string;
@@ -1196,7 +1198,39 @@ export type OrchestrationPhase =
   | 'paused'
   | 'cancelled';
 
+export interface LoopWarning {
+  id: string;
+  kind: 'check' | 'tool';
+  label: string;
+  samples: { at: number; commit?: string }[];
+}
+
+export interface RouteTask {
+  id: string;
+  role: AgentActivity['role'];
+  provider: string;
+  model: string;
+  status: AgentActivity['status'];
+  dependsOn: string[];
+  receivedFrom: string[];
+  waiting: string | null;
+  step: string;
+  history: AgentStepLog[];
+  elapsedMs: number | null;
+  startedAt: string | null;
+  attempts: number;
+  tokens: number | null;
+  usd: number | null;
+}
+
+export interface RouteRun {
+  id: string;
+  tasks: RouteTask[];
+  checks: ('passed' | 'failed' | 'unknown')[];
+}
+
 export interface OrchestrationRunSummary {
+  loopWarning?: LoopWarning;
   dailyUsage?: DailyUsage;
   waitingSince?: number | null;
   workspaces?: string[];

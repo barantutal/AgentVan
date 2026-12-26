@@ -1,4 +1,5 @@
 import { spawn } from 'node:child_process';
+import { toolSignature } from '../../loop-warning.ts';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -349,7 +350,7 @@ export function geminiProtocol(
     if (u.sessionUpdate === 'tool_call' && typeof u.toolCallId === 'string' && u.toolCallId) {
       const desc = describeGeminiToolCall(u);
       activeTools.add(u.toolCallId);
-      emit({ type: 'tool', key: u.toolCallId, name: desc.name, detail: desc.detail });
+      emit({ type: 'tool', key: u.toolCallId, name: desc.name, detail: desc.detail, ...toolSignature(u.kind, u.rawInput) });
       if (u.status === 'completed' || u.status === 'failed') {
         activeTools.delete(u.toolCallId);
         emit({ type: 'result', key: u.toolCallId, status: u.status === 'failed' ? 'Failed' : 'Completed' });
