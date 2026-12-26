@@ -76,7 +76,7 @@ test('Claude import copies the reviewed selection, preserves provenance and neve
   assert.match(result.failed[0]!.error, /Body/);
   assert.equal(result.done.length, 2);
   const [guide, notes] = result.done;
-  assert.equal(guide?.id, 'projects/app/active/proje-rehberi');
+  assert.equal(guide?.id, 'projects/app/inbox/proje-rehberi');
   assert.equal(guide.source, 'imported');
   assert.equal(guide.modifiedAt, '2026-11-01');
   assert.equal(guide.originSessionId, 's1');
@@ -88,11 +88,14 @@ test('Claude import copies the reviewed selection, preserves provenance and neve
   assert.equal(notes.description, 'notes');
   assert.equal(fs.readFileSync(source, 'utf8'), markdown);
   assert.equal(fs.readFileSync(path.join(native, 'MEMORY.md'), 'utf8'), 'Index');
-  await memory.edit(guide.id, { body: 'Local edits' });
-  await memory.archive(notes.id);
+  assert.ok(guide.proposal?.quarantine);
+  await assert.rejects(memory.approve(guide.id), /individually/);
+  const approved = await memory.approve(guide.id, {}, guide.proposal.quarantine);
+  await memory.edit(approved.id, { body: 'Local edits' });
+  await memory.reject(notes.id);
   assert.equal((await post(payload)).json<MemoryBulkResult>().done.length, 0);
-  assert.equal(memory.get(guide.id)?.body, 'Local edits');
+  assert.equal(memory.get(approved.id)?.body, 'Local edits');
   assert.equal(memory.list().length, 2);
   const global = await post({ projectDir, scope: 'global', records: [records[1]] });
-  assert.equal(global.json<MemoryBulkResult>().done[0]?.id, 'global/active/proje-rehberi');
+  assert.equal(global.json<MemoryBulkResult>().done[0]?.id, 'global/inbox/proje-rehberi');
 });

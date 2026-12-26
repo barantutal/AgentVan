@@ -80,7 +80,9 @@ function BulkActions({ records, className = '' }: { records: AgentVanMemoryDTO[]
   const [confirm, setConfirm] = useState<'approve' | 'reject' | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  records = records.filter(r => !r.proposal?.quarantine);
   const count = records.length;
+  if (!count) return null;
 
   const run = async (action: 'approve' | 'reject') => {
     setBusy(true);
@@ -182,7 +184,7 @@ export function AgentVanMemorySections({ terms }: { terms: string[] }) {
         <Row
           key={m.id}
           memory={m}
-          hint={`${m.proposal?.action === 'update' ? 'update' : m.proposal?.action === 'archive' ? 'archive proposal' : 'new'} · ${relativeTime(m.proposal?.proposedAt ?? m.modifiedAt)}`}
+          hint={`${m.proposal?.quarantine ? 'Quarantine · ' : ''}${m.proposal?.action === 'update' ? 'update' : m.proposal?.action === 'archive' ? 'archive proposal' : 'new'} · ${relativeTime(m.proposal?.proposedAt ?? m.modifiedAt)}`}
         />
       ))}
 
@@ -450,7 +452,7 @@ function Detail({ memory, terms = [] }: { memory: AgentVanMemoryDTO; terms?: str
     setEditing(false);
     setError(null);
     setBusy(false);
-  }, [memory.id]);
+  }, [memory.id, memory.proposal?.quarantine]);
 
   const all = agentvan?.memories ?? [];
   // Links are resolved in the same scope first, then in the global scope.
@@ -476,7 +478,7 @@ function Detail({ memory, terms = [] }: { memory: AgentVanMemoryDTO; terms?: str
     if (busy) return Promise.resolve();
     setBusy(true);
     setError(null);
-    return api.memoryAction({ id: memory.id, action, edits }).then(
+    return api.memoryAction({ id: memory.id, action, edits, quarantine: memory.proposal?.quarantine }).then(
       async (result) => {
         await useStore.getState().loadAgentVan();
         go(stay ? result : null);
@@ -612,6 +614,10 @@ function Detail({ memory, terms = [] }: { memory: AgentVanMemoryDTO; terms?: str
             {PROPOSER[proposal.proposedBy] ?? proposal.proposedBy}
             {proposal.proposedAt ? ` · ${relativeTime(proposal.proposedAt)}` : ''}
           </p>
+          {proposal.quarantine && <p className="my-2 text-attention">
+            Quarantine · {SOURCE[memory.source ?? ''] ?? 'unknown source'} · Unverified source or access change.
+            Review this entry individually. Approval changes memory only.
+          </p>}
           {proposal.reason && <p className="mt-1.5">{proposal.reason}</p>}
           {proposal.evidence.map((e, i) => (
             <blockquote key={i} className="mt-2 border-l-2 border-accent pl-3 text-muted">
@@ -645,7 +651,7 @@ function Detail({ memory, terms = [] }: { memory: AgentVanMemoryDTO; terms?: str
           onSubmit={async (s) => {
             if (isInbox) {
               await api
-                .memoryAction({ id: memory.id, action: 'approve', edits: { name: s.name, type: s.type, description: s.description, body: s.body } })
+                .memoryAction({ id: memory.id, action: 'approve', quarantine: memory.proposal?.quarantine, edits: { name: s.name, type: s.type, description: s.description, body: s.body } })
                 .then(async () => {
                   await useStore.getState().loadAgentVan();
                   go(null);
@@ -669,7 +675,7 @@ function Detail({ memory, terms = [] }: { memory: AgentVanMemoryDTO; terms?: str
           </div>
 
           {current && proposal?.action !== 'archive' && (
-            <details className="mt-5 rounded-lg border border-border bg-panel px-3.5 py-2.5">
+            <details open={!!proposal?.quarantine} className="mt-5 rounded-lg border border-border bg-panel px-3.5 py-2.5">
               <summary className="cursor-pointer text-xs font-medium text-muted">Current record (replaced by this proposal if approved)</summary>
               <p className="mt-2 border-l-2 border-border pl-3 text-[13px] text-muted">{current.description}</p>
               <div className="mt-2 text-[13px] leading-relaxed text-muted">

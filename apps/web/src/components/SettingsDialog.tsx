@@ -69,13 +69,13 @@ const MEMORY_APPROVAL_OPTIONS: ReadonlyArray<{ value: MemoryApprovalMode; label:
     value: 'confident',
     label: 'Auto-apply when confident (recommended)',
     description:
-      'Clearly confirmed, low-risk facts and project context apply immediately. Updates to existing memories, global behavioral rules, deletions and uncertain items still wait in the review queue.',
+      'Verified, low-risk facts and project context apply immediately. Updates to existing memories, global behavioral rules, deletions and uncertain items still wait in the review queue.',
   },
   {
     value: 'auto',
-    label: 'Auto-apply all changes',
+    label: 'Auto-apply verified changes',
     description:
-      'All additions, edits and deletions apply immediately without waiting in the review queue; deleted entries are archived and can still be restored.',
+      'Automatically apply changes with matching user evidence. Unverified sources and permission changes always require individual review.',
   },
 ];
 

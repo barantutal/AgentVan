@@ -14,7 +14,7 @@ import { ReplyImageService } from './chat/replyImages.ts';
 import { ProjectCatalog } from './projects.ts';
 import { Devices } from './mobile/devices.ts';
 import { MemoryReviews } from './memory-review.ts';
-import { readUserTurns } from './review-evidence.ts';
+import { extractConversationTurns, readUserTurns } from './review-evidence.ts';
 import { CliProviders } from './orchestration/providers.ts';
 import { Orchestrator } from './orchestration/service.ts';
 import { createAntigravityAdapter } from './adapters/antigravity/index.ts';
@@ -202,7 +202,17 @@ async function main() {
   const memoryApprovalMode = () => settings.get().memoryApprovalMode;
   const episodes = new EpisodeService(db, store, search, adapters, memory, summarizer, gate);
   const memoryChanged = () => store.emit('change', { type: 'memory' });
-  const mcp = new McpServer(memory, db, '1.8.0', memoryChanged, memoryApprovalMode);
+  const mcp = new McpServer(memory, db, '1.8.0', memoryChanged, memoryApprovalMode, async (ctx, evidence) => {
+    const session = ctx.sessionId && store.getSession(ctx.sessionId);
+    if (!session || session.cwd !== ctx.cwd || session.agentKind !== ctx.agentKind || !session.transcriptPath) return false;
+    const adapter = adapters.get(session.agentKind);
+    if (!adapter) return false;
+    const { items } = await adapter.readItems(session.transcriptPath, { limit: 250 });
+    const normalize = (s: string) => s.trim().replace(/\s+/g, ' ');
+    // An agent-supplied quote alone cannot attest to a different proposed body.
+    return extractConversationTurns(items, session.id).some(turn =>
+      evidence.every(value => normalize(turn.user).includes(normalize(value))));
+  });
 
   const notifier = new Notifier(store, settings);
   sessions.onEvent = (prev, row, event) => {

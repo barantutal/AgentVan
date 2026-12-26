@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { type EpisodeContent, fold, MEMORY_TYPES, type MemoryApprovalMode, type MemoryType, searchTerms } from '@agentvan/shared';
 import type { DB } from './db.ts';
-import { MemoryError, type MemoryStore, searchMemories, slugify } from './memory-store.ts';
+import { changesAccess, MemoryError, type MemoryStore, searchMemories, slugify } from './memory-store.ts';
 import { isSensitiveMemoryText, maskSecrets } from './summarizer.ts';
 import { nowIso } from './util.ts';
 
@@ -173,6 +173,7 @@ export class McpServer {
     private readonly onChange: () => void = () => {},
     /** Memory approval policy: 'always', 'confident', 'auto', or legacy boolean (true='always', false='auto') */
     private readonly approvalPolicy: () => MemoryApprovalMode | boolean = () => 'always',
+    private readonly verify: (ctx: McpContext, evidence: string[]) => Promise<boolean> = async () => false,
   ) {}
 
   /** Handles a single JSON-RPC message. Returns null for notifications (messages without an ID). */
@@ -290,6 +291,9 @@ export class McpServer {
         const existing = this.memory.list().filter((r) => r.scope === scope && r.name === fields.name);
         const hasActive = existing.some((r) => r.status === 'active');
         const hasRejected = existing.some((r) => r.status === 'rejected');
+        const content = [fields.name, fields.description, fields.body, reason, rawQuote].join('\n');
+        const verified = !changesAccess(content) && !isSensitiveMemoryText(content) &&
+          await this.verify(ctx, [fields.description, fields.body, rawQuote]).catch(() => false);
         const canConfidentApply =
           mode === 'confident' &&
           confirmed &&
@@ -298,7 +302,7 @@ export class McpServer {
           !hasRejected &&
           !(scope === 'global' && (type === 'feedback' || type === 'project')) &&
           !isSensitiveMemoryText([fields.name, fields.description, fields.body, reason, rawQuote].join('\n'));
-        if (mode === 'auto' || canConfidentApply) {
+        if (verified && (mode === 'auto' || canConfidentApply)) {
           const outcome = await this.memory.apply({
             scope,
             ...fields,
@@ -316,6 +320,7 @@ export class McpServer {
         const outcome = await this.memory.propose({
           scope,
           ...fields,
+          verified,
           proposedBy: 'agent',
           reason,
           evidence: quote ? [{ sessionId: ctx.sessionId, quote }] : [],
@@ -360,15 +365,17 @@ export class McpServer {
         if (!record) throw new ToolError(`No approved memory named "${wanted}". Use memory_search to find the right name.`);
         const scopeLabel = record.scope === 'global' ? 'global' : 'project';
 
-        if (resolveApprovalMode(this.approvalPolicy()) === 'auto') {
+        const verified = !changesAccess(reason) && await this.verify(ctx, ['Archive memory ' + record.name, reason]).catch(() => false);
+        if (verified && resolveApprovalMode(this.approvalPolicy()) === 'auto') {
           const archived = await this.memory.archive(record.id);
-          this.log(ctx, 'archive', archived.id, 'body', reason.length, reason.slice(0, 200));
+          this.log(ctx, 'archive', archived.id, 'body', reason.length, 'archive');
           this.onChange();
           return text(`Archived "${record.name}" (${scopeLabel} scope). It is no longer active and can be restored from the Archive tab.`);
         }
         const outcome = await this.memory.proposeArchive({
           scope: record.scope,
           name: record.name,
+          verified,
           proposedBy: 'agent',
           reason,
           originAgent: ctx.agentKind ?? 'claude-code',

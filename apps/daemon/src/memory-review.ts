@@ -167,6 +167,7 @@ export class MemoryReviews {
     const scopes = this.memory.scopes();
     const records = [...new Set(request.ids)].map(id => {
       const r = this.memory.get(id);
+      if (r?.proposal?.quarantine) throw new MemoryError('Quarantined records require individual review.');
       if (r?.status !== 'inbox' || !r.proposal || !MEMORY_TYPES.includes(r.type as MemoryType)) {
         throw new MemoryError('A proposal changed. Refresh the queue.');
       }

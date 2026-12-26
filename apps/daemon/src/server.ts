@@ -1339,7 +1339,7 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
       const { id, action, edits } = req.body ?? ({} as MemoryActionRequest);
       switch (action) {
         case 'approve':
-          return memory.approve(String(id), edits ?? {});
+          return memory.approve(String(id), edits ?? {}, req.body.quarantine);
         case 'reject':
           return memory.reject(String(id));
         case 'archive':

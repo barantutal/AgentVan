@@ -861,6 +861,9 @@ export type MemoryType = 'user' | 'feedback' | 'project' | 'reference';
 export const MEMORY_TYPES: readonly MemoryType[] = ['user', 'feedback', 'project', 'reference'];
 
 export interface MemoryProposal {
+  verified?: boolean;
+  /** Revision of both proposal and current target during individual review. */
+  quarantine?: string;
   action: 'create' | 'update' | 'archive';
   proposedBy: 'extractor' | 'agent' | 'user';
   proposedAt: string | null;
@@ -915,6 +918,7 @@ export type MemoryAction = 'approve' | 'reject' | 'archive' | 'restore' | 'keep'
 export interface MemoryActionRequest {
   id: string;
   action: MemoryAction;
+  quarantine?: string;
   /** Fields changed while approving or editing */
   edits?: Partial<MemoryFields>;
 }

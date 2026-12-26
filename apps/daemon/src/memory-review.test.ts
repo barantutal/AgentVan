@@ -46,7 +46,7 @@ async function fixture(t: TestContext) {
     const result = await memory.propose({
       scope, name, type: 'feedback', description: 'Test database engine', body: quote,
       originSessionId: 's', reason: 'Use production dialect', proposedBy: 'extractor',
-      evidence: [{ sessionId: 's', quote }], source: 'extracted', ...extra,
+      evidence: [{ sessionId: 's', quote }], source: 'extracted', verified: true, ...extra,
     });
     assert.ok(result.ok);
     return result.record.id;
@@ -102,7 +102,7 @@ test('automatic review separates scopes, protects global, archives, changes to r
   const fields = { type: 'feedback' as const, body: 'Old rule', description: 'Original' };
   await f.memory.create('app', { name: 'update', ...fields });
   await f.memory.create('app', { name: 'archive', ...fields });
-  await f.memory.proposeArchive({ scope: 'app', name: 'archive', reason: 'test', proposedBy: 'agent', source: 'agent' });
+  await f.memory.proposeArchive({ scope: 'app', name: 'archive', reason: 'test', proposedBy: 'agent', source: 'agent', verified: true });
   const ids = [await f.propose('update'), await f.propose('world', { scope: 'global' }), await f.propose('drop'),
     'projects/app/inbox/archive', await f.propose('keep')];
   f.model.respond = async ids => JSON.stringify(ids.map(id => id.endsWith('/drop')
@@ -361,4 +361,11 @@ test('review allows global factual creates, global dismissals, factual updates, 
   assert.ok(f.memory.get(globalRuleId), 'global feedback rule stays in inbox');
   assert.ok(f.memory.get('projects/app/active/release-cadence'));
   assert.match(f.memory.get('projects/app/active/deploy-target')?.body ?? '', /canary/);
+});
+
+test('an unverified proposal cannot be routed through a model review', async t => {
+  const f = await fixture(t);
+  const id = await f.propose('unverified', { verified: false });
+  assert.throws(() => f.service.start(f.request([id])), /individual review/);
+  assert.equal(f.calls.length, 0);
 });

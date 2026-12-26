@@ -54,7 +54,7 @@ function Review({ project, single, close }: { project: MemoryProjectDTO; single?
     const first = result.done[0];
     return (
       <div role="status" className="space-y-2 rounded-lg border border-border p-3 text-xs">
-        <p>Imported {result.done.length}{first && ` into ${first.scope}`}. Skipped {result.failed.length}.</p>
+        <p>Queued {result.done.length} for review{first && ` into ${first.scope}`}. Skipped {result.failed.length}.</p>
         {result.failed.map(({ id, error }) => (
           <p className="break-words text-attention" key={id}>{id.split('/').pop()} — {error}</p>
         ))}
@@ -85,7 +85,7 @@ function Review({ project, single, close }: { project: MemoryProjectDTO; single?
         </select>
       </label>
       <p className="text-muted">
-        Agents {scope === 'global' ? 'in every project' : 'in the destination project'} can read these active copies.
+        Copies enter quarantine. Review each entry before agents can read it.
         {' '}Claude Code keeps the originals. Existing names are skipped.
       </p>
       {!single && (

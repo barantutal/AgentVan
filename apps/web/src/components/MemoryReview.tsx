@@ -15,6 +15,7 @@ const errorText = (e: unknown) => e instanceof Error ? e.message : 'Review faile
 
 export function ReviewButton({ records }: { records: AgentVanMemoryDTO[] }) {
   const activate = useStore(s => s.activate);
+  records = records.filter(r => !r.proposal?.quarantine);
   return <button type="button" className={button + ' text-accent'} onClick={() =>
     activate({ kind: 'memory', id: REVIEW, reviewIds: records.map(r => r.id) })}>
     {records.length ? 'Review with agent' : 'Review history'}
@@ -210,7 +211,7 @@ export function ReviewPanel() {
   const [error, setError] = useState('');
   const [retryIds, setRetryIds] = useState<string[]>();
   const ids = new Set(retryIds ?? selection);
-  const records = agentvan.memories.filter(r => r.status === 'inbox' && ids.has(r.id));
+  const records = agentvan.memories.filter(r => r.status === 'inbox' && !r.proposal?.quarantine && ids.has(r.id));
 
   useEffect(() => {
     let live = true;

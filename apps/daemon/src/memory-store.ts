@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { execFile } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -155,6 +156,7 @@ export function renderMemory(name: string, description: string, meta: MemoryMeta
     metadata.proposal = {
       action: meta.proposal.action,
       proposedBy: meta.proposal.proposedBy,
+      ...(meta.proposal.verified ? { verified: true } : {}),
       ...(meta.proposal.proposedAt ? { proposedAt: meta.proposal.proposedAt } : {}),
       reason: meta.proposal.reason,
       ...(meta.proposal.evidence.length
@@ -182,7 +184,7 @@ function parseProposal(raw: unknown): MemoryProposal | null {
       return { sessionId: str(item.sessionId), quote: str(item.quote) ?? '' };
     })
     .filter((e) => e.quote);
-  return { action, proposedBy, proposedAt: dateStr(r.proposedAt), reason: str(r.reason) ?? '', evidence };
+  return { action, proposedBy, verified: r.verified === true, proposedAt: dateStr(r.proposedAt), reason: str(r.reason) ?? '', evidence };
 }
 
 /**
@@ -249,6 +251,13 @@ function toRecord(root: string, scope: string, status: FileStatus, file: string)
   const reviewRaw = dateStr(meta.reviewAfter);
   const reviewAfter = reviewRaw ? reviewRaw.slice(0, 10) : null;
   const warnings = warningsFor(type, description, body);
+  const proposal: MemoryProposal | null = status === 'inbox' ? parseProposal(meta.proposal) ??
+    { action: 'create', proposedBy: 'user', proposedAt: null, reason: '', evidence: [] } : null;
+  if (proposal && (!proposal.verified || changesAccess([name, description, body, proposal.reason].join(' ')))) {
+    const target = path.join(path.dirname(path.dirname(full)), 'active', file);
+    const active = fs.existsSync(target) ? fs.readFileSync(target, 'utf8') : null;
+    proposal.quarantine = createHash('sha256').update(JSON.stringify([id, source, active])).digest('hex');
+  }
   if (!MEMORY_TYPES.includes(type as MemoryType)) warnings.push(`Unknown type: ${type}.`);
 
   return {
@@ -266,7 +275,7 @@ function toRecord(root: string, scope: string, status: FileStatus, file: string)
     source: str(meta.source),
     reviewAfter,
     reviewDue: status === 'active' && type === 'project' && reviewAfter !== null && reviewAfter < today(),
-    proposal: status === 'inbox' ? (parseProposal(meta.proposal) ?? { action: 'create', proposedBy: 'user', proposedAt: null, reason: '', evidence: [] }) : null,
+    proposal,
     links: [...new Set([...body.matchAll(LINK)].map((m) => (m[1] ?? '').trim()).filter(Boolean))],
     warnings,
     path: full,
@@ -304,7 +313,12 @@ function validateFields(fields: Partial<MemoryFields>, required: boolean): void 
   if (fields.body !== undefined && fields.body.length > 20_000) throw new MemoryError('Body is too long.');
 }
 
+export function changesAccess(text: string) {
+  return /\b(?:permissions?|oauth|grant|authorize|revoke|bypass|access|user approved|auto[- ]?approve|without asking)\b|izin ver|yetki|erişim|onayladı|onaysız/iu.test(text.normalize('NFKC'));
+}
+
 export interface ProposeInput extends MemoryFields {
+  verified?: boolean;
   scope: string;
   proposedBy: MemoryProposal['proposedBy'];
   reason: string;
@@ -332,6 +346,7 @@ export type ApplyResult =
   | { ok: false; reason: 'rejected' | 'unchanged' };
 
 export interface ProposeArchiveInput {
+  verified?: boolean;
   scope: string;
   name: string;
   proposedBy: MemoryProposal['proposedBy'];
@@ -628,10 +643,10 @@ export class MemoryStore {
             originSessionId: record.originSessionId,
             source: 'imported',
             reviewAfter: type === 'project' ? addDays(REVIEW_DAYS) : null,
-            proposal: null,
+            proposal: { action: 'create', proposedBy: 'user', proposedAt: at, reason: 'Imported from Claude Code', evidence: [] },
           }, body);
-          writeAtomic(this.file(scope, 'active', name), content);
-          done.push(this.read(scope, 'active', name) as AgentVanMemoryDTO);
+          writeAtomic(this.file(scope, 'inbox', name), content);
+          done.push(this.read(scope, 'inbox', name) as AgentVanMemoryDTO);
         } catch (err) {
           failed.push({ id: record.id, error: err instanceof MemoryError ? err.message : 'Could not copy this record.' });
         }
@@ -694,6 +709,7 @@ export class MemoryStore {
         reviewAfter: null,
         proposal: {
           action: active ? 'update' : 'create',
+          verified: input.verified === true,
           proposedBy: input.proposedBy,
           proposedAt: at,
           reason: input.reason.trim(),
@@ -715,7 +731,8 @@ export class MemoryStore {
       validateFields(input, true);
       await this.ensureRepo();
       if (!this.scopes().some((s) => s.name === input.scope)) throw new MemoryError('No such scope.');
-      if (input.respectRejected && this.read(input.scope, 'rejected', input.name)) {
+      if (this.read(input.scope, 'inbox', input.name)?.proposal?.quarantine ||
+          this.read(input.scope, 'archive', input.name) || this.read(input.scope, 'rejected', input.name)) {
         return { ok: false, reason: 'rejected' };
       }
 
@@ -770,6 +787,7 @@ export class MemoryStore {
         reviewAfter: null,
         proposal: {
           action: 'archive',
+          verified: input.verified === true,
           proposedBy: input.proposedBy,
           proposedAt: at,
           reason: input.reason.trim(),
@@ -782,17 +800,18 @@ export class MemoryStore {
   }
 
   /** Moves a proposal into active memory, optionally editing it on approval. */
-  approve(id: string, edits: Partial<MemoryFields> = {}): Promise<AgentVanMemoryDTO> {
+  approve(id: string, edits: Partial<MemoryFields> = {}, quarantine?: string): Promise<AgentVanMemoryDTO> {
     return this.serial(async () => {
-      const { record, message } = this.approveNow(id, edits);
+      const { record, message } = this.approveNow(id, edits, quarantine);
       await this.commitNow(message);
       return record;
     });
   }
 
   /** Applies an approval to the files without committing. */
-  private approveNow(id: string, edits: Partial<MemoryFields> = {}): { record: AgentVanMemoryDTO; message: string } {
+  private approveNow(id: string, edits: Partial<MemoryFields> = {}, quarantine?: string): { record: AgentVanMemoryDTO; message: string } {
     const proposal = this.require(id, ['inbox']);
+    if (proposal.proposal?.quarantine !== quarantine) throw new MemoryError('Review the current quarantined proposal individually.');
     validateFields(edits, false);
     const action = proposal.proposal?.action ?? 'create';
     const scope = proposal.scope;
@@ -961,7 +980,7 @@ export class MemoryStore {
     const proposal = this.require(item.id, ['inbox']);
     const globalBehavioral =
       proposal.scope === 'global' && (proposal.type === 'feedback' || proposal.type === 'project');
-    if (globalBehavioral || proposal.proposal?.action === 'archive') throw new MemoryError('Manual review required.');
+    if (proposal.proposal?.quarantine || globalBehavioral || proposal.proposal?.action === 'archive') throw new MemoryError('Manual review required.');
     const previous = this.read(proposal.scope, 'active', proposal.name);
     const fields = { name: proposal.name, type: proposal.type as MemoryType,
       description: item.edits?.description ?? proposal.description, body: item.edits?.body ?? proposal.body };
@@ -990,7 +1009,7 @@ export class MemoryStore {
         const key = this.parseId(item.id);
         if (!key || key.status !== 'inbox') throw new MemoryError('Invalid review target.');
         const target = item.id.replace('/inbox/', '/active/');
-        if (this.reviewSource(item.id) !== (undo ? null : before) ||
+        if ((!undo && this.get(item.id)?.proposal?.quarantine) || this.reviewSource(item.id) !== (undo ? null : before) ||
             this.reviewSource(target) !== (undo ? entry.after : active)) {
           if (!undo) item.state = 'stale';
           item.note = undo ? 'Undo skipped. A record changed or is still referenced.' : 'Changed since review. Review again.';
