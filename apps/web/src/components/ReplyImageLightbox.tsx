@@ -140,6 +140,10 @@ export function ReplyImageLightbox({
     };
   }, []);
 
+  // Hosts rebuild imageUrl while a reply streams. Depend on the resulting URL, because
+  // restarting the load with an unchanged src never fires onLoad again.
+  const directUrl = current && !loadImageSrc ? imageUrl(current.id, { variant: 'original' }) : null;
+
   // Load full-resolution image (supporting both direct cookie-auth URLs and async object URL loaders).
   useEffect(() => {
     if (!current) return;
@@ -148,7 +152,7 @@ export function ReplyImageLightbox({
     setLoading(true);
 
     if (!loadImageSrc) {
-      const url = imageUrl(current.id, { variant: 'original' });
+      const url = directUrl ?? '';
       setSrc(retrySeq > 0 ? `${url}${url.includes('?') ? '&' : '?'}r=${retrySeq}` : url);
       return;
     }
@@ -176,7 +180,7 @@ export function ReplyImageLightbox({
       active = false;
       if (ownedObjectUrl) URL.revokeObjectURL(ownedObjectUrl);
     };
-  }, [current?.id, imageUrl, loadImageSrc, retrySeq]);
+  }, [current?.id, directUrl, loadImageSrc, retrySeq]);
 
   // Lock background scroll while dialog is open.
   useEffect(() => {

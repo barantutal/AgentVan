@@ -480,3 +480,38 @@ test('startup recovery salvages interrupted turn-output screenshots before sweep
   assert.equal(search2.searchChatMessages('FreshChatReply').totalHits, 1);
   assert.ok(nextChat.id);
 });
+
+test('keeps captured screenshots viewable locally after the chat folder is removed, and never for a folder grant', (t) => {
+  const { home, project } = makeWorkspace(t);
+  const temp = makePng(64, 48, [200, 40, 90]);
+  const kept = makePng(32, 32, [10, 220, 30]);
+  fs.writeFileSync(path.join(project, 'screens', 'kept.png'), kept);
+  fs.writeFileSync(path.join(project, 'screens', 'late.png'), makePng(8, 8, [1, 2, 3]));
+
+  const first = openStack(home);
+  const chat = first.chats.command({ action: 'create', cwd: project, model: '', text: 'worktree', turnId: randomUUID() });
+  const call = first.calls[0]!;
+  const tmpShot = path.join(call.outputDir!, 'shot.png');
+  fs.writeFileSync(tmpShot, temp);
+  call.emit({ type: 'text', text: `[Temp](${tmpShot}) [Kept](screens/kept.png) [Gone](screens/gone.png)` });
+  call.emit({ type: 'end' });
+  first.close();
+
+  fs.rmSync(project, { recursive: true, force: true });
+
+  const second = openStack(home);
+  t.after(() => second.close());
+  second.chats.recover();
+
+  const refs = Object.values(second.replyImages.listForChat(chat.id)).flat();
+  assert.deepEqual(refs.map((r) => [r.caption, r.status]), [['Temp', 'ready'], ['Kept', 'ready'], ['Gone', 'missing']]);
+  assert.ok(refs.every((r) => r.displayPath === undefined && r.canImport === undefined));
+  const read = (imageId: string, requireRoot?: string) =>
+    second.replyImages.readImage({ scope: 'chat', conversationId: chat.id, imageId, requireRoot });
+  assert.ok(read(refs[0]!.id).bytes.equals(temp));
+  assert.ok(read(refs[1]!.id).bytes.equals(kept));
+  assert.throws(() => read(refs[2]!.id), { status: 404 });
+  assert.throws(() => read(refs[0]!.id, project), { status: 404 });
+  assert.throws(() => second.replyImages.listForChat(chat.id, { requireRoot: project }), { status: 404 });
+  assert.throws(() => second.replyImages.readImage({ scope: 'chat', conversationId: randomUUID(), imageId: refs[0]!.id }), { status: 404 });
+});

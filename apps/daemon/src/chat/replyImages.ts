@@ -533,6 +533,47 @@ export class ReplyImageService {
     return { primary, roots: [primary] };
   }
 
+  // A finished chat often outlives its folder (a removed worktree, for example).
+  // Captured and imported images live in private storage and stay viewable locally.
+  private chatFolderGone(scope: ReplyImageScope, conversationId: string): boolean {
+    if (scope !== 'chat' || !this.chats) return false;
+    try {
+      return !safeRealDir(this.chats.get(conversationId).cwd);
+    } catch {
+      return false;
+    }
+  }
+
+  private listStored(chatId: string, turns: readonly ChatTurn[]): Record<string, ReplyImageRef[]> {
+    const stmt = this.db.prepare<[string, string, string], ReplyImageRow>(
+      `SELECT * FROM reply_images
+       WHERE scope = 'chat' AND conversation_id = ? AND item_id = ? AND href = ?`,
+    );
+    const items: Record<string, ReplyImageRef[]> = {};
+    for (const turn of turns) {
+      for (const item of turn.items) {
+        if (item.kind !== 'assistant' || !item.text) continue;
+        const refs: ReplyImageRef[] = [];
+        const seen = new Set<string>();
+        for (const candidate of parseReplyImageLinks(item.text)) {
+          if (seen.has(candidate.href)) continue;
+          seen.add(candidate.href);
+          const row = stmt.get(chatId, item.id, candidate.href);
+          if (!row) continue;
+          const stored = row.blob_digest && row.status === 'ready';
+          refs.push(this.toRef(
+            stored || row.status !== 'ready'
+              ? { ...row, can_import: 0 }
+              : { ...row, can_import: 0, status: 'missing', reason: 'The conversation folder is no longer available.' },
+            { includeLocalPaths: false },
+          ));
+        }
+        if (refs.length) items[item.id] = refs;
+      }
+    }
+    return items;
+  }
+
   private isProjectFile(root: string, file: string): boolean {
     if (!isInsideRoot(root, file) || hasDisallowedSegments(path.relative(root, file))) return false;
     // A broad project (e.g. the user's home) must not turn private artifacts
@@ -990,6 +1031,9 @@ export class ReplyImageService {
   ): Record<string, ReplyImageRef[]> {
     const includeLocalPaths = !opts.requireRoot && (opts.includeLocalPaths ?? true);
     const roots = this.resolveConversationRoots('chat', chatId);
+    if (!roots && this.chats && !opts.requireRoot && this.chatFolderGone('chat', chatId)) {
+      return this.listStored(chatId, opts.turns ?? this.chats.turns(chatId));
+    }
     if (!roots || !this.chats) throw new ReplyImageError(404, 'Chat unavailable.');
     let realGrant: string | undefined;
     if (opts.requireRoot) {
@@ -1059,11 +1103,14 @@ export class ReplyImageService {
       throw new ReplyImageError(404, 'Image not found.');
     }
     const roots = this.resolveConversationRoots(opts.scope, opts.conversationId);
-    if (!roots) throw new ReplyImageError(404, 'Conversation not found.');
+    // Without its folder a chat can still serve stored images to the local user.
+    if (!roots && (opts.requireRoot || !this.chatFolderGone(opts.scope, opts.conversationId))) {
+      throw new ReplyImageError(404, 'Conversation not found.');
+    }
 
     if (opts.requireRoot) {
       const realGrant = safeRealDir(opts.requireRoot);
-      if (!realGrant || roots.primary !== realGrant) {
+      if (!realGrant || roots?.primary !== realGrant) {
         throw new ReplyImageError(403, 'Folder access is not authorized.');
       }
     }
@@ -1077,7 +1124,7 @@ export class ReplyImageService {
     if (!row) throw new ReplyImageError(404, 'Image not found.');
     if (row.status === 'denied') throw new ReplyImageError(403, row.reason ?? 'Access to this image is denied.');
 
-    if (opts.requireRoot && !this.withinGrant(row, roots.primary)) {
+    if (opts.requireRoot && (!roots || !this.withinGrant(row, roots.primary))) {
       throw new ReplyImageError(403, 'This image is outside the shared folder.');
     }
 
@@ -1093,6 +1140,8 @@ export class ReplyImageService {
         height: blob.height,
       };
     }
+
+    if (!roots) throw new ReplyImageError(404, 'Image file is unavailable.');
 
     if (row.status !== 'ready') {
       const code =

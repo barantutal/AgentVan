@@ -5,6 +5,8 @@ import {
   type ReplyImageRef,
 } from '@agentvan/shared';
 
+/** Shared empty map so hosts without loaded images keep a stable identity across renders. */
+export const NO_REPLY_IMAGES: Record<string, ReplyImageRef[]> = Object.freeze({});
 export const PREVIEW_MAX_WIDTH = 480;
 export const PREVIEW_MAX_HEIGHT = 360;
 

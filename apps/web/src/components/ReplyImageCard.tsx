@@ -1,5 +1,5 @@
 import type { ReplyImageRef } from '@agentvan/shared';
-import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
   computePreviewBox,
   formatImageBytes,
@@ -60,8 +60,11 @@ export function ReplyImagesProvider({
     });
   }, []);
 
+  // A fresh value on every render would re-render each transcript item on every keystroke.
+  const value = useMemo(() => ({ ...adapter, openViewer }), [adapter, openViewer]);
+
   return (
-    <ReplyImagesContext.Provider value={{ ...adapter, openViewer }}>
+    <ReplyImagesContext.Provider value={value}>
       {children}
       {viewer && (
         <ReplyImageLightbox

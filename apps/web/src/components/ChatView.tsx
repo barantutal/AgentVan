@@ -3,7 +3,7 @@ import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useStat
 import { useStore as useComposer } from 'zustand';
 import { desktopComposer, questionDraftsFor, pruneQuestions } from '../desktopDrafts.ts';
 import { api, ApiError, wsUrl } from '../api.ts';
-import { chatImageUrl, hasReplyImageCandidates } from '../replyImages.ts';
+import { chatImageUrl, hasReplyImageCandidates, NO_REPLY_IMAGES } from '../replyImages.ts';
 import { ReplyImagesProvider, type ReplyImageAdapter } from './ReplyImageCard.tsx';
 import { activityLabel, chatStatusLabel, groupActivity, toolTitle } from '../chatActivity.ts';
 import { collectChatSubagents } from '../chatSubagents.ts';
@@ -491,7 +491,7 @@ export function ChatView({
     settledSig: string;
     items: Record<string, ReplyImageRef[]>;
   }>({ chatId: '', settledSig: '', items: {} });
-  const replyImageMap = replyImageState.chatId === id ? replyImageState.items : {};
+  const replyImageMap = replyImageState.chatId === id ? replyImageState.items : NO_REPLY_IMAGES;
 
   const chatFind = useConversationFind({
     enabled: Boolean(id || origin),

@@ -2,7 +2,7 @@ import { isLiveExternalSession, type ReplyImageRef, type SessionDTO, searchTerms
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { api } from '../api.ts';
 import { filePreview, type FileReference } from '../markdownFileLink.ts';
-import { hasReplyImageCandidates, sessionImageUrl } from '../replyImages.ts';
+import { hasReplyImageCandidates, NO_REPLY_IMAGES, sessionImageUrl } from '../replyImages.ts';
 import { clockTime, effortText, formatContext, formatCost, IS_MAC, relativeTime, sessionTitle, shortModel, statusLabel, statusTone } from '../format.ts';
 import { type Find, useStore } from '../store.ts';
 import { EpisodeCard } from './EpisodeCard.tsx';
@@ -109,7 +109,7 @@ export function TranscriptView({ session, find }: { session: SessionDTO; find?: 
     settledSig: string;
     items: Record<string, ReplyImageRef[]>;
   }>({ sessionId: '', settledSig: '', items: {} });
-  const replyImageMap = replyImageState.sessionId === session.id ? replyImageState.items : {};
+  const replyImageMap = replyImageState.sessionId === session.id ? replyImageState.items : NO_REPLY_IMAGES;
   const scrollRef = useRef<HTMLDivElement>(null);
   const endRef = useRef<HTMLDivElement>(null);
   const shouldAutoScroll = useRef(true);
