@@ -5,10 +5,6 @@ import type {
   ContextReport,
   DailyUsage,
   EventEnvelope,
-  LaunchOptionsDTO,
-  LaunchProfile,
-  LaunchServerKind,
-  LoadSelection,
   PermissionMode,
   ProviderUsage,
   ProjectConfigChange,
@@ -121,11 +117,6 @@ export interface LaunchOptions {
   effort?: string;
   permissionMode?: PermissionMode;
   codexDisplayMode?: CodexDisplayMode;
-  profile?: LaunchProfile;
-  /** Selection for `profile: 'custom'` (docs/10-session-load-selection.md) */
-  load?: LoadSelection;
-  /** Known servers, used to determine which servers the selection turns off */
-  knownServers?: Array<{ name: string; kind: LaunchServerKind }>;
   initialPrompt?: string;
 }
 
@@ -147,8 +138,6 @@ export interface AgentCapabilities {
 export interface InstallContext {
   port: number;
   pluginDir: string;
-  /** Config file for the memory server, passed as the only MCP server in lean profiles */
-  mcpConfigPath: string;
 }
 
 /**
@@ -211,10 +200,6 @@ export interface AgentAdapter {
 
   /** What the project loads and which items are permanently turned off */
   readProjectConfig?(cwd: string): ProjectConfigDTO;
-  /** Servers and plugins selectable per session in the launcher */
-  readLaunchOptions?(cwd: string): Promise<LaunchOptionsDTO>;
-  /** Known servers, used to determine which servers to turn off when launching with a custom selection */
-  knownServers?(cwd: string): Promise<Array<{ name: string; kind: LaunchServerKind }>>;
   /** Writes a single setting to the project's local settings file */
   applyProjectConfig?(cwd: string, change: ProjectConfigChange): ProjectConfigDTO;
 

@@ -133,9 +133,6 @@ export interface TerminalDTO {
   id: string;
   agentKind: AgentKind;
   cwd: string;
-  profile: LaunchProfile;
-  /** The selection itself, if launched with a custom selection */
-  load: LoadSelection | null;
   currentSessionId: string | null;
   createdAt: string;
   closedAt: string | null;
@@ -269,13 +266,9 @@ export const LAUNCH_SURFACES = ['chat', 'terminal'] as const;
 export const LAUNCH_AGENTS = ['claude-code', 'codex', 'gemini', 'antigravity'] as const;
 export type LaunchAgent = (typeof LAUNCH_AGENTS)[number];
 export const LAUNCH_PERMISSION_MODES = ['auto', 'acceptEdits', 'manual', 'plan', ''] as const;
-export const LAUNCH_BASE_PROFILES = ['full', 'lean', 'core'] as const;
 export const CODEX_DISPLAY_MODES = ['fullscreen', 'inline'] as const;
 export const DEFAULT_LAUNCH_AGENT: LaunchAgent = 'claude-code';
-export const DEFAULT_LAUNCH_MODEL = '';
-export const DEFAULT_LAUNCH_EFFORT = '';
 export const DEFAULT_LAUNCH_PERMISSION_MODE: PermissionMode | '' = '';
-export const DEFAULT_LAUNCH_PROFILE: Exclude<LaunchProfile, 'custom'> = 'lean';
 export const DEFAULT_CODEX_DISPLAY_MODE: CodexDisplayMode = 'fullscreen';
 
 export type GeminiApiKeySource = 'settings' | 'env' | 'dotenv' | null;
@@ -307,14 +300,8 @@ export interface SettingsDTO {
   launchSurface: (typeof LAUNCH_SURFACES)[number];
   /** Agent preselected in the "New session" launcher */
   launchAgent: LaunchAgent;
-  /** Claude Code model preselected in the launcher; '' = the CLI's own default */
-  launchModel: string;
-  /** Claude Code effort preselected in the launcher; '' = the CLI's own default */
-  launchEffort: string;
   /** Permission mode preselected in the launcher, for every agent; '' = the CLI's own default */
   launchPermissionMode: PermissionMode | '';
-  /** Claude Code load profile preselected in the launcher */
-  launchProfile: Exclude<LaunchProfile, 'custom'>;
   /** Codex display mode preselected in the launcher */
   launchCodexDisplayMode: CodexDisplayMode;
   /** Global default permission mode and tool profile for new desktop/web chats, per agent */
@@ -420,109 +407,6 @@ export type TermClientMessage = { t: 'i'; d: string } | { t: 'r'; cols: number; 
 
 export type PermissionMode = 'manual' | 'acceptEdits' | 'auto' | 'plan';
 
-/**
- * How much a session loads at startup (docs/06-lean-profile.md).
- * - full: all of the user's MCP servers and tools
- * - lean: no MCP servers are loaded (except AgentVan memory)
- * - core: additionally, built-in tools are limited to file, shell and web search
- * - custom: items picked one by one in the launcher (docs/10-session-load-selection.md)
- */
-export type LaunchProfile = 'full' | 'lean' | 'core' | 'custom';
-export const LAUNCH_PROFILES: readonly LaunchProfile[] = ['full', 'lean', 'core', 'custom'];
-
-// --- per-session load selection (docs/10-session-load-selection.md) ---
-
-/**
- * Built-in tool groups selectable at session start. `ToolSearch` is never here
- * and is never turned off by any selection: without it MCP tools can't be deferred
- * and all of them load up front (measured: 191,274 tokens instead of 18,043).
- */
-export const OPTIONAL_TOOL_GROUPS: ReadonlyArray<{ key: string; label: string; hint: string; tools: readonly string[] }> = [
-  { key: 'artifact', label: 'Artifact', hint: 'The largest single tool (about 38,600 characters)', tools: ['Artifact'] },
-  { key: 'workflow', label: 'Workflow', hint: 'Multi-agent workflows', tools: ['Workflow'] },
-  { key: 'schedule', label: 'Scheduling', hint: '/loop and scheduled tasks', tools: ['ScheduleWakeup', 'CronCreate', 'CronDelete', 'CronList'] },
-  { key: 'agents', label: 'Subagents', hint: 'Agent tool', tools: ['Agent'] },
-  {
-    key: 'misc',
-    label: 'Other helpers',
-    hint: 'SendFeedback, DesignSync, PublishPlugin, RemoteTrigger, ShareOnboardingGuide, PushNotification',
-    tools: ['SendFeedback', 'DesignSync', 'PublishPlugin', 'RemoteTrigger', 'ShareOnboardingGuide', 'PushNotification'],
-  },
-];
-
-/**
- * What a session loads. Profiles are presets of this; when a box is changed in the
- * launcher the profile becomes `custom` and the selection is sent as is.
- */
-export interface LoadSelection {
-  /** MCP servers, claude.ai connectors and plugin servers left on (by their Claude Code names). AgentVan memory is always on. */
-  servers: string[];
-  /** Optional built-in tools left on (names from OPTIONAL_TOOL_GROUPS) */
-  tools: string[];
-  /** Other non-core built-in tools: skills, worktree, task and agent messaging tools */
-  otherTools: boolean;
-  /** Claude in Chrome */
-  chrome: boolean;
-  /** Plugins turned off for this session */
-  offPlugins: string[];
-}
-
-export type LaunchServerKind = 'connector' | 'local' | 'plugin';
-
-export interface LaunchServerOption {
-  name: string;
-  kind: LaunchServerKind;
-  status: 'connected' | 'needs-auth' | 'failed' | 'unknown';
-  /** Why, if it is off in another setting; can't be turned on for this session */
-  locked: string | null;
-}
-
-export interface LaunchOptionsDTO {
-  cwd: string;
-  servers: LaunchServerOption[];
-  plugins: Array<{ id: string; locked: string | null }>;
-  /** Why, if the server list couldn't be fetched */
-  error: string | null;
-}
-
-const ALL_OPTIONAL_TOOLS = OPTIONAL_TOOL_GROUPS.flatMap((g) => g.tools);
-
-/** The selection equivalent of a profile; fills the launcher's boxes. */
-export function profileSelection(profile: Exclude<LaunchProfile, 'custom'>, options: LaunchOptionsDTO | null): LoadSelection {
-  if (profile === 'full') {
-    return {
-      servers: (options?.servers ?? []).filter((s) => !s.locked).map((s) => s.name),
-      tools: [...ALL_OPTIONAL_TOOLS],
-      otherTools: true,
-      chrome: true,
-      offPlugins: [],
-    };
-  }
-  // Lean keeps subagents, skills and the browser; core keeps only file, shell and web tools.
-  if (profile === 'lean') return { servers: [], tools: ['Agent'], otherTools: true, chrome: true, offPlugins: [] };
-  return { servers: [], tools: [], otherTools: false, chrome: false, offPlugins: [] };
-}
-
-const sameSet = (a: readonly string[], b: readonly string[]) => a.length === b.length && a.every((x) => b.includes(x));
-
-export function sameSelection(a: LoadSelection, b: LoadSelection): boolean {
-  return (
-    sameSet(a.servers, b.servers) &&
-    sameSet(a.tools, b.tools) &&
-    sameSet(a.offPlugins, b.offPlugins) &&
-    a.otherTools === b.otherTools &&
-    a.chrome === b.chrome
-  );
-}
-
-/** The profile the selection matches, otherwise `custom`. */
-export function matchProfile(selection: LoadSelection, options: LaunchOptionsDTO | null): LaunchProfile {
-  for (const p of ['full', 'lean', 'core'] as const) {
-    if (sameSelection(selection, profileSelection(p, options))) return p;
-  }
-  return 'custom';
-}
-
 export type CodexDisplayMode = 'fullscreen' | 'inline';
 
 export interface LaunchRequest {
@@ -535,9 +419,6 @@ export interface LaunchRequest {
   permissionMode?: PermissionMode;
   /** Codex terminal rendering; fullscreen by default. */
   codexDisplayMode?: CodexDisplayMode;
-  profile?: LaunchProfile;
-  /** Only given with `profile: 'custom'` */
-  load?: LoadSelection;
   prompt?: string;
   /** If given, this session is resumed instead of starting a new one */
   resumeSessionId?: string;

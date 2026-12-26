@@ -102,7 +102,7 @@ async function smoke() {
   win.close();
   agent.submenu.items[0].click();
   await until(() => win.isVisible() && launches.length === 1, 'quick launch');
-  assert.deepEqual(launches, [{ agentKind: 'codex', cwd: '/demo/Atlas', profile: 'full' }]);
+  assert.deepEqual(launches, [{ agentKind: 'codex', cwd: '/demo/Atlas' }]);
   console.log('macOS tray, elapsed time, usage, quick launch, background navigation and reconnect passed.');
 }
 

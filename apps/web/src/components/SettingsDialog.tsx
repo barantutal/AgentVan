@@ -22,7 +22,7 @@ import { modes, toolProfileOptions } from './ChatComposer.tsx';
 import { Icon } from './Icon.tsx';
 import { MobilePanel } from './MobilePanel.tsx';
 import { IntegrationAccounts } from './IntegrationAccounts.tsx';
-import { AGENTS, DISPLAY_MODES, MODES, PROFILES } from './Launcher.tsx';
+import { AGENTS, DISPLAY_MODES, MODES } from './Launcher.tsx';
 import { UpdatesPanel } from './UpdatesPanel.tsx';
 import { hasUpdateIndicator, useUpdateStore } from '../updates.ts';
 
@@ -447,8 +447,8 @@ export function SettingsDialog({ tab }: { tab: SettingsTab }) {
               />
             </div>
             <p className="mt-1.5 text-[11.5px] leading-snug text-faint">
-              Chat uses the selected agent and Claude Code model when available; agents without Chat enabled open in Terminal.
-              Permission mode, effort, load profile and Codex display apply to Terminal only.
+              Chat uses the selected agent when available; agents without Chat enabled open in Terminal.
+              Permission mode and Codex display apply to Terminal only.
             </p>
           </fieldset>
 
@@ -518,39 +518,6 @@ export function SettingsDialog({ tab }: { tab: SettingsTab }) {
             </div>
             <p className="mt-2 text-[11.5px] leading-snug text-faint">
               Existing chats keep their current mode and tools. Phone launches always use safe permissions, and Full access always requires confirmation.
-            </p>
-          </fieldset>
-
-          <fieldset className="min-w-0">
-            <legend className="mb-3 text-[13px] font-semibold">Claude Code defaults</legend>
-            <div className="grid gap-3 sm:grid-cols-3">
-              <SettingSelect
-                id="settings-launch-model"
-                label="Model"
-                value={settings?.launchModel}
-                disabled={!settings || saving}
-                options={[...MODEL_CHOICES, { value: '', label: 'CLI default' }]}
-                onChange={(value) => void update({ launchModel: value })}
-              />
-              <SettingSelect
-                id="settings-launch-effort"
-                label="Effort"
-                value={settings?.launchEffort}
-                disabled={!settings || saving}
-                options={[...EFFORT_CHOICES, { value: '', label: 'CLI default' }]}
-                onChange={(value) => void update({ launchEffort: value })}
-              />
-              <SettingSelect
-                id="settings-launch-profile"
-                label="Load profile"
-                value={settings?.launchProfile}
-                disabled={!settings || saving}
-                options={PROFILES.map((p) => ({ value: p.value, label: `${p.label} (~${p.tokens} tokens)` }))}
-                onChange={(value) => void update({ launchProfile: value as SettingsDTO['launchProfile'] })}
-              />
-            </div>
-            <p className="mt-1.5 text-[11.5px] leading-snug text-faint">
-              {PROFILES.find((p) => p.value === settings?.launchProfile)?.hint}
             </p>
           </fieldset>
 

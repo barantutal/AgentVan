@@ -1139,22 +1139,6 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
     },
   );
 
-  // --- per-session load selection (docs/10-session-load-selection.md) ---
-
-  // The launcher can open a session in any directory, so no known project is required; the directory must exist.
-  app.get('/api/launch-options', async (req: FastifyRequest<{ Querystring: { cwd?: string } }>, reply) => {
-    const raw = req.query.cwd;
-    const cwd = typeof raw === 'string' && raw ? path.resolve(expandHome(raw)) : null;
-    const adapter = [...adapters.values()].find((a) => a.readLaunchOptions);
-    if (!cwd || !adapter?.readLaunchOptions) return reply.code(404).send({ error: 'No options.' });
-    try {
-      if (!fs.statSync(cwd).isDirectory()) throw new Error();
-    } catch {
-      return reply.code(404).send({ error: `Directory not found: ${cwd}` });
-    }
-    return adapter.readLaunchOptions(cwd);
-  });
-
   // --- project settings ---
 
   // Only known projects (directories with at least one session) are written to.

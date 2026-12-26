@@ -80,7 +80,7 @@ test('startup load: categories, deferred definitions not counted, token estimate
   assert.equal(r.model, 'claude-fable-5-2');
 });
 
-test('lean profile note: share of large tools and MCP load', async () => {
+test('startup load note: share of large tools and MCP load', async () => {
   const r = await inspect([...STARTUP, call('m1', 1, { write: 30_000 })]);
   // Artifact 30,010 + deferred names 12,000 + MCP instructions 8,000 + MCP tools 2,018 = 52,028 / 81,043
   assert.ok(r.notes[0]?.startsWith('MCP servers and large helper tools make up 64% of the startup load (about 19,300 tokens): Artifact.'), r.notes[0]);

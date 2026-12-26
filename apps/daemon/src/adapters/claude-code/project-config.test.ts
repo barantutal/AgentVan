@@ -3,8 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
-import { HEAVY_TOOLS } from './profiles.ts';
-import { applyProjectConfig, ConfigError, readProjectConfig } from './project-config.ts';
+import { applyProjectConfig, ConfigError, HEAVY_TOOLS, readProjectConfig } from './project-config.ts';
 
 function fixture(o: { user?: object; local?: object | string; shared?: object; claudeJson?: object } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agentvan-cfg-'));

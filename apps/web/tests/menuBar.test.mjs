@@ -42,11 +42,11 @@ test('project shortcuts deduplicate folders and use agent-specific launch prefer
   const projects = launchProjects({ terminals: { t: terminal }, chats: { c: chat } });
   assert.equal(projects.length, 1);
   assert.equal(projects[0].label, 'project');
-  const settings = { launchModel: 'opus', launchEffort: 'high', launchProfile: 'core',
-    launchPermissionMode: 'plan', launchCodexDisplayMode: 'inline' };
+  const settings = { launchPermissionMode: 'plan', launchCodexDisplayMode: 'inline' };
   const claude = quickLaunchRequest('claude-code', cwd, settings);
-  assert.equal(claude.profile, 'core');
-  assert.equal(claude.model, 'opus');
+  assert.equal(claude.permissionMode, 'plan');
+  assert.equal(claude.model, undefined);
+  assert.equal(claude.codexDisplayMode, undefined);
   const codex = quickLaunchRequest('codex', cwd, settings);
   assert.equal(codex.codexDisplayMode, 'inline');
   assert.equal(codex.permissionMode, 'plan');

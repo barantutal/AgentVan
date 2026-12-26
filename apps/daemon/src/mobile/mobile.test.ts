@@ -73,10 +73,8 @@ function fixture(t: TestContext, agentKind = 'codex') {
     currentSessionId: id,
     agentKind,
     cwd: '/repo',
-    load: null,
     createdAt: env.at,
     closedAt: null,
-    profile: 'full',
   });
   sessions.handleEvent(env);
   const response = new EventEmitter() as ServerResponse;

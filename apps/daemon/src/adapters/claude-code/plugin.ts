@@ -22,7 +22,7 @@ const EVENTS: Array<{ event: string; matcher?: string }> = [
   { event: 'SessionEnd' },
 ];
 
-export function writePlugin({ port, pluginDir, mcpConfigPath }: InstallContext): void {
+export function writePlugin({ port, pluginDir }: InstallContext): void {
   const url = `http://127.0.0.1:${port}/hooks/claude-code`;
 
   // All hooks are command hooks that call curl (K4):
@@ -75,12 +75,4 @@ export function writePlugin({ port, pluginDir, mcpConfigPath }: InstallContext):
     },
   };
   fs.writeFileSync(path.join(pluginDir, '.mcp.json'), `${JSON.stringify(mcp, null, 2)}\n`);
-
-  // In lean profiles `--strict-mcp-config` also turns off the plugin's MCP server;
-  // in that case the memory server is passed with this file via `--mcp-config`.
-  fs.mkdirSync(path.dirname(mcpConfigPath), { recursive: true });
-  fs.writeFileSync(
-    mcpConfigPath,
-    `${JSON.stringify({ mcpServers: { 'agentvan-memory': mcp.mcpServers.memory } }, null, 2)}\n`,
-  );
 }

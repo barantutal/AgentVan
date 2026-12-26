@@ -90,7 +90,7 @@ test('project history removal follows the stable workspace and protects open ses
   transcript(sessions, 'other-project', CHILD);
   store.saveTerminal({
     id: 't1', agentKind: 'claude-code', cwd: PROJECT, currentSessionId: 'open',
-    createdAt: AT, closedAt: null, profile: 'full', load: null,
+    createdAt: AT, closedAt: null,
   });
   assert.deepEqual(store.removeProjectHistory(PROJECT), ['past']);
   assert.deepEqual(store.listRemovedHistory(), ['past']);
@@ -112,7 +112,7 @@ test('migration repairs existing history from transcript or terminal metadata an
   sessions.registerLaunch({ sessionId: 'terminal-only', terminalId: 't1', agentKind: 'codex', cwd: PROJECT, resumed: false });
   store.saveTerminal({
     id: 't1', agentKind: 'codex', cwd: PROJECT, currentSessionId: 'terminal-only',
-    createdAt: AT, closedAt: AT, profile: 'full', load: null,
+    createdAt: AT, closedAt: AT,
   });
   sessions.handleEvent(event('terminal-only', CHILD, 'codex'));
   sessions.handleEvent(event('cwd-only', CHILD));
@@ -233,7 +233,7 @@ test('Codex rollout boundaries recover missed hooks without replaying old comple
   const terminalId = 't11111111';
   store.saveTerminal({
     id: terminalId, agentKind: 'codex', currentSessionId: id, cwd: PROJECT,
-    createdAt: AT, closedAt: null, profile: 'full', load: null,
+    createdAt: AT, closedAt: null,
   });
   const env = { ...event(id, PROJECT, 'codex'), terminalId };
   const row = () => store.getSession(id)!;
@@ -286,7 +286,7 @@ test('watchdog cannot apply idle observations to a later prompt or a pending per
   const terminalId = 't11111111';
   store.saveTerminal({
     id: terminalId, agentKind: 'claude-code', currentSessionId: id, cwd: PROJECT,
-    createdAt: AT, closedAt: null, profile: 'full', load: null,
+    createdAt: AT, closedAt: null,
   });
   const env = { ...event(id, PROJECT), terminalId };
   let screen = 'busy';
@@ -349,7 +349,7 @@ test('Claude Code tabs resist stray startup hooks and reclaim on real turns', (t
 
   store.saveTerminal({
     id: terminalId, agentKind: 'claude-code', currentSessionId: 'initial', cwd: PROJECT,
-    createdAt: AT, closedAt: null, profile: 'full', load: null,
+    createdAt: AT, closedAt: null,
   });
   sessions.registerLaunch({ sessionId: 'initial', terminalId, agentKind: 'claude-code', cwd: PROJECT, resumed: false });
 
@@ -405,7 +405,7 @@ test('watchdog recovers a live working session from unknown after daemon restart
   const terminalId = 't11111111';
   store.saveTerminal({
     id: terminalId, agentKind: 'claude-code', currentSessionId: id, cwd: PROJECT,
-    createdAt: AT, closedAt: null, profile: 'full', load: null,
+    createdAt: AT, closedAt: null,
   });
   const env = { ...event(id, PROJECT), terminalId };
   let screen = 'idle';

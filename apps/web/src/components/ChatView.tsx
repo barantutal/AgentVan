@@ -437,7 +437,7 @@ export function ChatView({
     const eligible = origin ? chatAgents?.filter(a => a !== 'gemini') : chatAgents;
     const defaults = chatDefaults(settings, eligible);
     const source = eligible?.find(a => a === origin?.session.agentKind);
-    return source ? { agent: source, model: source === 'claude-code' ? settings?.launchModel ?? '' : '' } : defaults;
+    return source ? { agent: source, model: '' } : defaults;
   });
   const [composer] = useState(() => desktopComposer({
     kind: 'chat', id, draftKey, cwd: origin?.preview.cwd ?? initialCwd,

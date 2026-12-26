@@ -3,7 +3,25 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import type { ConfigToggle, ProjectConfigChange, ProjectConfigDTO } from '@agentvan/shared';
-import { CONNECTORS_ENV, HEAVY_TOOLS } from './profiles.ts';
+
+/** Built-in helper tools with large definitions that can be turned off per project. */
+export const HEAVY_TOOLS: string[] = [
+  'Artifact',
+  'Workflow',
+  'ScheduleWakeup',
+  'CronCreate',
+  'CronDelete',
+  'CronList',
+  'SendFeedback',
+  'DesignSync',
+  'PublishPlugin',
+  'RemoteTrigger',
+  'ShareOnboardingGuide',
+  'PushNotification',
+];
+
+/** Claude Code env var that turns off all claude.ai connectors */
+export const CONNECTORS_ENV = 'ENABLE_CLAUDEAI_MCP_SERVERS';
 
 // Persistent per-project load settings. Design and measurements: docs/09-settings-management.md.
 //
@@ -172,40 +190,6 @@ export function readProjectConfig(cwd: string, paths: ProjectConfigPaths): Proje
     instructions,
     warnings,
   };
-}
-
-export interface LoadBlocks {
-  /** Servers turned off in another layer, with the reason */
-  servers: Map<string, string>;
-  /** Reason, if claude.ai connectors are turned off wholesale */
-  connectors: string | null;
-}
-
-/**
- * Servers that can't be turned on at session start. Deny lists are merged across settings
- * layers, so settings passed by the launcher can't turn them back on (docs/09, A8).
- */
-export function readLoadBlocks(cwd: string, paths: ProjectConfigPaths): LoadBlocks {
-  const layers: Array<[string, Settings]> = [];
-  for (const [label, file] of [
-    ['Off in project settings', localPath(cwd)],
-    ['Off in shared project settings', path.join(cwd, '.claude', 'settings.json')],
-    ['Off in user settings', path.join(paths.claudeDir, 'settings.json')],
-  ] as const) {
-    const read = readJson(file);
-    if (read.ok) layers.push([label, read.value]);
-  }
-  const servers = new Map<string, string>();
-  let connectors: string | null = null;
-  for (const [label, s] of layers) {
-    for (const name of deniedServers(s)) if (!servers.has(name)) servers.set(name, label);
-    if (!connectors && String(s.env?.[CONNECTORS_ENV] ?? '').toLowerCase() === 'false') connectors = label;
-  }
-  // Servers turned off for this project in the `/mcp` screen are stored in ~/.claude.json.
-  const claudeJson = readJson(paths.claudeJson);
-  const project = claudeJson.ok ? (claudeJson.value as { projects?: Record<string, { disabledMcpServers?: unknown }> }).projects?.[cwd] : undefined;
-  for (const name of strings(project?.disabledMcpServers)) if (!servers.has(name)) servers.set(name, 'Turned off for this project via /mcp');
-  return { servers, connectors };
 }
 
 /** Adds or removes elements in an array; leaves the order and content of other entries untouched. */

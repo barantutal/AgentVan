@@ -59,12 +59,15 @@ function fixture() {
   return { store, sessions, tmux, launches, terminals, adapter };
 }
 
-test('slow custom launches are neither closed nor restored while discovering servers', async () => {
-  const { store, tmux, terminals, adapter } = fixture();
+test('slow launches are neither closed nor restored while starting in tmux', async () => {
+  const { store, tmux, terminals } = fixture();
   let release!: () => void;
-  adapter.knownServers = () => new Promise(resolve => { release = () => resolve([]); });
-  const creating = terminals.create({ cwd: os.tmpdir(), profile: 'custom',
-    load: { servers: ['example'], tools: [], offPlugins: [], otherTools: false, chrome: false } });
+  const originalNewSession = tmux.newSession.bind(tmux);
+  tmux.newSession = async (o) => {
+    await new Promise<void>((resolve) => { release = resolve; });
+    return originalNewSession(o);
+  };
+  const creating = terminals.create({ cwd: os.tmpdir() });
   const pending = store.listTerminals({ openOnly: true })[0]!;
   store.saveTerminal({ ...pending, createdAt: new Date(0).toISOString() });
   await terminals.reconcile();
@@ -91,8 +94,6 @@ function seedOpen(store: Store, id: string, currentSessionId: string | null) {
       id,
       agentKind: 'claude-code',
       cwd: os.tmpdir(),
-      profile: 'lean',
-      load: null,
       currentSessionId,
       createdAt: '2026-01-01T00:00:00.000Z',
       closedAt: null,
@@ -113,7 +114,6 @@ test('after the tmux server is lost, open terminals start again under the same i
   assert.equal(tmux.started[0]?.id, 'taaaaaaaa');
   assert.match(tmux.started[0]?.shellCommand ?? '', new RegExp(`--resume ${SID}`));
   assert.equal(launches[0]?.resume, SID);
-  assert.equal(launches[0]?.profile, 'lean');
   assert.equal(launches[0]?.model, 'opus');
   assert.equal(launches[0]?.permissionMode, 'acceptEdits');
   assert.equal(store.getTerminal('taaaaaaaa')?.closedAt, null);
@@ -217,8 +217,6 @@ test('plain shell terminals survive tmux server loss and restore in their latest
       id: 'tshell001',
       agentKind: 'shell',
       cwd: os.tmpdir(),
-      profile: 'full',
-      load: null,
       currentSessionId: null,
       createdAt: '2026-01-01T00:00:00.000Z',
       closedAt: null,
@@ -230,8 +228,6 @@ test('plain shell terminals survive tmux server loss and restore in their latest
       id: 'tshell002',
       agentKind: 'shell',
       cwd: '/nonexistent-dir-for-agentvan-shell-restore-test',
-      profile: 'full',
-      load: null,
       currentSessionId: null,
       createdAt: '2026-01-01T00:00:01.000Z',
       closedAt: null,
@@ -260,8 +256,6 @@ test('reconcile updates live shell terminal cwd from tmux and closes it when exi
       id: 'tshell003',
       agentKind: 'shell',
       cwd: os.homedir(),
-      profile: 'full',
-      load: null,
       currentSessionId: null,
       createdAt: '2026-01-01T00:00:00.000Z',
       closedAt: null,

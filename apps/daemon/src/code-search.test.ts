@@ -38,8 +38,6 @@ function setupWorkspace() {
     currentSessionId: null,
     createdAt: '2026-12-22T10:00:00.000Z',
     closedAt: null,
-    profile: 'lean',
-    load: null,
   });
   store.saveTerminal({
     id: 't00000002',
@@ -48,8 +46,6 @@ function setupWorkspace() {
     currentSessionId: null,
     createdAt: '2026-12-21T10:00:00.000Z',
     closedAt: null,
-    profile: 'lean',
-    load: null,
   });
   const catalog = new ProjectCatalog({ store });
   return {

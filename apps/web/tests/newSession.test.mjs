@@ -46,15 +46,13 @@ test('handoffPermission defaults safely and preserves compatible explicit select
 });
 
 const installed = ['claude-code', 'codex', 'antigravity'];
-const settings = { launchSurface: 'chat', launchAgent: 'claude-code', launchModel: 'sonnet' };
+const settings = { launchSurface: 'chat', launchAgent: 'claude-code' };
 
-test('new sessions use the selected chat agent and only Claude inherits the saved model', () => {
+test('new sessions use the selected chat agent with the CLI default model', () => {
   for (const launchAgent of installed) {
     const defaults = { ...settings, launchAgent };
     assert.equal(newChatAgent(defaults, installed), launchAgent);
-    assert.deepEqual(chatDefaults(defaults, installed), {
-      agent: launchAgent, model: launchAgent === 'claude-code' ? 'sonnet' : '',
-    });
+    assert.deepEqual(chatDefaults(defaults, installed), { agent: launchAgent, model: '' });
   }
 });
 
@@ -63,7 +61,7 @@ test('Gemini chat defaults are honored only when Gemini Chat is available, and p
   assert.equal(newChatAgent({ ...settings, launchAgent: 'gemini' }, installed), undefined);
   assert.equal(newChatAgent({ ...settings, launchAgent: 'gemini' }, withGemini), 'gemini');
   assert.deepEqual(chatDefaults({ ...settings, launchAgent: 'gemini' }, withGemini), { agent: 'gemini', model: '' });
-  assert.deepEqual(chatDefaults({ ...settings, launchAgent: 'gemini' }, installed), { agent: 'claude-code', model: 'sonnet' });
+  assert.deepEqual(chatDefaults({ ...settings, launchAgent: 'gemini' }, installed), { agent: 'claude-code', model: '' });
   assert.deepEqual(switchedPermission(' /project ', 'gemini', 'deny-edits'), {
     key: JSON.stringify(['/project', 'gemini']),
     value: 'deny-edits',

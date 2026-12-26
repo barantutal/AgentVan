@@ -202,8 +202,6 @@ test('concurrent multi-agent Chat & Session tasks capture accurate lifecycle eve
     currentSessionId: sessGem,
     createdAt: t0,
     closedAt: null,
-    profile: 'full',
-    load: null,
   });
   h.store.saveTerminal({
     id: termAgy,
@@ -212,8 +210,6 @@ test('concurrent multi-agent Chat & Session tasks capture accurate lifecycle eve
     currentSessionId: sessAgy,
     createdAt: t0,
     closedAt: null,
-    profile: 'full',
-    load: null,
   });
 
   h.sessions.handleEvent(sessionEnv(termGem, sessGem, 'gemini', h.projectA, { kind: 'turn.started' }, t0, 'g1'));
@@ -295,8 +291,6 @@ test('pending approvals and questions count in needsAttention and clear once res
     currentSessionId: sessId,
     createdAt: at,
     closedAt: null,
-    profile: 'full',
-    load: null,
   });
   const attnEnv = sessionEnv(termId, sessId, 'claude-code', h.projectA, { kind: 'attention.needed', reason: 'permission', tool: 'Bash' }, at);
   h.sessions.handleEvent(attnEnv);
