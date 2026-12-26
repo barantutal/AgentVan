@@ -184,12 +184,21 @@ export function SectionTitle({ children, count }: { children: string; count?: nu
   );
 }
 
+const sessionProject = (s: Pick<SessionDTO, 'repoRoot' | 'projectCwd' | 'cwd'>) => s.repoRoot ?? s.projectCwd ?? s.cwd ?? '';
+const sessionWorktreeLabel = (s: Pick<SessionDTO, 'repoRoot' | 'projectCwd' | 'cwd' | 'gitBranch'>) => {
+  const actual = s.projectCwd ?? s.cwd;
+  if (!s.repoRoot || !actual || s.repoRoot === actual) return '';
+  return s.gitBranch || actual.split('/').filter(Boolean).pop() || actual;
+};
+
 function Row({
   active,
   onClick,
   session,
   title,
   meta,
+  worktree,
+  worktreePath,
   status,
   waiting = false,
 }: {
@@ -198,6 +207,8 @@ function Row({
   session: SessionDTO | null;
   title: string;
   meta: string;
+  worktree?: string;
+  worktreePath?: string;
   status?: string;
   /** Highlighted with a yellow border in the waiting-on-you section */
   waiting?: boolean;
@@ -207,6 +218,7 @@ function Row({
       type="button"
       onClick={onClick}
       aria-current={active ? 'true' : undefined}
+      title={worktreePath || undefined}
       className={`mb-0.5 flex w-full items-start gap-2.5 rounded-[10px] border px-2.5 py-2 text-left transition-colors ${
         active
           ? 'border-hover bg-raised'
@@ -220,6 +232,12 @@ function Row({
       </span>
       <span className="min-w-0 flex-1">
         <span className={`block truncate text-[13px] text-text ${active || waiting ? 'font-medium' : ''}`}>{title}</span>
+        {worktree && (
+          <span className="mt-0.5 flex items-center gap-1 text-[11px] text-muted" title={worktreePath || worktree}>
+            <Icon name="branch" size={11} className="shrink-0 text-faint" />
+            <span className="truncate">{worktree}</span>
+          </span>
+        )}
         <span className="flex items-center gap-1.5 text-[11.5px] text-muted">
           {status && session && <span className={`shrink-0 ${TONE_TEXT[statusTone(session)]}`}>{status}</span>}
           {status && meta && <span className="text-faint">·</span>}
@@ -299,12 +317,6 @@ function SessionsPanel() {
     return () => clearInterval(timer);
   }, []);
 
-  const labels = useMemo(
-    () => projectLabels(Object.values(sessions).flatMap((s) => [s.projectCwd, s.cwd].filter((p): p is string => !!p))),
-    [sessions],
-  );
-  const project = (cwd: string | null) => (cwd ? (labels.get(cwd) ?? cwd) : '');
-
   const openTerminals = useMemo(() => orderedAgentTerminals(terminals, tabOrder), [terminals, tabOrder]);
   // Pinned terminals get their own section and are left out of "Open terminals".
   const [pinnedTerminals, unpinnedTerminals] = useMemo(() => {
@@ -319,6 +331,24 @@ function SessionsPanel() {
         .sort((a, b) => (b.updatedAt || '').localeCompare(a.updatedAt || '')),
     [orchestrationRuns],
   );
+
+  const labels = useMemo(() => {
+    const paths: string[] = [];
+    for (const s of Object.values(sessions)) {
+      const p = sessionProject(s);
+      if (p) paths.push(p);
+    }
+    for (const t of openTerminals) {
+      const s = currentSession(t, sessions);
+      const p = s?.repoRoot ?? (s ? sessionProject(s) : t.cwd);
+      if (p) paths.push(p);
+    }
+    for (const r of waitingRuns) {
+      if (r.cwd) paths.push(r.cwd);
+    }
+    return projectLabels(paths);
+  }, [sessions, openTerminals, waitingRuns]);
+  const project = (cwd: string | null) => (cwd ? (labels.get(cwd) ?? cwd) : '');
 
   const linkedChatIds = useMemo(() => {
     const ids = new Set<string>();
@@ -360,7 +390,9 @@ function SessionsPanel() {
       .filter((s) => !live.has(s.id) && !liveExternalIds.has(s.id) && !removedHistory.has(s.id) && s.messageCount > 0)
       .filter((s) => {
         if (terms.length === 0) return true;
-        const haystack = fold(`${s.title ?? ''} ${s.firstPrompt ?? ''} ${s.lastPrompt ?? ''} ${s.projectCwd ?? ''} ${s.cwd ?? ''}`);
+        const haystack = fold(
+          `${s.title ?? ''} ${s.firstPrompt ?? ''} ${s.lastPrompt ?? ''} ${s.repoRoot ?? ''} ${s.projectCwd ?? ''} ${s.cwd ?? ''} ${s.gitBranch ?? ''}`,
+        );
         return terms.every((t) => haystack.includes(t));
       })
       .sort((a, b) => (b.lastActivityAt ?? '').localeCompare(a.lastActivityAt ?? ''));
@@ -370,7 +402,7 @@ function SessionsPanel() {
   const folders = useMemo(() => {
     const byCwd = new Map<string, Folder>();
     for (const session of history) {
-      const cwd = session.projectCwd ?? session.cwd ?? '';
+      const cwd = sessionProject(session);
       const folder = byCwd.get(cwd) ?? { cwd, sessions: [] };
       folder.sessions.push(session);
       byCwd.set(cwd, folder);
@@ -387,45 +419,56 @@ function SessionsPanel() {
       return next;
     });
 
-  const historyRow = (session: SessionDTO, withProject: boolean) => (
-    <Row
-      key={session.id}
-      active={samePane(active, { kind: 'session', id: session.id })}
-      onClick={() => activate({ kind: 'session', id: session.id })}
-      session={session.status === 'ended' ? null : session}
-      title={sessionTitle(session)}
-      meta={[
-        withProject ? project(session.projectCwd ?? session.cwd) : '',
-        relativeTime(session.lastActivityAt),
-        formatCost(session.costUsd),
-        episodes[session.id]?.state === 'ready' ? 'summarized' : '',
-      ]
-        .filter(Boolean)
-        .join(' · ')}
-    />
-  );
+  const historyRow = (session: SessionDTO, withProject: boolean) => {
+    const worktree = sessionWorktreeLabel(session);
+    return (
+      <Row
+        key={session.id}
+        active={samePane(active, { kind: 'session', id: session.id })}
+        onClick={() => activate({ kind: 'session', id: session.id })}
+        session={session.status === 'ended' ? null : session}
+        title={sessionTitle(session)}
+        worktree={worktree || undefined}
+        worktreePath={worktree ? (session.projectCwd ?? session.cwd ?? undefined) : undefined}
+        meta={[
+          withProject ? project(sessionProject(session)) : '',
+          relativeTime(session.lastActivityAt),
+          formatCost(session.costUsd),
+          episodes[session.id]?.state === 'ready' ? 'summarized' : '',
+        ]
+          .filter(Boolean)
+          .join(' · ')}
+      />
+    );
+  };
 
-  const externalRow = (session: SessionDTO, waiting = false) => (
-    <Row
-      key={waiting ? `ea-${session.id}` : `ext-${session.id}`}
-      active={samePane(active, { kind: 'session', id: session.id })}
-      onClick={() => activate({ kind: 'session', id: session.id })}
-      session={session}
-      title={sessionTitle(session)}
-      status={statusLabel(session)}
-      meta={[
-        session.externalHost || 'External',
-        project(session.projectCwd ?? session.cwd),
-        relativeTime(session.lastActivityAt),
-      ]
-        .filter(Boolean)
-        .join(' · ')}
-      waiting={waiting}
-    />
-  );
+  const externalRow = (session: SessionDTO, waiting = false) => {
+    const worktree = sessionWorktreeLabel(session);
+    return (
+      <Row
+        key={waiting ? `ea-${session.id}` : `ext-${session.id}`}
+        active={samePane(active, { kind: 'session', id: session.id })}
+        onClick={() => activate({ kind: 'session', id: session.id })}
+        session={session}
+        title={sessionTitle(session)}
+        status={statusLabel(session)}
+        worktree={worktree || undefined}
+        worktreePath={worktree ? (session.projectCwd ?? session.cwd ?? undefined) : undefined}
+        meta={[
+          session.externalHost || 'External',
+          project(sessionProject(session)),
+          relativeTime(session.lastActivityAt),
+        ]
+          .filter(Boolean)
+          .join(' · ')}
+        waiting={waiting}
+      />
+    );
+  };
 
   const terminalRow = (terminal: TerminalDTO) => {
     const session = currentSession(terminal, sessions);
+    const worktree = session ? sessionWorktreeLabel(session) : '';
     return (
       <Row
         key={terminal.id}
@@ -434,7 +477,9 @@ function SessionsPanel() {
         session={session}
         title={session ? sessionTitle(session) : 'New session'}
         status={session ? statusLabel(session) : undefined}
-        meta={project(terminal.cwd)}
+        worktree={worktree || undefined}
+        worktreePath={worktree ? terminal.cwd : undefined}
+        meta={project(session?.repoRoot ?? terminal.cwd)}
       />
     );
   };
@@ -475,18 +520,23 @@ function SessionsPanel() {
                 waiting
               />
             ))}
-            {attention.map(({ terminal, session }) => (
-              <Row
-                key={`a-${terminal.id}`}
-                active={samePane(active, { kind: 'terminal', id: terminal.id })}
-                onClick={() => activate({ kind: 'terminal', id: terminal.id })}
-                session={session}
-                title={sessionTitle(session)}
-                status={statusLabel(session)}
-                meta={project(terminal.cwd)}
-                waiting
-              />
-            ))}
+            {attention.map(({ terminal, session }) => {
+              const worktree = sessionWorktreeLabel(session);
+              return (
+                <Row
+                  key={`a-${terminal.id}`}
+                  active={samePane(active, { kind: 'terminal', id: terminal.id })}
+                  onClick={() => activate({ kind: 'terminal', id: terminal.id })}
+                  session={session}
+                  title={sessionTitle(session)}
+                  status={statusLabel(session)}
+                  worktree={worktree || undefined}
+                  worktreePath={worktree ? terminal.cwd : undefined}
+                  meta={project(session.repoRoot ?? terminal.cwd)}
+                  waiting
+                />
+              );
+            })}
             {externalAttention.map((session) => externalRow(session, true))}
           </>
         )}
@@ -607,7 +657,7 @@ function SessionsPanel() {
                     >
                       <span className="block truncate text-[13px]">{episodes[hit.sessionId]?.title || sessionTitle(session)}</span>
                       <span className="block truncate text-[11.5px] text-faint">
-                        {[project(session.projectCwd ?? session.cwd), relativeTime(hit.at)].filter(Boolean).join(' · ')}
+                        {[project(sessionProject(session)), sessionWorktreeLabel(session), relativeTime(hit.at)].filter(Boolean).join(' · ')}
                       </span>
                       <span className="mt-1 line-clamp-2 break-words text-[11.5px] leading-snug text-muted">
                         {hit.leading && '…'}<Highlight text={hit.text} ranges={hit.ranges} />{hit.trailing && '…'}
@@ -647,7 +697,7 @@ function SessionsPanel() {
                     >
                       <span className="block truncate text-[13px] text-text hover:underline">{sessionTitle(session)}</span>
                       <span className="block truncate text-[11.5px] text-muted">
-                        {[project(session.projectCwd ?? session.cwd), relativeTime(session.lastActivityAt), `${hit.hits} ${hit.hits === 1 ? 'match' : 'matches'}`]
+                        {[project(sessionProject(session)), sessionWorktreeLabel(session), relativeTime(session.lastActivityAt), `${hit.hits} ${hit.hits === 1 ? 'match' : 'matches'}`]
                           .filter(Boolean)
                           .join(' · ')}
                       </span>

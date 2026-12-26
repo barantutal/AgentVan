@@ -13,6 +13,7 @@ import {
   type ProjectMode,
 } from '@agentvan/shared';
 import type { DB } from '../db.ts';
+import { defaultProjectRoot } from '../git-project.ts';
 import { filesInProject } from './paths.ts';
 
 const digest = (parts: unknown[]) => createHash('sha256').update(JSON.stringify(parts)).digest('hex');
@@ -20,6 +21,15 @@ const digest = (parts: unknown[]) => createHash('sha256').update(JSON.stringify(
 export function projectIdentity(cwd: string, agent: string) {
   const stat = fs.statSync(cwd, { bigint: true });
   return digest([agent, cwd, String(stat.dev), String(stat.ino), String(stat.birthtimeNs)]);
+}
+
+export function projectScope(cwd: string, agent: ChatAgent) {
+  const folderId = projectIdentity(cwd, agent);
+  const root = defaultProjectRoot(cwd);
+  const defaultId = root === cwd ? folderId : projectIdentity(root, agent);
+  // Bind the client's snapshot to both directories without changing saved approval keys.
+  const projectId = defaultId === folderId ? folderId : digest([folderId, defaultId]);
+  return { folderId, defaultId, projectId, defaultScopePath: root === cwd ? undefined : root };
 }
 
 export function defaultProjectPreferences(db: DB, project: string, agent: ChatAgent): { mode?: ProjectMode; toolProfile?: ChatToolProfile } {
@@ -36,7 +46,11 @@ export function defaultMode(db: DB, project: string, agent: ChatAgent) {
   return defaultProjectPreferences(db, project, agent).mode;
 }
 
-export function preferences(db: DB, projectId: string, cmd: ChatPreferenceRequest): ChatPreferences | undefined {
+export function preferences(
+  db: DB,
+  { folderId, defaultId, projectId, defaultScopePath }: ReturnType<typeof projectScope>,
+  cmd: ChatPreferenceRequest,
+): ChatPreferences | undefined {
   if (cmd.action !== 'read') {
     if (cmd.projectId !== projectId) return;
     if (cmd.action === 'default') {
@@ -48,26 +62,41 @@ export function preferences(db: DB, projectId: string, cmd: ChatPreferenceReques
           return;
         }
       }
-      const existing = db.prepare<[string], { tool_profile: string | null }>(
-        'SELECT tool_profile FROM chat_defaults WHERE project = ?',
-      ).get(projectId);
-      const nextMode = cmd.mode;
-      const nextToolProfile = cmd.toolProfile === undefined ? (existing?.tool_profile ?? null) : cmd.toolProfile;
-      if (nextMode === null && nextToolProfile === null) {
-        db.prepare('DELETE FROM chat_defaults WHERE project = ?').run(projectId);
-      } else {
-        db.prepare(
-          'INSERT INTO chat_defaults (project, mode, tool_profile) VALUES (?, ?, ?) ON CONFLICT(project) DO UPDATE SET mode = excluded.mode, tool_profile = excluded.tool_profile',
-        ).run(projectId, nextMode, nextToolProfile);
-      }
+      db.transaction(() => {
+        const existing = db.prepare<[string], { tool_profile: string | null }>(
+          'SELECT tool_profile FROM chat_defaults WHERE project = ?',
+        ).get(defaultId);
+        const nextMode = cmd.mode;
+        const nextToolProfile = cmd.toolProfile === undefined ? (existing?.tool_profile ?? null) : cmd.toolProfile;
+        if (nextMode === null && nextToolProfile === null) {
+          db.prepare('DELETE FROM chat_defaults WHERE project = ?').run(defaultId);
+        } else {
+          db.prepare(
+            'INSERT INTO chat_defaults (project, mode, tool_profile) VALUES (?, ?, ?) ON CONFLICT(project) DO UPDATE SET mode = excluded.mode, tool_profile = excluded.tool_profile',
+          ).run(defaultId, nextMode, nextToolProfile);
+        }
+        if (defaultId !== folderId) {
+          if (cmd.toolProfile !== undefined) {
+            db.prepare('DELETE FROM chat_defaults WHERE project = ?').run(folderId);
+          } else {
+            db.prepare('UPDATE chat_defaults SET mode = NULL WHERE project = ?').run(folderId);
+            db.prepare('DELETE FROM chat_defaults WHERE project = ? AND mode IS NULL AND tool_profile IS NULL').run(folderId);
+          }
+        }
+      })();
     } else if (cmd.action === 'revoke' && typeof cmd.id === 'string') {
-      db.prepare('DELETE FROM chat_rules WHERE project = ? AND id = ?').run(projectId, cmd.id);
+      db.prepare('DELETE FROM chat_rules WHERE project = ? AND id = ?').run(folderId, cmd.id);
     } else return;
   }
   const rules = db.prepare<[string], ChatPreferences['rules'][number]>(
-    'SELECT id, label FROM chat_rules WHERE project = ? ORDER BY rowid DESC').all(projectId);
-  const defaults = defaultProjectPreferences(db, projectId, cmd.agent);
-  return { projectId, rules, ...defaults };
+    'SELECT id, label FROM chat_rules WHERE project = ? ORDER BY rowid DESC').all(folderId);
+  const defaults = defaultProjectPreferences(db, defaultId, cmd.agent);
+  return {
+    projectId,
+    rules,
+    ...defaults,
+    ...(defaultScopePath ? { defaultScopePath } : {}),
+  };
 }
 
 // Match the original request, never a client-supplied path, command, prefix or rule.

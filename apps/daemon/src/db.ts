@@ -3,8 +3,18 @@ import Database from 'better-sqlite3';
 
 export type DB = Database.Database;
 
+const CHAT_DEFAULTS_V2 = `CREATE TABLE chat_defaults_v2 (
+    project TEXT PRIMARY KEY,
+    mode TEXT,
+    tool_profile TEXT
+  );
+  INSERT INTO chat_defaults_v2 (project, mode)
+    SELECT project, mode FROM chat_defaults;
+  DROP TABLE chat_defaults;
+  ALTER TABLE chat_defaults_v2 RENAME TO chat_defaults;`;
+
 // Each entry is a schema version; never reorder, only append.
-const MIGRATIONS: string[] = [
+const MIGRATIONS: (string | ((db: DB) => void))[] = [
   `
   CREATE TABLE terminals (
     id          TEXT PRIMARY KEY,
@@ -280,15 +290,17 @@ const MIGRATIONS: string[] = [
   BEGIN
     INSERT OR IGNORE INTO chat_previous_sessions VALUES (json_extract(OLD.summary, '$.sessionId'), NEW.id);
   END;`,
-  `CREATE TABLE chat_defaults_v2 (
-    project TEXT PRIMARY KEY,
-    mode TEXT,
-    tool_profile TEXT
-  );
-  INSERT INTO chat_defaults_v2 (project, mode)
-    SELECT project, mode FROM chat_defaults;
-  DROP TABLE chat_defaults;
-  ALTER TABLE chat_defaults_v2 RENAME TO chat_defaults;`,
+  CHAT_DEFAULTS_V2,
+  (db) => {
+    // Early worktree builds used the chat-defaults version for repo_root instead.
+    // Upgrade either layout without rebuilding a table that already has tool profiles.
+    if (!db.prepare("SELECT 1 FROM pragma_table_info('chat_defaults') WHERE name = 'tool_profile'").get()) {
+      db.exec(CHAT_DEFAULTS_V2);
+    }
+    if (!db.prepare("SELECT 1 FROM pragma_table_info('sessions') WHERE name = 'repo_root'").get()) {
+      db.exec('ALTER TABLE sessions ADD COLUMN repo_root TEXT');
+    }
+  },
 ];
 
 // Only index fields visible on the summary card. A damaged cache entry must not prevent startup.
@@ -314,7 +326,8 @@ export function openDb(file: string): DB {
     const sql = MIGRATIONS[v];
     if (!sql) continue;
     db.transaction(() => {
-      db.exec(sql);
+      if (typeof sql === 'string') db.exec(sql);
+      else sql(db);
       db.pragma(`user_version = ${v + 1}`);
     })();
   }

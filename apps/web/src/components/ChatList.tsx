@@ -11,6 +11,12 @@ import { matchesChat, useChatPins } from '../chatTools.ts';
 
 const action = 'grid size-7 shrink-0 place-items-center rounded-md text-muted hover:bg-hover hover:text-text disabled:opacity-40';
 
+const chatProject = (c: ChatSummary) => c.repoRoot ?? c.cwd;
+const chatWorktreeLabel = (c: ChatSummary) =>
+  c.repoRoot && c.repoRoot !== c.cwd
+    ? (c.worktreeBranch || c.cwd.split('/').filter(Boolean).pop() || c.cwd)
+    : undefined;
+
 function DraftList() {
   const entries = useDesktopDrafts();
   const active = useStore(s => s.active);
@@ -45,10 +51,11 @@ export function ChatList() {
   const [error, setError] = useState('');
   const [query, setQuery] = useState('');
   const { pins, toggle } = useChatPins();
-  const ordered = Object.values(chats).filter(c => matchesChat(query, c.title, c.cwd, chatAgentLabel(c.agent)))
+  const ordered = Object.values(chats).filter(c =>
+    matchesChat(query, c.title, c.cwd, c.repoRoot ?? '', c.worktreeBranch ?? '', chatAgentLabel(c.agent)))
     .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
   const pending = ordered.filter(c => c.status === 'approval');
-  const projects = projectLabels(ordered.map(c => c.cwd));
+  const projects = projectLabels(ordered.map(chatProject));
   const current = ordered.filter(c => !c.archived && c.status !== 'approval');
   const archived = ordered.filter(c => c.archived);
 
@@ -67,8 +74,9 @@ export function ChatList() {
   function folders(list: ChatSummary[], archive: boolean) {
     const groups = new Map<string, ChatSummary[]>();
     for (const chat of list) {
-      if (!groups.has(chat.cwd)) groups.set(chat.cwd, []);
-      groups.get(chat.cwd)!.push(chat);
+      const groupCwd = chatProject(chat);
+      if (!groups.has(groupCwd)) groups.set(groupCwd, []);
+      groups.get(groupCwd)!.push(chat);
     }
     const verb = archive ? 'Archive' : 'Restore';
     const icon = archive ? 'archive' : 'restore';
@@ -96,11 +104,19 @@ export function ChatList() {
               <Icon name="plus" size={17} />
             </button>
           </div>
-          {group.map(c => (
+          {group.map(c => {
+            const worktree = chatWorktreeLabel(c);
+            return (
             <div key={c.id} className={'group flex items-center rounded-lg pr-1 ' + (active?.id === c.id ? 'bg-hover' : 'hover:bg-raised')}>
-              <button onClick={() => activate({ kind: 'chat', id: c.id })} title={c.title} aria-current={active?.id === c.id}
+              <button onClick={() => activate({ kind: 'chat', id: c.id })} title={worktree ? `${c.title}\n${c.cwd}` : c.title} aria-current={active?.id === c.id}
                 className="min-w-0 flex-1 rounded-lg py-2 pr-1 pl-3 text-left">
                 <span className="block truncate text-[13px]">{c.title}</span>
+                {worktree && (
+                  <span className="mt-0.5 flex items-center gap-1 text-[11px] text-muted" title={c.cwd}>
+                    <Icon name="branch" size={11} className="shrink-0 text-faint" />
+                    <span className="truncate">{worktree}</span>
+                  </span>
+                )}
                 <span className="mt-1 flex justify-between gap-1 text-[11px] text-faint">
                   <span className={'truncate ' + (c.status === 'error' ? 'text-error' : c.status === 'working' ? 'text-accent' : '')}>
                     {chatAgentLabel(c.agent ?? 'claude-code')} · {chatStatusLabel[c.status]}
@@ -119,7 +135,8 @@ export function ChatList() {
                 <Icon name={icon} size={14} />
               </button>}
             </div>
-          ))}
+            );
+          })}
         </section>
       );
     });
@@ -148,13 +165,19 @@ export function ChatList() {
       {pending.length > 0 && (
         <section className="mb-4">
           <h3 className="mb-1 px-2 text-xs font-semibold text-attention">Needs you · {pending.length}</h3>
-          {pending.map(c => (
+          {pending.map(c => {
+            const worktree = chatWorktreeLabel(c);
+            return (
             <button key={c.id} onClick={() => activate({ kind: 'chat', id: c.id })} aria-current={active?.id === c.id}
+              title={worktree ? `${c.title}\n${c.cwd}` : c.title}
               className="block w-full rounded-lg px-3 py-2 text-left hover:bg-raised aria-[current=true]:bg-hover">
-              <span className="block truncate text-xs text-attention">{chatAgentLabel(c.agent ?? 'claude-code')} · {projects.get(c.cwd)}</span>
+              <span className="block truncate text-xs text-attention">
+                {[chatAgentLabel(c.agent ?? 'claude-code'), projects.get(chatProject(c)), worktree].filter(Boolean).join(' · ')}
+              </span>
               <span className="block truncate text-[13px]">{c.title}</span>
             </button>
-          ))}
+            );
+          })}
         </section>
       )}
       {current.some(c => pins.has(c.id)) && <>

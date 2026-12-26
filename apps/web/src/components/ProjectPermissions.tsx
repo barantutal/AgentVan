@@ -80,7 +80,10 @@ export function ProjectPermissions({ project, disabled }: {
           <button type="button" className="rounded-md p-2 hover:bg-hover" aria-label="Close project permissions"
             onClick={() => dialog.current?.close()}><Icon name="close" size={15} /></button>
         </div>
-        <p className="break-all font-mono text-xs text-muted">{cwd}</p>
+        <p className="break-all font-mono text-xs text-muted">{data?.defaultScopePath ?? cwd}</p>
+        {data?.defaultScopePath && (
+          <p className="mt-0.5 break-all font-mono text-[11px] text-faint">Worktree · {cwd}</p>
+        )}
       </div>
       {error && <p role="alert" className="text-error">{error}</p>}
       {!data && (busy ? <p>Loading…</p> : <button type="button" className={btn} onClick={() => void update()}>Retry</button>)}
@@ -129,7 +132,11 @@ export function ProjectPermissions({ project, disabled }: {
                 })}>Save defaults</button>
             </div>
           </div>
-          <p className="text-xs text-muted">Existing chats keep their current mode and tools. Full access always requires confirmation.</p>
+          <p className="text-xs text-muted">
+            {data.defaultScopePath
+              ? 'Applies to this project and its Git worktrees. Existing chats keep their current mode and tools. Full access always requires confirmation.'
+              : 'Existing chats keep their current mode and tools. Full access always requires confirmation.'}
+          </p>
           {(effectiveMode === 'auto' || effectiveMode === 'accept-edits') && <p className="text-xs text-attention">
             {effectiveMode === 'auto' ? `${label} may approve commands and access without asking.` : 'Project edits will be approved automatically.'}
           </p>}
@@ -139,8 +146,13 @@ export function ProjectPermissions({ project, disabled }: {
         </section>
         <section className="space-y-2 border-t border-border pt-4">
           <h3 className="font-semibold">Saved approvals · {data.rules.length}</h3>
-          <p className="text-xs text-muted">{data.rules.length ? 'Revoking a rule affects future requests, including in active chats.' :
-            'You can save a rule when reviewing an eligible request in this folder.'}</p>
+          <p className="text-xs text-muted">{data.rules.length
+            ? (data.defaultScopePath
+                ? 'Saved rules apply only to this worktree checkout. Revoking a rule affects future requests, including in active chats.'
+                : 'Revoking a rule affects future requests, including in active chats.')
+            : (data.defaultScopePath
+                ? 'You can save a rule when reviewing an eligible request in this worktree checkout.'
+                : 'You can save a rule when reviewing an eligible request in this folder.')}</p>
           {data.rules.map(rule => <div key={rule.id} className="flex items-center justify-between gap-3 rounded-lg bg-bg p-2">
             <code dir="ltr" className="break-all text-xs whitespace-pre-wrap">{rule.label}</code>
             <button type="button" className={btn + ' text-error'} disabled={busy}
