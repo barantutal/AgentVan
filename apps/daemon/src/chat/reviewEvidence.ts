@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import type { ChatFileChange, ChatReviewReasonCode } from '@agentvan/shared';
-import { maskSecrets } from '../summarizer.ts';
+import { containsSecret } from '../summarizer.ts';
 
 export const REVIEW_MAX_FILES = 20;
 export const REVIEW_MAX_BYTES = 64 * 1024;
@@ -74,8 +74,13 @@ export type ReviewEvidenceResult =
   | { readonly ok: true; readonly evidence: FrozenReviewEvidence }
   | RejectedReviewEvidence;
 
-function hasSecret(text: string): boolean {
-  return PRIVATE_KEY_HEADER.test(text) || maskSecrets(text).count > 0;
+/** Languages where a string literal is always quoted. Config, shell and prose keep the strict check. */
+export function isSourceCode(file: string): boolean {
+  return /\.(?:[cm]?[jt]sx?|py|go|rs|java|kt|swift|c|cc|cpp|h|hpp|cs|rb|php|vue|svelte)$/i.test(file);
+}
+
+export function hasSecret(text: string, sourceCode = false): boolean {
+  return PRIVATE_KEY_HEADER.test(text) || containsSecret(text, sourceCode);
 }
 
 function hasSafePathComponents(cwd: string, parts: string[]): boolean {
@@ -130,6 +135,7 @@ export function normalizeReviewPath(
 export function parseCodexPatch(
   rawDiff: string,
   kind: ChatFileChange['kind'],
+  sourceCode = false,
 ): { ok: true; hunks: ReviewPatchHunk[]; linesById: Map<string, ReviewPatchLine> } | { ok: false; reasonCode: ChatReviewReasonCode; reason: string } {
   if (!['add', 'update', 'delete'].includes(kind)) {
     return { ok: false, reasonCode: 'unsupported_patch', reason: 'Skipped review because the patch operation is unsupported.' };
@@ -142,7 +148,7 @@ export function parseCodexPatch(
     return { ok: false, reasonCode: 'unsupported_patch', reason: 'Skipped review because an applied patch contains binary or unsafe control characters.' };
   }
   // Hunk headers can contain source context and are sent to the reviewer too.
-  if (hasSecret(rawDiff)) {
+  if (hasSecret(rawDiff, sourceCode)) {
     return { ok: false, reasonCode: 'secret_detected', reason: 'Skipped review because an applied patch matched a secret pattern.' };
   }
   const normalized = rawDiff.replace(/\r\n/g, '\n');
@@ -400,9 +406,10 @@ export class ReviewEvidenceCollector {
         this.fail('limit_bytes', `Skipped review because an applied patch exceeds ${Math.round(this.maxBytes / 1024)} KiB.`);
         return;
       }
-      const parsed = parseCodexPatch(change.diff, change.kind);
+      const parsed = parseCodexPatch(change.diff, change.kind, isSourceCode(norm.path));
       if (!parsed.ok) {
-        this.fail(parsed.reasonCode, parsed.reason);
+        // A comparison can span 128 files. Name the one that stopped it.
+        this.fail(parsed.reasonCode, parsed.reason.replace(/\.$/, '') + ' (' + norm.path + ').');
         return;
       }
 

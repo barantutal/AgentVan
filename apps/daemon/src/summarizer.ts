@@ -93,6 +93,50 @@ export function maskSecrets(text: string): { text: string; count: number } {
   return { text: out, count };
 }
 
+// The lookahead pins the end of the name, so a long token cannot make the match backtrack.
+const CODE_VALUE = /^(?:\.{3}|[!&*~+([-])*(?:[$#]?\{)?([A-Za-z_$][\w$]*)(?![\w$])([\w$.?!()[\]<>{},;:|&*=`-]*)$/;
+const CODE_ACCESS = /^(?:\?\.|\.|::|->|[([<])/;
+const CODE_END = /^(?:$|[?!)\]>},;|&:])/;
+
+/** `string;`, `Symbol()` and `opts.getKey?.()` are code. `hunter2;` and `abc-123-def` read as pasted values. */
+function isExpression(value: string): boolean {
+  // A regex literal such as /^[a-f0-9]{64}$/ opens with a character no encoded key contains.
+  if (/^\/[\^\\[(]/.test(value)) return true;
+  const [, name, rest] = CODE_VALUE.exec(value) ?? [];
+  if (name === undefined || rest === undefined) return false;
+  return CODE_ACCESS.test(rest) || (!/\d/.test(name) && CODE_END.test(rest));
+}
+
+/**
+ * Decides whether text may leave the machine. `maskSecrets` over-masks on purpose: its assignment
+ * rule also matches a type annotation or a call after a name such as token. Rejecting a whole
+ * review for those blocks most changes near auth code. With `sourceCode`, an unquoted expression
+ * or a string interpolation is not a credential. Quoted literals, values pasted into a string and
+ * known key formats always count.
+ */
+export function containsSecret(text: string, sourceCode = false): boolean {
+  if (SECRET_PATTERNS.some(pattern => text.search(pattern) !== -1)) return true;
+  // Matches arrive in order, so one pass tracks whether each sits inside a string on its line.
+  let scanned = 0;
+  let quote = '';
+  const insideString = (index: number) => {
+    for (; scanned < index; scanned += 1) {
+      const ch = text[scanned]!;
+      if (ch === '\n') quote = '';
+      else if (ch === '\\') scanned += 1;
+      else if (quote ? ch === quote : ch === '"' || ch === "'" || ch === '`') quote = quote ? '' : ch;
+    }
+    return quote !== '';
+  };
+  for (const match of text.matchAll(ASSIGNMENT)) {
+    const value = match[4]!;
+    if (value === MASK || value === LEGACY_MASK) continue;
+    if (!sourceCode || match[3]) return true;
+    if (insideString(match.index) ? !/^[$#]?\{[A-Za-z_$]/.test(value) : !isExpression(value)) return true;
+  }
+  return false;
+}
+
 /** True when text contains secrets/redacted markers or prompt-injection/permission-bypass phrasing. */
 export function isSensitiveMemoryText(text: string): boolean {
   return (

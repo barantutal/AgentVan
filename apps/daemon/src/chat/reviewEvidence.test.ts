@@ -6,6 +6,7 @@ import path from 'node:path';
 import { test } from 'node:test';
 import { openDb } from '../db.ts';
 import { codexProtocol } from '../adapters/codex/chat.ts';
+import { containsSecret, maskSecrets } from '../summarizer.ts';
 import { ChatService, type ChatEvent, type ChatProvider } from './service.ts';
 import {
   normalizeReviewPath,
@@ -144,6 +145,58 @@ test('parseCodexPatch handles unified and headerless Codex diffs, maps line IDs,
     const res = parseCodexPatch(secretDiff, 'update');
     assert.equal(res.ok, false);
     assert.equal(res.reasonCode, 'secret_detected');
+  }
+});
+
+test('source files keep code expressions reviewable while literals, pasted values and config files still stop the review', t => {
+  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'agentvan-review-secrets-')));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const freeze = (file: string, body: string) => {
+    const collector = new ReviewEvidenceCollector('chat', 'turn', dir);
+    collector.record('item', [{ path: file, kind: 'add', diff: body }]);
+    return collector.freeze();
+  };
+  const code = [
+    'interface Session { token: string; }',
+    'const apiKey = options.getApiKey?.(chat.cwd) ?? null;',
+    'const token = Symbol();',
+    "const secret = crypto.randomBytes(24).toString('hex');",
+    'const password = process.env.DB_PASSWORD;',
+    'console.log(`${base}/auth?token=${config.token}`);',
+    'const secret = /^[a-f0-9]{64}$/;',
+    'connect(host, password=password)',
+  ];
+  assert.equal(freeze('src/auth.ts', code.join('\n')).ok, true);
+  for (const line of code) {
+    // The redaction rule matches every one of these lines. Config, shell and prose keep that strict check.
+    assert.ok(maskSecrets(line).count > 0, line);
+    assert.equal(containsSecret(line), true, line);
+    assert.equal(containsSecret(line, true), false, line);
+    for (const file of ['deploy/config.yml', 'scripts/run.sh', 'README.md']) {
+      const blocked = freeze(file, line);
+      assert.ok(!blocked.ok, file + ': ' + line);
+      assert.equal(blocked.reasonCode, 'secret_detected');
+    }
+  }
+  assert.equal(parseCodexPatch('@@ -1 +1 @@\n token: string;\n-a\n+b', 'update').ok, false);
+  assert.equal(parseCodexPatch('@@ -1 +1 @@\n token: string;\n-a\n+b', 'update', true).ok, true);
+
+  for (const leak of [
+    'const token = "abcdefgh";',
+    "const config = { token: 'tok-interrupted' };",
+    '// password = hunter2',
+    'const url = "https://example.test/login?password=secretword&user=bob";',
+    'const dsn = "Server=db;Password=secretword;";',
+    'const token = `abc123def456`;',
+    'const token = abc-123-def;',
+    'const key = "ghp_abcdefghijklmnopqrstuvwxyz123456";',
+    '-----BEGIN RSA PRIVATE KEY-----',
+  ]) {
+    const blocked = freeze('src/auth.ts', leak);
+    assert.ok(!blocked.ok, leak);
+    assert.equal(blocked.reasonCode, 'secret_detected');
+    // A comparison can cover 128 files, so the reason names the one to fix.
+    assert.match(blocked.reason, /\(src\/auth\.ts\)\.$/);
   }
 });
 
