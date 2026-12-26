@@ -100,10 +100,15 @@ function acpReviewCli(
       let runtime: ChatRuntime | undefined;
       let text = '';
       let costUsd: number | null = null;
+      let failed = false;
       let abort: () => void = () => {};
       try {
         await new Promise<void>((resolve, reject) => {
-          abort = () => reject(new Error('Review cancelled.'));
+          const fail = (err: unknown) => {
+            failed = true;
+            reject(err);
+          };
+          abort = () => fail(new Error('Review cancelled.'));
           signal?.addEventListener('abort', abort, { once: true });
           runtime = provider({
             agent, cwd, id: randomUUID(), turnId: randomUUID(), model: model ?? '', effort,
@@ -115,29 +120,32 @@ function acpReviewCli(
                 try { registerSession(event.id); }
                 catch (err) {
                   runtime?.close();
-                  reject(err);
+                  fail(err);
                 }
                 break;
               case 'request':
                 event.answer(false);
-                reject(new Error('Review requested a tool.'));
+                fail(new Error('Review requested a tool.'));
                 break;
               case 'tool': case 'edited': case 'subagent':
-                reject(new Error('Unexpected reviewer tool use.'));
+                fail(new Error('Unexpected reviewer tool use.'));
                 break;
               case 'usage': costUsd = event.costUsd ?? costUsd; break;
               case 'text':
                 text += event.text;
-                if (text.length > 128_000) reject(new Error('Oversized review.'));
+                if (text.length > 128_000) fail(new Error('Oversized review.'));
                 break;
-              case 'end': event.error ? reject(new Error(event.error)) : resolve(); break;
+              case 'end':
+                if (event.error) fail(new Error(event.error));
+                else resolve();
+                break;
             }
           }, []);
         });
         return { content: JSON.parse(text), costUsd };
       } finally {
         signal?.removeEventListener('abort', abort);
-        if (signal?.aborted) runtime?.interrupt();
+        if (failed || signal?.aborted) runtime?.interrupt();
         runtime?.close();
       }
     },

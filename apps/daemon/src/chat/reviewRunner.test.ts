@@ -411,8 +411,9 @@ test('Codex reviews use private stdin, isolated read-only mode and the selected 
   const frozen = collector.freeze();
   assert.ok(frozen.ok);
   const runner = new CliReviewRunner('codex', { bin, cwd });
-  const run = (text: string, code = 0) => {
+  const run = (text: string, code = 0, extraEvents: object[] = []) => {
     const events = [
+      ...extraEvents,
       { type: 'item.completed', item: { type: 'agent_message', text } },
       { type: 'turn.completed' },
     ].map(event => JSON.stringify(event)).join('\n');
@@ -426,6 +427,7 @@ exit ${code}
   };
   const clean = '{"findings":[]}';
   assert.deepEqual((await run(clean)).rawOutput, { findings: [] });
+  assert.deepEqual((await run(clean, 0, [{ type: 'item.completed', item: { type: 'reasoning', text: 'checked' } }])).rawOutput, { findings: [] });
   const args = fs.readFileSync(path.join(cwd, 'args'), 'utf8').trim().split('\n');
   for (const arg of ['--ephemeral', '--ignore-user-config', 'read-only', 'gpt-5.4', 'model_reasoning_effort="high"']) {
     assert.ok(args.includes(arg));
@@ -435,6 +437,7 @@ exit ${code}
   assert.match(fs.readFileSync(path.join(cwd, 'input'), 'utf8'), /file\.ts/);
   await assert.rejects(run(clean + ' trailing'));
   await assert.rejects(run(clean, 1));
+  await assert.rejects(run(clean, 0, [{ type: 'item.completed', item: { type: 'command_execution', command: 'cat .env' } }]), /tool use/i);
 });
 
 test('ACP reviewers use fresh sessions, reject tool use, and close on cancellation', async t => {
@@ -450,7 +453,7 @@ test('ACP reviewers use fresh sessions, reject tool use, and close on cancellati
   for (const reviewer of ['antigravity', 'gemini'] as const) {
     let action: string = 'ok';
     let closed = 0;
-    let interrupted = false;
+    let interrupts = 0;
     const effort = reviewer === 'gemini' ? undefined : 'high';
     const provider: ChatProvider = (chat, resume, text, emit) => {
       assert.equal(resume, false);
@@ -468,19 +471,21 @@ test('ACP reviewers use fresh sessions, reject tool use, and close on cancellati
         emit({ type: 'text', text: '{"findings":[]}' });
         emit({ type: 'end' });
       }
-      return { interrupt() { interrupted = true; }, close() { closed++; } };
+      return { interrupt() { interrupts++; }, close() { closed++; } };
     };
     const runner = new CliReviewRunner(reviewer, { provider, cwd, registerSession: id => store.registerReviewSession(id) });
     const controller = new AbortController();
     const run = (): Promise<ChatReviewRunResult> => runner.run({ evidence: frozen.evidence, model: 'test-model', effort, signal: controller.signal });
     assert.deepEqual((await run()).rawOutput, { findings: [] });
+    assert.equal(interrupts, 0);
     action = 'tool';
     await assert.rejects(run(), /tool/);
+    assert.equal(interrupts, 1);
     action = 'wait';
     const waiting = run();
     controller.abort();
     await assert.rejects(waiting, /cancelled/);
-    assert.ok(interrupted);
+    assert.equal(interrupts, 2);
     assert.equal(closed, 3);
   }
 });

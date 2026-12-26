@@ -1439,7 +1439,8 @@ export function ChatView({
                       <ChatReviewCard
                         key={record.id}
                         review={record}
-                        onReviewTree={!running && online ? reviewTree : undefined}
+                        onReviewTree={!running && online && index === data.turns.length - 1 &&
+                          reviewers.some(r => r.reviewer === record.reviewer && r.available) ? reviewTree : undefined}
                         isOlderTurn={index < data.turns.length - 1}
                         busy={reviewBusy}
                         onCancel={r => void handleCancelReview(r)}

@@ -1,6 +1,6 @@
 import { constants, promises as fs } from 'node:fs';
 import path from 'node:path';
-import type { ChatFileChange, ProjectReviewScope } from '@agentvan/shared';
+import type { ChatFileChange, ChatReviewReasonCode, ProjectReviewScope } from '@agentvan/shared';
 import { command } from '../orchestration/process.ts';
 import { cleanEnv } from '../util.ts';
 import { maskSecrets } from '../summarizer.ts';
@@ -17,7 +17,11 @@ export interface ProjectSource {
   target?: string;
 }
 
-class SnapshotError extends Error {}
+class SnapshotError extends Error {
+  constructor(message: string, readonly reasonCode: ChatReviewReasonCode = 'unsupported_patch') {
+    super(message);
+  }
+}
 
 function checkPath(cwd: string, file: string) {
   const checked = normalizeReviewPath(cwd, file);
@@ -30,7 +34,7 @@ async function readRegular(cwd: string, file: string, limit: number) {
   const absolute = path.join(cwd, file);
   const stat = await fs.lstat(absolute);
   if (!stat.isFile() || stat.nlink !== 1 || await fs.realpath(absolute) !== absolute) throw new SnapshotError(unsupported);
-  if (stat.size > limit) throw new SnapshotError(tooLarge);
+  if (stat.size > limit) throw new SnapshotError(tooLarge, 'limit_bytes');
   const handle = await fs.open(absolute, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
   try {
     const actual = await handle.stat();
@@ -53,7 +57,7 @@ async function readRegular(cwd: string, file: string, limit: number) {
 export function projectPatches(diff: string): ChatFileChange[] {
   if (!diff) return [];
   if (!diff.startsWith('diff --git ') || !diff.endsWith('\n')) throw new SnapshotError(unsupported);
-  if (Buffer.byteLength(diff) > PROJECT_BYTES) throw new SnapshotError(tooLarge);
+  if (Buffer.byteLength(diff) > PROJECT_BYTES) throw new SnapshotError(tooLarge, 'limit_bytes');
   return diff.split(/(?=^diff --git )/m).map(block => {
     const lines = block.split('\n');
     const pair = lines[0]!.slice(11);
@@ -121,18 +125,18 @@ export async function captureProjectReview(
         '--unified=8', ...range, '--', '.'));
       if (scope === 'working-tree') {
         const files = (await git('ls-files', '--others', '--exclude-standard', '-z', '--', '.')).split('\0').filter(Boolean);
-        if (files.length + patches.length > PROJECT_FILES) throw new SnapshotError(tooLarge);
+        if (files.length + patches.length > PROJECT_FILES) throw new SnapshotError(tooLarge, 'limit_files');
         let remaining = PROJECT_BYTES;
         for (const file of files) {
           signal.throwIfAborted();
           const text = await readRegular(cwd, file, remaining);
           remaining -= Buffer.byteLength(text);
-          if (text) patches.push({ path: file, kind: 'add', diff: text });
+          if (!/^[ \t\r\n]*$/.test(text)) patches.push({ path: file, kind: 'add', diff: text });
         }
       }
       if ((await git('rev-parse', '--verify', 'HEAD')).trim() !== head) throw new SnapshotError('HEAD changed. Retry the review.');
     }
-    if (patches.length > PROJECT_FILES) throw new SnapshotError(tooLarge);
+    if (patches.length > PROJECT_FILES) throw new SnapshotError(tooLarge, 'limit_files');
     const collector = new ReviewEvidenceCollector(chatId, turnId, cwd, PROJECT_FILES, PROJECT_BYTES);
     if (patches.length) collector.record('snapshot', patches);
     const result = collector.freeze();
@@ -144,7 +148,7 @@ export async function captureProjectReview(
       const readContext = async (files: string[]) => {
         const snippets: { path: string; text: string }[] = [];
         let remaining = 64 * 1024;
-        for (const file of files) {
+        for (const file of new Set(files)) {
           signal.throwIfAborted();
           try {
             checkPath(cwd, file);
@@ -167,6 +171,10 @@ export async function captureProjectReview(
     return result;
   } catch (err) {
     signal.throwIfAborted();
-    return { ok: false, reasonCode: 'unsupported_patch', reason: err instanceof SnapshotError ? err.message : failure };
+    return {
+      ok: false,
+      reasonCode: err instanceof SnapshotError ? err.reasonCode : 'unsupported_patch',
+      reason: err instanceof SnapshotError ? err.message : failure,
+    };
   }
 }

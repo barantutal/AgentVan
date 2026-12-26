@@ -348,7 +348,12 @@ export class ChatReviewService implements ChatReviewHooks {
       ? this.selection(launch.chat.agent, launch.intent)
       : this.selection(launch.chat.agent, {}, pref);
     if (launch.intent?.mode === 'auto' && pref) {
-      this.setPreference(launch.chat.id, { mode: 'auto', ...choice, effort: choice.effort ?? '' });
+      this.setPreference(launch.chat.id, {
+        mode: 'auto',
+        ...choice,
+        effort: choice.effort ?? '',
+        instructions: choice.instructions ?? '',
+      });
     }
     const capture = new AbortController();
     this.pendingTurns.set(this.turnKey(launch.chat.id, launch.turnId), {

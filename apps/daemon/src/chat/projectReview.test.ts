@@ -37,6 +37,7 @@ test('working tree and branch exclude each other, screen new files and bound rel
   write('staged.ts', 'staged\n');
   git('add', 'staged.ts');
   write('new.ts', 'untracked\n');
+  write('blank.ts', '  \n\n');
   write('ignored.ts', 'private\n');
   const signal = new AbortController().signal;
   const tree = () => captureProjectReview('c', 't', { scope: 'working-tree', cwd }, signal);
@@ -67,7 +68,9 @@ test('working tree and branch exclude each other, screen new files and bound rel
   assert.equal(branch.evidence.fileCount, 1);
   assert.match(branch.evidence.serialized, /\+onBranch/);
   assert.doesNotMatch(branch.evidence.serialized, /unstaged|untracked|newer/);
-  assert.match(await branch.evidence.readContext!(['util.ts']), /answer = 42/);
+  const branchContext = JSON.parse(await branch.evidence.readContext!(['util.ts', 'util.ts'])) as { path: string; text: string }[];
+  assert.equal(branchContext.length, 1);
+  assert.match(branchContext[0]!.text, /answer = 42/);
   write('.env.local', 'sensitive\n');
   assert.equal((await tree()).ok, false);
   fs.unlinkSync(path.join(cwd, '.env.local'));
@@ -167,4 +170,18 @@ test('Auto requires explicit consent, reviews every batch and keeps manual revie
   assert.equal(await seen[0]!.evidence.readContext!(['util.ts']), '[]');
   reviews.setPreference(chat.id, { mode: 'off' });
   assert.equal(reviews.setPreference(chat.id, { mode: 'auto' }).allowWorkingTree, false);
+});
+
+test('project review classifies file-count and byte-size overflows with limit reason codes', async t => {
+  const { cwd, write } = repo(t);
+  const signal = new AbortController().signal;
+  write('huge.ts', 'a'.repeat(1024 * 1024 + 10));
+  const oversized = await captureProjectReview('c', 't', { scope: 'working-tree', cwd }, signal);
+  assert.equal(oversized.ok, false);
+  assert.equal(oversized.reasonCode, 'limit_bytes');
+  fs.unlinkSync(path.join(cwd, 'huge.ts'));
+  for (let i = 0; i < 129; i += 1) write(`f${i}.ts`, `export const n = ${i};\n`);
+  const tooMany = await captureProjectReview('c', 't', { scope: 'working-tree', cwd }, signal);
+  assert.equal(tooMany.ok, false);
+  assert.equal(tooMany.reasonCode, 'limit_files');
 });

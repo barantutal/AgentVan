@@ -214,6 +214,7 @@ async function main() {
     new CliReviewRunner('gemini', {
       provider: detectedGemini.bin ? geminiChat({
         bin: detectedGemini.bin, settingsDir: config.home, getApiKey: () => settings.resolveGeminiApiKey().key,
+        denyAllTools: true,
       }) : undefined,
       cwd: path.join(reviewDir, 'gemini'), registerSession,
     }),

@@ -337,6 +337,7 @@ export function parseTurn(kind: string, output: string, _streamed = false) {
   let cachedTokens: number | null = null;
   let tokens: number | null = null;
   let reportedUsd: number | null = null;
+  let usedTools = false;
 
   if (kind === 'codex') {
     const failed = events.findLast((e) => e.type === 'turn.failed' || e.type === 'error');
@@ -345,6 +346,11 @@ export function parseTurn(kind: string, output: string, _streamed = false) {
       const detail = failed?.error?.message ?? failed?.message ?? 'Codex turn failed.';
       throw new Error(String(detail).slice(-2000));
     }
+    usedTools = events.some(
+      (e) => (e.type === 'item.started' || e.type === 'item.updated' || e.type === 'item.completed')
+        && e.item?.type !== 'agent_message'
+        && e.item?.type !== 'reasoning',
+    );
     text = events.findLast((e) => e.type === 'item.completed' && e.item?.type === 'agent_message')?.item?.text;
     const u = completed.usage;
     if (u && typeof u === 'object') {
@@ -471,7 +477,7 @@ export function parseTurn(kind: string, output: string, _streamed = false) {
   }
 
   if (typeof text !== 'string' || !text.trim()) throw new Error('Agent returned no final response.');
-  return { text, inputTokens, outputTokens, cachedTokens, tokens, reportedUsd };
+  return { text, inputTokens, outputTokens, cachedTokens, tokens, reportedUsd, usedTools };
 }
 
 /** Initialize the CLI control protocol without sending a model turn. */

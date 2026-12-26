@@ -72,7 +72,8 @@ export function ChatReviewCard({
           )}
         </div>
         <div className="flex shrink-0 items-center gap-2">
-          {review.status === 'skipped' && onReviewTree && (
+          {!isOlderTurn && review.status === 'skipped' && (!review.scope || review.scope === 'turn') &&
+            (review.reasonCode === 'limit_files' || review.reasonCode === 'limit_bytes') && onReviewTree && (
             <button type="button" disabled={busy} onClick={() => onReviewTree(review)}
               className="rounded-md border border-border bg-panel px-2.5 py-1.5 font-medium text-accent hover:bg-raised disabled:opacity-50">
               Review working tree

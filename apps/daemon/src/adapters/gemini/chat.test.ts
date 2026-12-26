@@ -8,6 +8,7 @@ import type { ChatSummary } from '@agentvan/shared';
 import type { ChatImage } from '../../chat/attachments.ts';
 import type { ChatEvent } from '../../chat/service.ts';
 import {
+  ensureGeminiNoToolsPolicy,
   ensureGeminiReadOnlyPolicy,
   formatGeminiAcpError,
   geminiChat,
@@ -49,6 +50,14 @@ test('geminiChatArgs enforces read-only policies, disables extensions and MCP, a
     assert.match(policyText, /toolName = "\*"/);
     assert.match(policyText, /decision = "deny"/);
     assert.match(policyText, /read_file/);
+
+    const noToolsPath = ensureGeminiNoToolsPolicy(tmpDir);
+    assert.equal(fs.statSync(noToolsPath).mode & 0o777, 0o600);
+    const noToolsText = fs.readFileSync(noToolsPath, 'utf8');
+    assert.match(noToolsText, /toolName = "\*"/);
+    assert.match(noToolsText, /decision = "deny"/);
+    assert.doesNotMatch(noToolsText, /decision = "allow"/);
+    assert.doesNotMatch(noToolsText, /read_file/);
 
     const args = geminiChatArgs(policyPath);
     assert.ok(args.includes('--acp'));

@@ -360,7 +360,7 @@ export function buildSchemaPrompt(system: string, schema: object, prompt: string
 function runProcess(
   bin: string,
   args: string[],
-  opts: { cwd: string; env?: NodeJS.ProcessEnv; input: string; signal?: AbortSignal; label: string },
+  opts: { cwd: string; env?: NodeJS.ProcessEnv; input: string; signal?: AbortSignal; label: string; timeoutMs?: number },
 ): Promise<{ stdout: string; stderr: string; code: number | null }> {
   return new Promise((resolve, reject) => {
     const child = spawn(bin, args, {
@@ -381,7 +381,7 @@ function runProcess(
     const timer = setTimeout(() => {
       child.kill('SIGKILL');
       finish(() => reject(new SummarizerError('The model call timed out.')));
-    }, TIMEOUT_MS);
+    }, opts.timeoutMs ?? TIMEOUT_MS);
     const onAbort = () => {
       child.kill('SIGKILL');
       finish(() => reject(new SummarizerError('The model call was cancelled.')));
@@ -453,6 +453,7 @@ export class ClaudeCliRunner implements LlmRunner {
       input: prompt,
       signal,
       label: 'claude',
+      timeoutMs: this.options.strictOutput && signal ? 310_000 : TIMEOUT_MS,
     });
 
     let parsed: { is_error?: boolean; result?: unknown; structured_output?: unknown; total_cost_usd?: number };
@@ -507,6 +508,7 @@ export class CodexCliRunner implements LlmRunner {
       input: fullPrompt,
       signal,
       label: 'codex',
+      timeoutMs: this.options.review && signal ? 310_000 : TIMEOUT_MS,
     });
 
     let parsed;
@@ -519,6 +521,7 @@ export class CodexCliRunner implements LlmRunner {
       );
     }
     if (this.options.review && code !== 0) throw new SummarizerError('Codex CLI did not exit successfully.');
+    if (this.options.review && parsed.usedTools) throw new SummarizerError('Codex review reported unexpected tool use.');
     const content = this.options.review ? JSON.parse(parsed.text) : extractJsonObject(parsed.text);
     if (content === undefined) throw new SummarizerError('Codex did not return valid JSON.');
     return { content, costUsd: parsed.reportedUsd };
