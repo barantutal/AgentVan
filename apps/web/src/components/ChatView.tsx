@@ -1,4 +1,4 @@
-import { type ProjectReviewScope, defaultReviewer, type ChatReviewSelection, type ChatReviewerConfig, codexAgentsEnabled, continuationPrompt, nativeChatCommand, phoneChatRestriction, searchTerms, type AgentModelChoice, type ChatReviewFinding, type ChatReviewMode, type ChatReviewRecord, type ChatReviewsResponse, type ChatSlashCommand, type ChatSubagentTranscript, type ChatToolProfile, type ReplyImageRef, type SessionChatPreview, type ChatAgent, type ChatAnswer, type ChatCommand, type ChatPermission, type ChatFrame, type ChatRequest, type ChatSummary, type ChatTurn } from '@agentvan/shared';
+import { type ProjectReviewScope, defaultReviewer, type ChatReviewSelection, type ChatReviewerConfig, codexAgentsEnabled, continuationPrompt, nativeChatCommand, searchTerms, type AgentModelChoice, type ChatReviewFinding, type ChatReviewMode, type ChatReviewRecord, type ChatReviewsResponse, type ChatSlashCommand, type ChatSubagentTranscript, type ChatToolProfile, type ReplyImageRef, type SessionChatPreview, type ChatAgent, type ChatAnswer, type ChatCommand, type ChatPermission, type ChatFrame, type ChatRequest, type ChatSummary, type ChatTurn } from '@agentvan/shared';
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useStore as useComposer } from 'zustand';
 import { desktopComposer, questionDraftsFor, pruneQuestions } from '../desktopDrafts.ts';
@@ -612,7 +612,6 @@ export function ChatView({
   const toolProfile = id
     ? chatToolProfile(false, permission, selectedTools)
     : resolvedNewChatToolProfile(agent, permission, settings, project.data, selectedTools);
-  const restriction = phoneChatRestriction(toolProfile, permission);
   const claudeProfile = agent === 'claude-code' ? toolProfile : undefined;
   const codexProfile = agent === 'codex' && toolProfile !== 'files' ? toolProfile : undefined;
   const antigravityProfile = agent === 'antigravity' ? toolProfile : undefined;
@@ -1835,9 +1834,7 @@ export function ChatView({
           <p className="mt-1 px-2 text-[11px] text-muted">
             {isGemini
               ? 'Desktop and web · Read-only text chat. Mobile control and attachments are not enabled for Gemini yet.'
-              : restriction ? 'Phone · With Allow Continue, use “Continue with safe permissions” after this turn to switch to ' +
-                (agent === 'codex' ? 'Local' : 'Files') + ' tools and Ask before edits.'
-                : 'Phone · Replies supported with folder sharing and Allow Continue.'}
+              : 'Phone · Replies supported with folder sharing and Allow Continue.'}
           </p>
           {!id && project.error && !override && <p role="alert" className="px-2 text-xs text-error">{project.error}
             <button className="ml-2 underline" onClick={() => void project.update()}>Retry</button></p>}

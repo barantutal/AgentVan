@@ -1397,7 +1397,6 @@ export interface PhoneChat extends Pick<ChatSummary, 'id' | 'agent' | 'model' | 
   project: string;
   grant: string;
   action?: 'send' | 'send-safe' | 'stop' | 'decide';
-  restriction?: 'tools' | 'permissions';
   canQueue?: boolean;
   canSteer?: boolean;
   queuedCount?: number;

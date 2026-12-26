@@ -1420,7 +1420,7 @@ test('phone exposes archive state, stable turn keys and effective new chat permi
   assert.equal((await get()).json().messages[0].turnKey, chat.turnId);
 });
 
-test('only an explicit safe reply can continue a restricted desktop turn', async t => {
+test('phone replies preserve desktop tools and permissions while rejecting client overrides', async t => {
   for (const agent of ['codex', 'claude-code'] as const) {
     const { devices, device, cwd, post, list, send, chats, chat, grant } = await chatFixture(t, agent);
     devices.allowProject(device, cwd, 'chatProjects');
@@ -1429,13 +1429,15 @@ test('only an explicit safe reply can continue a restricted desktop turn', async
     const turn = chats.command({ action: 'send', id: chat.id, previous: chat.turnId, turnId, text: 'desktop',
       ...(agent === 'codex' ? { codexProfile: 'full', permission: 'auto' } :
         { claudeProfile: 'full', permission: 'accept-edits' }) });
-    const reply = { action: 'send-safe', turnId, text: 'next' };
+    if (agent === 'codex') send({ type: 'session', id: randomUUID() });
+    const confirmedSessionId = chats.get(chat.id).sessionId;
+    const reply = { action: 'send', turnId, text: 'next' };
     devices.setContinue(device, true);
     assert.equal((await post(reply)).statusCode, 409);
     assert.equal((await list())[0]?.action, 'stop');
     send({ type: 'end' });
-    assert.equal((await list())[0]?.action, 'send-safe');
-    assert.equal((await post({ ...reply, action: 'send' })).statusCode, 409);
+    assert.equal((await list())[0]?.action, 'send');
+    assert.equal((await post({ ...reply, action: 'send-safe' })).statusCode, 409);
     assert.equal((await post({ ...reply, text: '/command' })).statusCode, 400);
     assert.equal((await post({ ...reply, turnId: chat.turnId })).statusCode, 409);
     devices.setContinue(device, false);
@@ -1447,35 +1449,42 @@ test('only an explicit safe reply can continue a restricted desktop turn', async
     devices.allowProject(device, cwd, 'chatProjects');
     assert.equal((await post({ ...reply, grant: old })).statusCode, 403);
     assert.equal(chats.get(chat.id).turnId, turnId);
-    // The route chooses the policy. Extra client-supplied settings cannot change it.
-    assert.equal((await post({ ...reply, permission: 'full', confirmFull: true, codexProfile: 'full' })).statusCode, 200);
+    // The route preserves the chat's existing settings. Extra client-supplied settings cannot change them.
+    assert.equal((await post({ ...reply, permission: 'full', confirmFull: true, codexProfile: 'core' })).statusCode, 200);
     const next = chats.get(chat.id);
-    assert.equal(next.sessionId, turn.sessionId);
-    assert.equal(next.permission, 'ask');
-    assert.equal(next.codexProfile, undefined);
-    assert.equal(next.claudeProfile, undefined);
+    assert.equal(next.sessionId, confirmedSessionId ?? turn.sessionId);
+    if (agent === 'codex') {
+      assert.equal(next.permission, 'auto');
+      assert.equal(next.codexProfile, 'full');
+      assert.equal(next.claudeProfile, undefined);
+    } else {
+      assert.equal(next.permission, 'accept-edits');
+      assert.equal(next.claudeProfile, 'full');
+      assert.equal(next.codexProfile, undefined);
+    }
     assert.equal((await post(reply)).statusCode, 409);
     send({ type: 'end' });
     assert.equal((await list())[0]?.action, 'send');
   }
 });
 
-test('automatic edits alone require a safe reply and a pending request cannot be bypassed', async t => {
+test('phone replies preserve auto mode and cannot bypass a pending approval request', async t => {
   const { devices, device, cwd, post, list, send, chats, chat } = await chatFixture(t, 'codex');
   devices.allowProject(device, cwd, 'chatProjects');
   devices.setContinue(device, true);
   send({ type: 'end' });
   const turnId = randomUUID();
   chats.command({ action: 'send', id: chat.id, previous: chat.turnId, turnId, text: 'desktop', permission: 'auto' });
-  const next = { action: 'send-safe', turnId, text: 'continue' };
+  const next = { action: 'send', turnId, text: 'continue' };
   send({ type: 'request', request: { id: 'patch', tool: 'Patch',
     changes: [{ path: 'x', diff: '+one', kind: 'add' }] }, answer() {} });
-  assert.equal((await list())[0]?.action, undefined);
+  assert.equal((await list())[0]?.action, 'decide');
   assert.equal((await post(next)).statusCode, 409);
   send({ type: 'cancel', id: 'patch' });
   send({ type: 'end' });
-  assert.equal((await list())[0]?.restriction, 'permissions');
+  assert.equal((await list())[0]?.action, 'send');
   assert.equal((await post(next)).statusCode, 200);
+  assert.equal(chats.get(chat.id).permission, 'auto');
   let approved = false;
   send({ type: 'request', request: { id: 'new', tool: 'Patch',
     changes: [{ path: 'x', diff: '+one', kind: 'add' }] }, answer(value) { approved = value; } });

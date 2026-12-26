@@ -796,31 +796,6 @@ nav b {
 .chat-controls button.stop {
   margin-top: 8px;
 }
-.safe-reply {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 6px;
-  border-top: 1px solid var(--edge);
-  font-size: 13px;
-  color: var(--lime);
-}
-.safe-reply p {
-  margin: 10px 0 4px;
-  font-size: 14px;
-}
-.safe-reply strong {
-  color: #f1f3f7;
-}
-.safe-reply button:not(.primary) {
-  width: auto;
-  min-height: 44px;
-  padding: 6px;
-  color: var(--muted);
-  background: transparent;
-  border: 0;
-}
 .activity {
   margin-top: -8px;
   margin-bottom: 16px;

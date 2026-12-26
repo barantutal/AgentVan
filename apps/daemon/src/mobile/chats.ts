@@ -134,9 +134,8 @@ export function chatRoutes(api: FastifyInstance, chats: ChatService | undefined,
     if (chat.agent === 'gemini') return;
     devices.notifyChatResult(chat.id, chat.cwd, chat.status === 'error' ? 'failed' : chat.status === 'stopped' ? 'stopped' : 'done');
   });
-  const desktopOnly = (chat: ChatSummary) => chats?.phoneControls(chat).restriction;
   const unsubscribe = chats?.onRequest((chat, request) => {
-    if (chat.agent === 'gemini' || desktopOnly(chat)) return;
+    if (chat.agent === 'gemini') return;
     if (inProject(chat.cwd, request)) devices.notifyChat(chat.id, chat.cwd, request.tool === 'AskUserQuestion');
   });
   api.addHook('preClose', async () => {
@@ -245,15 +244,12 @@ export function chatRoutes(api: FastifyInstance, chats: ChatService | undefined,
   function action(device: Device, chat: ChatSummary): PhoneChat['action'] {
     if (!device.canContinue || !chats || chat.agent === 'gemini') return;
     if (chat.status === 'approval') {
-      if (desktopOnly(chat)) return;
       const pending = chats.pending(chat.id);
       if (devices.routing && pending && inProject(chat.cwd, pending)) return 'decide';
     } else if (chat.status === 'working') return 'stop';
     else if (chat.status !== 'stopping' && chat.sessionId &&
         chats.available().includes(chat.agent)) {
-      // A restricted turn can only be continued by an explicit, online downgrade.
-      if (!desktopOnly(chat)) return 'send';
-      if (chat.permission !== 'deny-edits') return 'send-safe';
+      return 'send';
     }
   }
 
@@ -430,10 +426,10 @@ export function chatRoutes(api: FastifyInstance, chats: ChatService | undefined,
         return { ok: true };
       }
       if (control !== body.action) return stale();
-      if (control === 'send' || control === 'send-safe') {
+      if (control === 'send') {
         const text = prompt(body.text, body.attachments);
         chats.phoneCommand({ action: 'send', id, previous: turnId, turnId: randomUUID(), text,
-          permission: control === 'send-safe' ? 'ask' : undefined, attachments: body.attachments }, current.grant.id);
+          attachments: body.attachments }, current.grant.id);
       } else if (control === 'stop') {
         chats.command({ action: 'stop', id, turnId });
       } else {
