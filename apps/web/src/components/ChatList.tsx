@@ -7,7 +7,7 @@ import { chatAgentLabel } from '../chatModels.ts';
 import { IS_MAC, projectLabels, relativeTime } from '../format.ts';
 import { newChatPane, useStore } from '../store.ts';
 import { Icon } from './Icon.tsx';
-import { matchesChat, useChatPins } from '../chatTools.ts';
+import { chatGroupPage, matchesChat, useChatPins } from '../chatTools.ts';
 
 const action = 'grid size-7 shrink-0 place-items-center rounded-md text-muted hover:bg-hover hover:text-text disabled:opacity-40';
 
@@ -50,6 +50,8 @@ export function ChatList() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [query, setQuery] = useState('');
+  const [folderLimits, setFolderLimits] = useState<Record<string, number>>({});
+  const [archivedOpen, setArchivedOpen] = useState(false);
   const { pins, toggle } = useChatPins();
   const ordered = Object.values(chats).filter(c =>
     matchesChat(query, c.title, c.cwd, c.repoRoot ?? '', c.worktreeBranch ?? '', chatAgentLabel(c.agent)))
@@ -58,6 +60,7 @@ export function ChatList() {
   const projects = projectLabels(ordered.map(chatProject));
   const current = ordered.filter(c => !c.archived && c.status !== 'approval');
   const archived = ordered.filter(c => c.archived);
+  const showArchived = archivedOpen || !!query.trim();
 
   async function move(selection: ChatSummary[], archive: boolean) {
     setBusy(true);
@@ -71,7 +74,7 @@ export function ChatList() {
     }
   }
 
-  function folders(list: ChatSummary[], archive: boolean) {
+  function folders(list: ChatSummary[], archive: boolean, section: 'pinned' | 'recent' | 'archived') {
     const groups = new Map<string, ChatSummary[]>();
     for (const chat of list) {
       const groupCwd = chatProject(chat);
@@ -85,11 +88,14 @@ export function ChatList() {
       const eligible = group.filter(c => canArchiveChat(c.status));
       const count = eligible.length;
       const label = verb + ' ' + count + (count === 1 ? ' chat in ' : ' chats in ') + name;
+      const limitKey = `${section}:${cwd}`;
+      const page = chatGroupPage(group, folderLimits[limitKey]);
       return (
         <section key={cwd} className="mb-4">
           <div className="mb-1 flex items-center gap-0.5 pl-2 pr-1">
             <h3 className="flex min-w-0 flex-1 items-center gap-2 text-xs font-medium text-muted" title={cwd}>
               <Icon name="folder" size={15} className="shrink-0" /><span className="truncate">{name}</span>
+              <span className="shrink-0 tabular-nums text-faint">{group.length}</span>
             </h3>
             {count > 0 && !query.trim() && <button type="button" disabled={!connected || busy} className={action} title={label} aria-label={label}
               onClick={() => {
@@ -104,7 +110,7 @@ export function ChatList() {
               <Icon name="plus" size={17} />
             </button>
           </div>
-          {group.map(c => {
+          {page.visible.map(c => {
             const worktree = chatWorktreeLabel(c);
             return (
             <div key={c.id} className={'group flex items-center rounded-lg pr-1 ' + (active?.id === c.id ? 'bg-hover' : 'hover:bg-raised')}>
@@ -137,6 +143,15 @@ export function ChatList() {
             </div>
             );
           })}
+          {page.moreLabel && (
+            <button
+              type="button"
+              onClick={() => setFolderLimits(prev => ({ ...prev, [limitKey]: page.nextLimit }))}
+              className="mt-0.5 w-full rounded-md px-3 py-1 text-left text-[11.5px] text-muted hover:bg-raised hover:text-text"
+            >
+              {page.moreLabel}
+            </button>
+          )}
         </section>
       );
     });
@@ -182,17 +197,23 @@ export function ChatList() {
       )}
       {current.some(c => pins.has(c.id)) && <>
         <h3 className="mb-2 px-2 text-xs font-semibold text-accent">Pinned</h3>
-        {folders(current.filter(c => pins.has(c.id)), true)}
+        {folders(current.filter(c => pins.has(c.id)), true, 'pinned')}
         {current.some(c => !pins.has(c.id)) && <h3 className="mb-2 px-2 text-xs font-semibold text-muted">Recent</h3>}
       </>}
-      {folders(current.filter(c => !pins.has(c.id)), true)}
-      {archived.length > 0 && <details open={!!query.trim()} className="group/archive border-t border-border pb-3">
+      {folders(current.filter(c => !pins.has(c.id)), true, 'recent')}
+      {archived.length > 0 && <details
+        open={showArchived}
+        onToggle={e => {
+          if (!query.trim()) setArchivedOpen(e.currentTarget.open);
+        }}
+        className="group/archive border-t border-border pb-3"
+      >
         <summary className="flex cursor-pointer list-none items-center gap-2 px-2 py-3 text-xs font-medium text-muted hover:text-text">
           <Icon name="archive" size={15} /> Archived
           <span className="text-faint">{archived.length}</span>
           <Icon name="chevron" size={14} className="ml-auto transition-transform group-open/archive:rotate-90" />
         </summary>
-        {folders(archived, false)}
+        {showArchived && folders(archived, false, 'archived')}
       </details>}
     </div>
   );
