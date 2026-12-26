@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
   appendFindingsToDraft,
+  expireReviewExcerpts,
   findingLocation,
   hasActiveReviews,
   REVIEW_CLEAN_LABEL,
@@ -79,6 +80,13 @@ test('appendFindingsToDraft preserves existing text, quotes feedback and enforce
 
   const tooLong = appendFindingsToDraft('a'.repeat(63_950), [uploadFinding], 64_000);
   assert.equal(tooLong.ok, false);
+});
+
+test('an idle review card drops expired code while preserving the finding and newer excerpts', () => {
+  const older = { ...uploadFinding, excerpt: '+old', highlightLine: 1, excerptExpiresAt: 100 };
+  const newer = { ...uploadFinding, excerpt: '+new', highlightLine: 1, excerptExpiresAt: 101 };
+  const [review] = expireReviewExcerpts([{ findings: [older, newer] }], 100);
+  assert.deepEqual(review.findings, [{ ...uploadFinding, excerptExpired: true }, newer]);
 });
 
 test('hasActiveReviews returns true only while jobs are queued or running', () => {

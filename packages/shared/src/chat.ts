@@ -319,6 +319,8 @@ export interface ChatReviewFinding {
   dismissed: boolean;
   /** Cited hunk excerpt while retained in bounded in-memory cache (up to 15 min). */
   excerpt?: string;
+  /** Unix time in milliseconds when the client must discard the excerpt. */
+  excerptExpiresAt?: number;
   /** 1-based line offset within `excerpt` corresponding to `lineId`. */
   highlightLine?: number;
   /** True once the cited hunk snapshot expired from memory. */

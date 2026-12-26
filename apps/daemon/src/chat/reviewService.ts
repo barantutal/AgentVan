@@ -61,6 +61,7 @@ interface PrefRow {
 }
 
 interface PendingTurnSelection {
+  capture: AbortController;
   chatId: string;
   turnId: string;
   reviewer: ChatAgent;
@@ -122,6 +123,7 @@ export class ChatReviewService implements ChatReviewHooks {
   private readonly queue: QueuedJob[] = [];
   private readonly activeControllers = new Map<string, { controller: AbortController; chatId: string; timedOut: boolean }>();
   private readonly excerpts = new Map<string, ExcerptEntry>();
+  private excerptTimer?: NodeJS.Timeout;
   private readonly timeoutMs: number;
   private readonly maxQueued: number;
   private readonly excerptTtlMs: number;
@@ -154,6 +156,19 @@ export class ChatReviewService implements ChatReviewHooks {
     }
   }
 
+  private scheduleExcerptExpiry(): void {
+    if (this.excerptTimer || this.closed) return;
+    // The TTL is fixed, so the oldest insertion expires first, even in an idle daemon.
+    const first = this.excerpts.values().next().value;
+    if (!first) return;
+    this.excerptTimer = setTimeout(() => {
+      this.excerptTimer = undefined;
+      this.sweepExpiredExcerpts();
+      this.scheduleExcerptExpiry();
+    }, Math.max(1, first.expiresAt - this.nowMs()));
+    this.excerptTimer.unref();
+  }
+
   private storeExcerpt(chatId: string, reviewId: string, findingId: string, excerpt: string, highlightLine: number): void {
     this.sweepExpiredExcerpts();
     const key = this.excerptKey(reviewId, findingId);
@@ -170,6 +185,7 @@ export class ChatReviewService implements ChatReviewHooks {
       if (!oldest) break;
       this.excerpts.delete(oldest);
     }
+    this.scheduleExcerptExpiry();
   }
 
   private chatExists(chatId: string): boolean {
@@ -271,7 +287,7 @@ export class ChatReviewService implements ChatReviewHooks {
     const findings: ChatReviewFinding[] = storedFindings.map(f => {
       const cached = this.excerpts.get(this.excerptKey(row.id, f.id));
       if (cached) {
-        return { ...f, excerpt: cached.excerpt, highlightLine: cached.highlightLine };
+        return { ...f, excerpt: cached.excerpt, highlightLine: cached.highlightLine, excerptExpiresAt: cached.expiresAt };
       }
       return { ...f, excerptExpired: true };
     });
@@ -313,7 +329,7 @@ export class ChatReviewService implements ChatReviewHooks {
   }
 
   /** Called by ChatService when launching a turn. */
-  prepareTurn(launch: ChatReviewTurnLaunch): { enabled: boolean } | null {
+  prepareTurn(launch: ChatReviewTurnLaunch): { enabled: boolean; signal: AbortSignal } | null {
     if (this.closed) return null;
     if (!launch.isLocalDirectSend) return null;
     if (launch.chat.agent !== 'codex') return null;
@@ -350,14 +366,16 @@ export class ChatReviewService implements ChatReviewHooks {
 
     if (!enabled) return null;
 
+    const capture = new AbortController();
     this.pendingTurns.set(this.turnKey(launch.chat.id, launch.turnId), {
+      capture,
       chatId: launch.chat.id,
       turnId: launch.turnId,
       reviewer: this.runner.reviewer,
       model,
       isOneTurn,
     });
-    return { enabled: true };
+    return { enabled: true, signal: capture.signal };
   }
 
   onTurnStarted(chat: ChatSummary, turnId: string): void {
@@ -719,7 +737,9 @@ export class ChatReviewService implements ChatReviewHooks {
   cancelOutstandingForChat(chatId: string, reasonCode: ChatReviewReasonCode = 'cancelled', reason = 'Review cancelled.'): number {
     let count = 0;
     for (const [key, sel] of this.pendingTurns) {
-      if (sel.chatId === chatId) this.pendingTurns.delete(key);
+      if (sel.chatId !== chatId) continue;
+      this.pendingTurns.delete(key);
+      sel.capture.abort();
     }
     for (let i = this.queue.length - 1; i >= 0; i -= 1) {
       const job = this.queue[i]!;
@@ -772,9 +792,6 @@ export class ChatReviewService implements ChatReviewHooks {
     for (const [key, entry] of this.excerpts) {
       if (entry.chatId === chatId) this.excerpts.delete(key);
     }
-    for (const [key, sel] of this.pendingTurns) {
-      if (sel.chatId === chatId) this.pendingTurns.delete(key);
-    }
     this.db.prepare('DELETE FROM chat_reviews WHERE chat_id = ?').run(chatId);
     this.db.prepare('DELETE FROM chat_review_preferences WHERE chat_id = ?').run(chatId);
   }
@@ -804,11 +821,13 @@ export class ChatReviewService implements ChatReviewHooks {
   close(): void {
     this.closed = true;
     this.queue.length = 0;
+    for (const selection of this.pendingTurns.values()) selection.capture.abort();
     this.pendingTurns.clear();
     for (const active of this.activeControllers.values()) {
       active.controller.abort();
     }
     this.activeControllers.clear();
+    clearTimeout(this.excerptTimer);
     this.excerpts.clear();
   }
 }

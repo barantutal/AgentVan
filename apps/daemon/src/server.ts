@@ -439,7 +439,13 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
       const mode = req.body?.mode;
       const model = req.body?.model;
       const reviewer = req.body?.reviewer;
-      if (mode !== 'off' && mode !== 'auto') {
+      if (mode === 'update-model') {
+        if (typeof model !== 'string') return reply.code(400).send({ error: 'Invalid Claude review model.' });
+        // A stale model picker must never grant consent after another tab revoked it.
+        if (deps.chatReviews.getPreference(req.params.id).mode !== 'auto') {
+          return reply.code(409).send({ error: 'Auto-review is off. Enable it before changing the model.' });
+        }
+      } else if (mode !== 'off' && mode !== 'auto') {
         return reply.code(400).send({ error: 'Invalid review mode.' });
       }
       if (model !== undefined && typeof model !== 'string') {
@@ -450,7 +456,7 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
       }
       try {
         return deps.chatReviews.setPreference(req.params.id, {
-          mode,
+          mode: mode === 'update-model' ? 'auto' : mode,
           ...(model !== undefined ? { model } : {}),
           ...(reviewer !== undefined ? { reviewer: reviewer as ChatAgent } : {}),
         });

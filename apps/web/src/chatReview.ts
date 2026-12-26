@@ -54,6 +54,17 @@ export function hasActiveReviews(reviews: readonly ChatReviewRecord[]): boolean 
   return reviews.some(r => r.status === 'queued' || r.status === 'running');
 }
 
+export function expireReviewExcerpts(reviews: readonly ChatReviewRecord[], now: number): ChatReviewRecord[] {
+  return reviews.map(review => ({
+    ...review,
+    findings: review.findings.map(finding => {
+      const { excerptExpiresAt, excerpt, highlightLine, ...rest } = finding;
+      if (excerptExpiresAt === undefined || excerptExpiresAt > now) return finding;
+      return { ...rest, excerptExpired: true };
+    }),
+  }));
+}
+
 export function formatFindingFeedback(finding: ChatReviewFinding): string {
   const lines = [
     `> [${severityLabel(finding.severity)}] ${finding.title}`,

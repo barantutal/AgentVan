@@ -17,12 +17,15 @@ import {
 } from './reviewEvidence.ts';
 
 test('normalizeReviewPath normalizes project-relative paths and rejects escaping, unsafe and sensitive paths', () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agentvan-review-path-'));
+  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'agentvan-review-path-')));
   const outside = fs.mkdtempSync(path.join(os.tmpdir(), 'agentvan-review-outside-'));
   try {
     fs.mkdirSync(path.join(dir, 'src'), { recursive: true });
     fs.writeFileSync(path.join(outside, 'secret.txt'), 'top-secret');
     fs.symlinkSync(outside, path.join(dir, 'src', 'escape-link'));
+    fs.writeFileSync(path.join(dir, '.env.local'), 'private');
+    fs.symlinkSync('.env.local', path.join(dir, 'settings'));
+    fs.symlinkSync(path.join(outside, 'missing'), path.join(dir, 'dangling'));
 
     const ok1 = normalizeReviewPath(dir, path.join(dir, 'src', 'upload.ts'));
     assert.deepEqual(ok1, { ok: true, path: 'src/upload.ts' });
@@ -34,6 +37,11 @@ test('normalizeReviewPath normalizes project-relative paths and rejects escaping
       '../outside.ts',
       path.join(outside, 'secret.txt'),
       'src/escape-link/secret.txt',
+      'src/escape-link/../safe.ts',
+      'settings',
+      'dangling',
+      '.envrc',
+      '.env-backup',
       '.env',
       '.env.local',
       'config/.env.production',
@@ -52,9 +60,23 @@ test('normalizeReviewPath normalizes project-relative paths and rejects escaping
       const res = normalizeReviewPath(dir, candidate);
       assert.equal(res.ok, false, `Expected ${JSON.stringify(candidate)} to be rejected`);
     }
+    assert.equal(normalizeReviewPath(path.join(dir, 'missing'), 'example.ts').ok, false);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
     fs.rmSync(outside, { recursive: true, force: true });
+  }
+});
+
+test('Codex add/delete payloads contain literal file contents, even for blank and diff-like lines', () => {
+  for (const kind of ['add', 'delete'] as const) {
+    const lines = ['export const n = 1;', '', '+literal', '@@ -1 +1 @@', '--- literal'];
+    const result = parseCodexPatch(lines.join('\n') + '\n', kind);
+    assert.equal(result.ok, true);
+    const entries = [...result.linesById.values()];
+    assert.deepEqual(entries.map(l => l.content), lines);
+    assert.ok(entries.every(l => l.prefix === (kind === 'add' ? '+' : '-')));
+    assert.equal(kind === 'add' ? entries[3]!.newLine : entries[3]!.oldLine, 4);
+    assert.equal(parseCodexPatch('const token = "abcdefgh";', kind).ok, false);
   }
 });
 
@@ -109,6 +131,8 @@ test('parseCodexPatch handles unified and headerless Codex diffs, maps line IDs,
 
   // Secret scanning checks context, additions AND deletions.
   for (const secretDiff of [
+    '@@ -1 +1 @@ const token = "abcdefgh";\n-a\n+b',
+    '@@ const token = "abcdefgh";\n-a\n+b',
     '@@ -1,2 +1,2 @@\n const token = "sk-ant-secretvalue123456";\n-a\n+b',
     '@@ -1,2 +1,2 @@\n-const apiKey = "ghp_abcdefghijklmnopqrstuvwxyz123456";\n+const apiKey = env.KEY;',
     '@@ -1,2 +1,2 @@\n-const x = 1;\n+const x = "AKIAIOSFODNN7EXAMPLE";',
@@ -121,18 +145,18 @@ test('parseCodexPatch handles unified and headerless Codex diffs, maps line IDs,
 });
 
 test('ReviewEvidenceCollector deduplicates items, preserves repeated-file patch order, anchors revisions, and enforces limits without silent truncation', () => {
-  const cwd = '/workspace/project';
+  const cwd = process.cwd();
   const collector = new ReviewEvidenceCollector('chat-1', 'turn-1', cwd);
 
   // First edit to src/upload.ts
   collector.record('item-1', [{
-    path: '/workspace/project/src/upload.ts',
+    path: path.join(cwd, 'src/upload.ts'),
     kind: 'update',
     diff: '@@ -10,2 +10,3 @@\n try {\n-  upload();\n+  upload();\n+  retry();\n }',
   }]);
   // Duplicate completion event for item-1 must be ignored.
   collector.record('item-1', [{
-    path: '/workspace/project/src/upload.ts',
+    path: path.join(cwd, 'src/upload.ts'),
     kind: 'update',
     diff: '@@ -10,2 +10,3 @@\n try {\n-  upload();\n+  upload();\n+  retry();\n }',
   }]);
@@ -349,7 +373,7 @@ test('Phase 1 exit test: replays approved, auto-applied, blocked, duplicate and 
     text: 'third turn auto edit',
     turnId: turn3Id,
   });
-  const autoPatch = [{ path: path.join(dir, 'src/retry.test.ts'), kind: { type: 'add', move_path: null }, diff: '@@ -0,0 +1,2 @@\n+test("retry", () => {});\n+// ok' }];
+  const autoPatch = [{ path: path.join(dir, 'src/retry.test.ts'), kind: { type: 'add', move_path: null }, diff: 'test("retry", () => {});\n// ok\n' }];
   notify(2, 'item/started', { item: { id: 'item-auto', type: 'fileChange', changes: autoPatch } });
   notify(2, 'item/completed', { item: { id: 'item-auto', type: 'fileChange', status: 'completed', changes: autoPatch } });
   notify(2, 'turn/completed', { turn: { id: 'codex-turn-3', status: 'completed' } });

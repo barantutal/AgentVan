@@ -14,7 +14,7 @@ import { CompactNotice, ContextNotice, useContextWeight } from './ContextNotice.
 import { AttachButton, CheckoutPicker, ChatTools, DraftFiles, PermissionPicker, useAttachments } from './ChatComposer.tsx';
 import { ChatReviewCard } from './ChatReviewCard.tsx';
 import { SecondOpinionControl } from './SecondOpinionControl.tsx';
-import { appendFindingsToDraft, hasActiveReviews } from '../chatReview.ts';
+import { appendFindingsToDraft, expireReviewExcerpts, hasActiveReviews } from '../chatReview.ts';
 import { ChatSubagentBar, SubagentContextView } from './ChatSubagents.tsx';
 import { ChatPanel, ChatShell, type ChatTab } from './ChatWorkspace.tsx';
 import { FindBar, useConversationFind } from './FindBar.tsx';
@@ -589,10 +589,12 @@ export function ChatView({
     return () => { live = false; };
   }, [agent]);
 
+  const reviewRequest = useRef(0);
   const refreshReviews = useCallback(async (chatId: string) => {
+    const request = ++reviewRequest.current;
     try {
       const next = await api.chatReviews(chatId);
-      setReviewData(next);
+      if (request === reviewRequest.current) setReviewData(next);
     } catch {
       // Keep last known review state on transient network error.
     }
@@ -616,6 +618,19 @@ export function ChatView({
 
   const reviewsActive = Boolean(reviewData && hasActiveReviews(reviewData.reviews));
   useEffect(() => {
+    if (!reviewData) return;
+    let earliest = Infinity;
+    for (const review of reviewData.reviews) {
+      for (const finding of review.findings) earliest = Math.min(earliest, finding.excerptExpiresAt ?? Infinity);
+    }
+    if (!Number.isFinite(earliest)) return;
+    const timer = window.setTimeout(() => {
+      setReviewData(prev => prev && { ...prev, reviews: expireReviewExcerpts(prev.reviews, Date.now()) });
+    }, Math.max(0, earliest - Date.now()));
+    return () => window.clearTimeout(timer);
+  }, [reviewData]);
+
+  useEffect(() => {
     if (!id || chat?.agent !== 'codex' || !reviewsActive) return;
     const timer = window.setInterval(() => {
       if (!document.hidden) void refreshReviews(id);
@@ -637,7 +652,7 @@ export function ChatView({
     ? (reviewData?.preference.mode === 'auto' ? 'auto' : nextTurnReview ? 'next-turn' : 'off')
     : draftReviewMode;
   const effectiveReviewModel = id
-    ? (nextTurnReviewModel || reviewData?.preference.model || reviewConfig?.defaultModel || 'sonnet')
+    ? ((effectiveReviewMode !== 'auto' && nextTurnReviewModel) || reviewData?.preference.model || reviewConfig?.defaultModel || 'sonnet')
     : (draftReviewModel || reviewConfig?.defaultModel || 'sonnet');
 
   async function handleSelectReviewMode(nextMode: ChatReviewMode) {
@@ -650,10 +665,10 @@ export function ChatView({
     try {
       if (nextMode === 'off') {
         setNextTurnReview(false);
-        if (reviewData?.preference.mode === 'auto' || reviewsActive) {
-          await api.setChatReviewPreference(id, { mode: 'off', model: effectiveReviewModel });
-          await refreshReviews(id);
-        }
+        // A one-shot review has no job row until the author turn finishes.
+        // Always revoke on the daemon, even when this tab sees no active jobs.
+        await api.setChatReviewPreference(id, { mode: 'off' });
+        await refreshReviews(id);
       } else if (nextMode === 'next-turn') {
         if (reviewData?.preference.mode === 'auto') {
           await api.setChatReviewPreference(id, { mode: 'off', model: effectiveReviewModel });
@@ -677,17 +692,18 @@ export function ChatView({
       setDraftReviewModel(model);
       return;
     }
-    setNextTurnReviewModel(model);
     if (reviewData?.preference.mode === 'auto') {
       setReviewBusy(true);
       try {
-        await api.setChatReviewPreference(id, { mode: 'auto', model });
-        await refreshReviews(id);
+        await api.setChatReviewPreference(id, { mode: 'update-model', model });
       } catch (e) {
         setError(e instanceof Error ? e.message : 'Could not update reviewer model.');
       } finally {
+        await refreshReviews(id);
         setReviewBusy(false);
       }
+    } else {
+      setNextTurnReviewModel(model);
     }
   }
 

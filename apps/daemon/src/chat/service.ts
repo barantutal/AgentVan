@@ -98,7 +98,7 @@ export interface ChatReviewTurnLaunch {
 
 export interface ChatReviewHooks {
   /** Decide whether this turn should capture review evidence. Never throws into author flow. */
-  prepareTurn(launch: ChatReviewTurnLaunch): { enabled: boolean } | null;
+  prepareTurn(launch: ChatReviewTurnLaunch): { enabled: boolean; signal?: AbortSignal } | null;
   /** Called right after the turn row is first persisted (e.g., to save auto-review consent on new chats). */
   onTurnStarted?(chat: ChatSummary, turnId: string): void;
   /** Reserve the review record before publishing the final turn. Returns a jobId when dispatch should follow. */
@@ -659,13 +659,7 @@ export class ChatService {
           // A review storage error must never fail the author turn.
         }
       } else {
-        live.reviewCollector.discard();
-        live.reviewCollector = undefined;
-        try {
-          this.reviewHooks?.onTurnAborted?.(live.chat, live.turn.id);
-        } catch {
-          // Ignore review hook failures when aborting a turn.
-        }
+        this.abortReview(live);
       }
     }
     this.publish(live, error ? 'error' : stopped ? 'stopped' : 'ready');
@@ -1220,6 +1214,14 @@ export class ChatService {
     });
   }
 
+  private abortReview(live: Live) {
+    if (!live.reviewCollector) return;
+    live.reviewCollector.discard();
+    live.reviewCollector = undefined;
+    try { this.reviewHooks?.onTurnAborted?.(live.chat, live.turn.id); }
+    catch { /* Review storage errors must not affect the author turn. */ }
+  }
+
   async submit(cmd: ChatCommand, phone?: PhoneInput) {
     if (phone && (cmd?.action === 'queue' || cmd?.action === 'steer')) {
       const controls = this.phoneControls(this.get(cmd.id));
@@ -1245,8 +1247,7 @@ export class ChatService {
       live.steering = cmd.messageId;
       if (phone) {
         live.project = undefined;
-        live.reviewCollector?.discard();
-        live.reviewCollector = undefined;
+        this.abortReview(live);
       }
       try {
         await live.runtime.steer(cmd.messageId, cmd.text);
@@ -1353,7 +1354,10 @@ export class ChatService {
           throw e;
         }
         // Remote input must never trigger a subsequent automatic project approval.
-        if (phoneGrant) live.project = undefined;
+        if (phoneGrant) {
+          live.project = undefined;
+          this.abortReview(live);
+        }
         const label = questions ? (cmd.allow ? 'Answered' : 'Skipped') :
           saveRule ? 'Saved project rule · ' + pending.request.projectRule : !cmd.allow ? 'Denied by user' : scope === 'turn' ? 'Allowed for this turn' : 'Allowed once';
         this.resolve(live, pending, label, answers, prepared?.metadata, phoneGrant);
@@ -1623,7 +1627,9 @@ export class ChatService {
           intent: isLocalDirectSend ? cmd.review : undefined,
         });
         if (prepared?.enabled) {
-          reviewCollector = new ReviewEvidenceCollector(chat.id, cmd.turnId, chat.cwd);
+          const collector = new ReviewEvidenceCollector(chat.id, cmd.turnId, chat.cwd);
+          prepared.signal?.addEventListener('abort', () => collector.discard(), { once: true });
+          reviewCollector = collector;
         }
       } catch {
         // Review setup errors must never fail the author turn.

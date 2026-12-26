@@ -465,6 +465,32 @@ test('Phase 3 exit test: bounded queue, timeout, quota failure, restart recovery
   assert.equal(turnIds.length, 5);
 });
 
+test('a phone answer during a local turn discards review evidence for that turn', async t => {
+  let runs = 0;
+  const { dir, calls, chats, reviews, cleanup } = makeEnv({
+    reviewer: 'claude-code', defaultModel: 'sonnet', available: true,
+    async run() {
+      runs++;
+      return { rawOutput: { findings: [] }, model: 'sonnet', costUsd: null, durationMs: 1 };
+    },
+  });
+  t.after(cleanup);
+  const { id, turnId } = chats.command({ action: 'create', agent: 'codex', cwd: dir,
+    model: 'gpt-5.4', text: 'edit', turnId: randomUUID(), review: { mode: 'auto' } });
+  const { emit } = calls[0]!;
+  emit({ type: 'request', request: { id: 'q', tool: 'AskUserQuestion',
+    questions: [{ id: 'q', question: 'Color?', options: [{ label: 'Blue' }], multiSelect: false, allowCustom: false }] },
+    answer: () => {} });
+  chats.phoneCommand({ action: 'decide', id, turnId, requestId: 'q', allow: true, answer: 'Blue' }, 'phone');
+  emit({ type: 'edited', itemId: 'phone-answer', paths: ['src/upload.ts'],
+    changes: [{ path: 'src/upload.ts', kind: 'update', diff: SAMPLE_DIFF }] });
+  emit({ type: 'end' });
+  await reviews.drain();
+  assert.equal(runs, 0);
+  assert.equal(reviews.getPreference(id).mode, 'auto');
+  assert.equal(chats.get(id).status, 'ready');
+});
+
 test('Phase 3 HTTP routes enforce authentication, Host/Origin, chat+turn binding and no-store headers', async t => {
   const gate = deferred<ChatReviewRunResult>();
   const runner: ChatReviewerRunner = {
@@ -579,6 +605,13 @@ test('Phase 3 HTTP routes enforce authentication, Host/Origin, chat+turn binding
   });
   assert.equal(enablePref.statusCode, 200);
   assert.equal(enablePref.json().mode, 'auto');
+  const changeModel = () => app.inject({
+    method: 'POST',
+    url: `/api/chats/${codexChat.id}/review-preference`,
+    headers: authHeaders,
+    payload: { mode: 'update-model', model: 'opus' },
+  });
+  assert.equal((await changeModel()).json().model, 'opus');
 
   const disablePref = await app.inject({
     method: 'POST',
@@ -588,4 +621,23 @@ test('Phase 3 HTTP routes enforce authentication, Host/Origin, chat+turn binding
   });
   assert.equal(disablePref.statusCode, 200);
   assert.equal(disablePref.json().mode, 'off');
+  assert.equal((await changeModel()).statusCode, 409);
+  assert.equal(reviews.getPreference(codexChat.id).mode, 'off');
+
+  // No visible job exists for an opted-in turn that is still editing.
+  const pendingId = randomUUID();
+  chats.command({ action: 'send', id: codexChat.id, previous: codexTurn, turnId: pendingId,
+    text: 'edit again', review: { mode: 'next-turn' } });
+  const edit = () => calls[2]!.emit({ type: 'edited', itemId: randomUUID(), paths: ['src/upload.ts'],
+    changes: [{ path: 'src/upload.ts', kind: 'update', diff: SAMPLE_DIFF }] });
+  edit();
+  assert.equal(reviews.listForChat(codexChat.id).reviews.length, 1);
+  const revoked = await app.inject({ method: 'POST', url: `/api/chats/${codexChat.id}/review-preference`,
+    headers: authHeaders, payload: { mode: 'off' } });
+  assert.equal(revoked.statusCode, 200);
+  edit();
+  calls[2]!.emit({ type: 'end' });
+  await reviews.drain();
+  assert.equal(chats.get(codexChat.id).status, 'ready');
+  assert.equal(reviews.listForChat(codexChat.id).reviews.length, 1);
 });

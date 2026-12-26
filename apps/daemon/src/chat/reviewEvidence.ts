@@ -10,7 +10,7 @@ const EXCERPT_CONTEXT_RADIUS = 12;
 
 const UNSAFE_TEXT = /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f\uFFFD\u202a-\u202e\u2066-\u2069]|\r(?!\n)/;
 const UNSAFE_PATH_CHARS = /[\\:"\t\r\n\x00-\x1f\x7f\uFFFD\u202a-\u202e\u2066-\u2069]/;
-const SENSITIVE_SEGMENT = /^(?:\.git$|\.gitmodules$|\.gitattributes$|\.env(?:\..+)?$|\.ssh$|\.npmrc$|\.netrc$|\.aws$|\.gnupg$|id_rsa(?:\..*)?$|id_ed25519(?:\..*)?$|credentials(?:\..+)?$|secrets?(?:\..+)?$)|\.(?:key|pem|p12|pfx|p8|jks|keystore|kdbx|env)$/i;
+const SENSITIVE_SEGMENT = /^(?:\.git$|\.gitmodules$|\.gitattributes$|\.env|\.ssh|\.npmrc|\.netrc|\.aws$|\.gnupg$|id_rsa|id_ed25519|credentials(?:\..+)?$|secrets?(?:\..+)?$)|\.(?:key|pem|p12|pfx|p8|jks|keystore|kdbx|env)$/i;
 const PRIVATE_KEY_HEADER = /-----BEGIN [A-Z ]*PRIVATE KEY-----/;
 const HUNK_HEADER_RE = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@(.*)$/;
 const BINARY_MARKER_RE = /^(?:GIT binary patch|Binary files .+ differ)$/;
@@ -77,25 +77,21 @@ function hasSecret(text: string): boolean {
   return PRIVATE_KEY_HEADER.test(text) || maskSecrets(text).count > 0;
 }
 
-function realpathWithinRoot(cwd: string, absPath: string): boolean {
-  let rootReal: string;
+function hasSafePathComponents(cwd: string, parts: string[]): boolean {
   try {
-    rootReal = fs.realpathSync(cwd);
-  } catch {
-    // Synthetic or virtual cwd in unit tests: rely on lexical containment.
-    return true;
-  }
-  let probe = absPath;
-  while (true) {
-    try {
-      const resolved = fs.realpathSync(probe);
-      const rel = path.relative(rootReal, resolved);
-      return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
-    } catch {
-      const parent = path.dirname(probe);
-      if (parent === probe) return false;
-      probe = parent;
+    // ChatService supplies a canonical root. Reject aliases, including dangling
+    // links and links to sensitive files inside the project. Deleted files may be absent.
+    if (fs.realpathSync(cwd) !== cwd || !fs.statSync(cwd).isDirectory()) return false;
+    let current = cwd;
+    for (const part of parts) {
+      current = path.join(current, part);
+      const stat = fs.lstatSync(current, { throwIfNoEntry: false });
+      if (!stat) break;
+      if (stat.isSymbolicLink()) return false;
     }
+    return true;
+  } catch {
+    return false;
   }
 }
 
@@ -103,7 +99,7 @@ export function normalizeReviewPath(
   cwd: string,
   rawPath: string,
 ): { ok: true; path: string } | { ok: false; reasonCode: ChatReviewReasonCode; reason: string } {
-  if (typeof rawPath !== 'string' || !rawPath || UNSAFE_PATH_CHARS.test(rawPath)) {
+  if (typeof rawPath !== 'string' || !rawPath || UNSAFE_PATH_CHARS.test(rawPath) || rawPath.split('/').includes('..')) {
     return { ok: false, reasonCode: 'unsupported_patch', reason: 'Skipped review because a changed file path is unsafe.' };
   }
   const abs = path.resolve(cwd, rawPath);
@@ -121,8 +117,8 @@ export function normalizeReviewPath(
       return { ok: false, reasonCode: 'unsupported_patch', reason: 'Skipped review because a changed file is a sensitive path.' };
     }
   }
-  if (!realpathWithinRoot(cwd, abs)) {
-    return { ok: false, reasonCode: 'unsupported_patch', reason: 'Skipped review because a changed file resolves outside the project directory.' };
+  if (!hasSafePathComponents(cwd, parts)) {
+    return { ok: false, reasonCode: 'unsupported_patch', reason: 'Skipped review because a changed file path could not be verified.' };
   }
   if (hasSecret(rel)) {
     return { ok: false, reasonCode: 'secret_detected', reason: 'Skipped review because a file path matched a secret pattern.' };
@@ -143,8 +139,18 @@ export function parseCodexPatch(
   if (UNSAFE_TEXT.test(rawDiff)) {
     return { ok: false, reasonCode: 'unsupported_patch', reason: 'Skipped review because an applied patch contains binary or unsafe control characters.' };
   }
+  // Hunk headers can contain source context and are sent to the reviewer too.
+  if (hasSecret(rawDiff)) {
+    return { ok: false, reasonCode: 'secret_detected', reason: 'Skipped review because an applied patch matched a secret pattern.' };
+  }
   const normalized = rawDiff.replace(/\r\n/g, '\n');
-  const rawLines = normalized.endsWith('\n') ? normalized.slice(0, -1).split('\n') : normalized.split('\n');
+  const lines = normalized.endsWith('\n') ? normalized.slice(0, -1).split('\n') : normalized.split('\n');
+  // Codex sends the entire file as literal text for add/delete. Only updates
+  // carry a diff. Prefix every content line before interpreting any headers.
+  const rawLines = kind === 'update' ? lines : [
+    kind === 'add' ? '@@ -0,0 +1,' + lines.length + ' @@' : '@@ -1,' + lines.length + ' +0,0 @@',
+    ...lines.map(line => (kind === 'add' ? '+' : '-') + line),
+  ];
 
   const hunks: ReviewPatchHunk[] = [];
   const linesById = new Map<string, ReviewPatchLine>();
@@ -230,9 +236,6 @@ export function parseCodexPatch(
         oldLine = undefined;
         newLine = undefined;
         ensureHunk('@@');
-      }
-      if (hasSecret(line)) {
-        return { ok: false, reasonCode: 'secret_detected', reason: 'Skipped review because an applied patch matched a secret pattern.' };
       }
       lineCounter += 1;
       const lineId = `L${lineCounter}`;
@@ -389,6 +392,10 @@ export class ReviewEvidenceCollector {
       const norm = normalizeReviewPath(this.cwd, change.path);
       if (!norm.ok) {
         this.fail(norm.reasonCode, norm.reason);
+        return;
+      }
+      if (Buffer.byteLength(change.diff, 'utf8') > this.maxBytes) {
+        this.fail('limit_bytes', `Skipped review because an applied patch exceeds ${Math.round(this.maxBytes / 1024)} KiB.`);
         return;
       }
       const parsed = parseCodexPatch(change.diff, change.kind);

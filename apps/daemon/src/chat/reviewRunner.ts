@@ -106,7 +106,7 @@ export class ClaudeReviewRunner implements ChatReviewerRunner {
       this.cli = opts.cliRunner;
       this.available = true;
     } else if (opts.bin && opts.cwd) {
-      this.cli = new ClaudeCliRunner(opts.bin, this.defaultModel, opts.cwd);
+      this.cli = new ClaudeCliRunner(opts.bin, this.defaultModel, opts.cwd, { strictOutput: true });
       this.available = true;
     } else {
       this.available = false;

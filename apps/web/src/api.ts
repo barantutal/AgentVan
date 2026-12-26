@@ -105,7 +105,7 @@ export const api = {
   chat: (body: ChatCommand) => request<ChatSummary>('/api/chats', { method: 'POST', body }),
   chatReviewConfig: () => request<{ reviewer: ChatAgent; available: boolean; unavailableReason?: string; defaultModel: string }>('/api/chat-review-config'),
   chatReviews: (id: string) => request<ChatReviewsResponse>('/api/chats/' + encodeURIComponent(id) + '/reviews'),
-  setChatReviewPreference: (id: string, body: { mode: ChatReviewPreferenceMode; model?: string; reviewer?: ChatAgent }) =>
+  setChatReviewPreference: (id: string, body: { mode: ChatReviewPreferenceMode; model?: string; reviewer?: ChatAgent } | { mode: 'update-model'; model: string }) =>
     request<ChatReviewPreference>('/api/chats/' + encodeURIComponent(id) + '/review-preference', { method: 'POST', body }),
   cancelChatReview: (id: string, reviewId: string, turnId: string) =>
     request<ChatReviewRecord>('/api/chats/' + encodeURIComponent(id) + '/reviews/' + encodeURIComponent(reviewId) + '/cancel', { method: 'POST', body: { turnId } }),
