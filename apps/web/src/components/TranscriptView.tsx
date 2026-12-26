@@ -56,6 +56,7 @@ export function Item({ item, terms, target }: { item: TranscriptItem; terms: str
           <Markdown
             text={item.text}
             terms={terms}
+            projectPath={projectPath}
             openFile={file => openReplyFile(file, projectPath)}
             replyImages={replyImages ? {
               itemId: item.id,

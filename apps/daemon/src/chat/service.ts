@@ -1172,7 +1172,7 @@ export class ChatService {
       const item = previous ?? { ...base, kind: 'assistant' as const, text: '' };
       this.appendAssistant(live, item, event.text);
       if (!previous) items.push(item);
-      if (this.replyImages && event.text.includes(')') && parseReplyImageLinks(item.text).length) {
+      if (this.replyImages && (event.text.includes(')') || event.text.includes('}')) && parseReplyImageLinks(item.text).length) {
         this.captureImages(live);
       }
     }

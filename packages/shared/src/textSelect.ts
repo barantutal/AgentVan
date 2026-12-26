@@ -1,3 +1,4 @@
+import { parseAssistantDirectives } from './directives.ts';
 import {
   MD_INLINE,
   parseMarkdownBlocks,
@@ -80,11 +81,24 @@ interface TextToken {
 
 function tokenizeProtected(text: string): TextToken[] {
   const tokens: TextToken[] = [];
-  const protectedRanges: Array<{ start: number; end: number }> = [];
+  const rawRanges: Array<{ start: number; end: number }> = [];
   PROTECTED_SPAN.lastIndex = 0;
   let match: RegExpExecArray | null;
   while ((match = PROTECTED_SPAN.exec(text)) !== null) {
-    protectedRanges.push({ start: match.index, end: match.index + match[0].length });
+    rawRanges.push({ start: match.index, end: match.index + match[0].length });
+  }
+  for (const directive of parseAssistantDirectives(text)) {
+    rawRanges.push({ start: directive.start, end: directive.end });
+  }
+  rawRanges.sort((a, b) => a.start - b.start || b.end - a.end);
+  const protectedRanges: Array<{ start: number; end: number }> = [];
+  for (const range of rawRanges) {
+    const prev = protectedRanges.at(-1);
+    if (!prev || range.start >= prev.end) {
+      protectedRanges.push({ ...range });
+    } else if (range.end > prev.end) {
+      prev.end = range.end;
+    }
   }
 
   const pushPlain = (segment: string, baseOffset: number) => {
@@ -177,6 +191,7 @@ function describeOmittedBlocks(omitted: MarkdownBlockSpan[]): string[] {
         : ['[… unclosed code block omitted …]', '[… code block omitted …]', '[… omitted …]', '[…]'];
     }
     if (only.kind === 'list') return ['[… list omitted …]', '[… omitted …]', '[…]'];
+    if (only.kind === 'plan') return ['[… plan omitted …]', '[… omitted …]', '[…]'];
   }
   if (omitted.length > 0 && omitted.every((b) => b.kind === 'code')) {
     const hasUnclosed = omitted.some((b) => b.kind === 'code' && !b.closed);
@@ -600,6 +615,7 @@ function selectSingleBlock(
     case 'heading':
     case 'rule':
       return withTrailer ? chooseMarker(['[… omitted …]', '[…]'], budget, cost) : '';
+    case 'plan':
     case 'paragraph':
       return selectProse(raw, budget, cost, mode, nl, withTrailer);
   }
