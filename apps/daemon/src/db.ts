@@ -3,8 +3,18 @@ import Database from 'better-sqlite3';
 
 export type DB = Database.Database;
 
+const CHAT_DEFAULTS_V2 = `CREATE TABLE chat_defaults_v2 (
+    project TEXT PRIMARY KEY,
+    mode TEXT,
+    tool_profile TEXT
+  );
+  INSERT INTO chat_defaults_v2 (project, mode)
+    SELECT project, mode FROM chat_defaults;
+  DROP TABLE chat_defaults;
+  ALTER TABLE chat_defaults_v2 RENAME TO chat_defaults;`;
+
 // Each entry is a schema version; never reorder, only append.
-const MIGRATIONS: string[] = [
+const MIGRATIONS: (string | ((db: DB) => void))[] = [
   `
   CREATE TABLE terminals (
     id          TEXT PRIMARY KEY,
@@ -280,15 +290,17 @@ const MIGRATIONS: string[] = [
   BEGIN
     INSERT OR IGNORE INTO chat_previous_sessions VALUES (json_extract(OLD.summary, '$.sessionId'), NEW.id);
   END;`,
-  `CREATE TABLE chat_defaults_v2 (
-    project TEXT PRIMARY KEY,
-    mode TEXT,
-    tool_profile TEXT
-  );
-  INSERT INTO chat_defaults_v2 (project, mode)
-    SELECT project, mode FROM chat_defaults;
-  DROP TABLE chat_defaults;
-  ALTER TABLE chat_defaults_v2 RENAME TO chat_defaults;`,
+  CHAT_DEFAULTS_V2,
+  (db) => {
+    // Early worktree builds used the chat-defaults version for repo_root instead.
+    // Upgrade either layout without rebuilding a table that already has tool profiles.
+    if (!db.prepare("SELECT 1 FROM pragma_table_info('chat_defaults') WHERE name = 'tool_profile'").get()) {
+      db.exec(CHAT_DEFAULTS_V2);
+    }
+    if (!db.prepare("SELECT 1 FROM pragma_table_info('sessions') WHERE name = 'repo_root'").get()) {
+      db.exec('ALTER TABLE sessions ADD COLUMN repo_root TEXT');
+    }
+  },
   `
   -- Independent second-opinion reviews for local Chat turns (docs/24-agent-review-agent.md).
   -- Raw patch text is never persisted; only metadata and validated findings are stored.
@@ -343,15 +355,16 @@ export function openDb(file: string): DB {
   db.pragma('foreign_keys = ON');
 
   const current = db.pragma('user_version', { simple: true }) as number;
-  // Early review builds used v22 for reviews instead of chat defaults.
-  // Replay the defaults migration only if it hasn't already saved tool profiles.
-  const reviewPreview = current === 22 &&
-    !db.prepare("SELECT 1 FROM pragma_table_info('chat_defaults') WHERE name = 'tool_profile'").get();
-  for (let v = reviewPreview ? 21 : current; v < MIGRATIONS.length; v += 1) {
+  // Review previews also used v23. Replay the idempotent worktree migration
+  // when upgrading that layout so session queries can rely on repo_root.
+  const reviewPreview = current === 23 &&
+    !db.prepare("SELECT 1 FROM pragma_table_info('sessions') WHERE name = 'repo_root'").get();
+  for (let v = reviewPreview ? 22 : current; v < MIGRATIONS.length; v += 1) {
     const sql = MIGRATIONS[v];
     if (!sql) continue;
     db.transaction(() => {
-      db.exec(sql);
+      if (typeof sql === 'string') db.exec(sql);
+      else sql(db);
       db.pragma(`user_version = ${v + 1}`);
     })();
   }

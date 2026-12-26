@@ -164,10 +164,15 @@ test('checkout picker lists linked worktrees without changing the selected branc
   await fs.mkdir(subdir);
   await git(root, ['worktree', 'add', '-b', 'feature/example', other, 'HEAD']);
   assert.deepEqual(await chatCheckouts(subdir), [
-    { path: subdir, branch: 'main', current: true },
-    { path: other, branch: 'feature/example', current: false },
+    { path: subdir, branch: 'main', current: true, main: true, repoRoot: root },
+    { path: other, branch: 'feature/example', current: false, main: false, repoRoot: root },
   ]);
-  assert.equal((await chatCheckouts(other))[0]?.branch, 'feature/example');
+  const fromOther = await chatCheckouts(other);
+  assert.equal(fromOther[0]?.branch, 'feature/example');
+  assert.equal(fromOther[0]?.main, false);
+  assert.equal(fromOther[0]?.repoRoot, root);
+  assert.equal(fromOther[1]?.path, root);
+  assert.equal(fromOther[1]?.main, true);
   assert.equal((await git(root, ['branch', '--show-current'])).trim(), 'main');
   await git(root, ['switch', '-c', 'feature/changed']);
   assert.equal((await chatCheckouts(subdir))[0]?.branch, 'feature/changed');

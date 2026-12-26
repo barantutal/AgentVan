@@ -96,6 +96,8 @@ export interface ChatPreferences {
   projectId: string;
   mode?: ProjectMode;
   toolProfile?: ChatToolProfile;
+  /** Parent project path where project defaults are stored when different from the checkout `cwd` (linked Git worktree). */
+  defaultScopePath?: string;
   rules: { id: string; label: string }[];
 }
 export type ChatPreferenceRequest = { cwd: string; agent: ChatAgent } & (
@@ -130,6 +132,10 @@ export interface ChatCheckout {
   path: string;
   branch: string;
   current: boolean;
+  /** True when this checkout is the primary (main) worktree of the Git repository. */
+  main?: boolean;
+  /** Main repository root shared across linked worktrees when the main worktree is non-bare. */
+  repoRoot?: string;
 }
 export type ChatStatus = 'working' | 'approval' | 'stopping' | 'ready' | 'stopped' | 'error';
 
@@ -170,6 +176,10 @@ export interface ChatSummary {
   sessionId?: string;
   cwd: string;
   checkoutRoot?: string;
+  /** Main Git repository root when `cwd` is a linked worktree, used for project grouping. */
+  repoRoot?: string;
+  /** Branch observed for a linked worktree checkout, used as a sidebar hint. */
+  worktreeBranch?: string;
   claudeProfile?: ChatToolProfile;
   codexProfile?: CodexChatProfile;
   antigravityProfile?: ChatToolProfile;

@@ -33,7 +33,7 @@ export async function readCodePreview(
   catalog: ProjectCatalog,
   opts: { project: string; relPath: string; line?: number; context?: number },
 ): Promise<CodeFilePreviewResponse> {
-  const project = catalog.resolveKnownProject(opts.project);
+  const project = catalog.resolveFileRoot(opts.project);
   if (!project || !project.exists) {
     throw new CodePreviewError(404, 'Unknown or unavailable project.');
   }

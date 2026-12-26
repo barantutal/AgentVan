@@ -90,28 +90,30 @@ function makeEnv(
   return { dir, db, calls, chats, reviews, search, cleanup };
 }
 
-test('both v22 schemas upgrade without losing existing chat defaults or review preferences', t => {
+test('v22 and v23 schemas upgrade without losing existing chat defaults or review preferences', t => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agentvan-review-upgrade-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
-  for (const variant of ['main', 'preview']) {
-    const file = path.join(dir, variant + '.db');
+  for (const version of [22, 23]) for (const variant of ['main', 'preview']) {
+    const file = path.join(dir, variant + version + '.db');
     const db = openDb(file);
+    if (version === 22 || variant === 'preview') db.exec('ALTER TABLE sessions DROP COLUMN repo_root');
     if (variant === 'main') {
       db.exec(`DROP TABLE chat_reviews;
         DROP TABLE chat_review_preferences;
         INSERT INTO chat_defaults VALUES ('project', NULL, 'lean');`);
     } else {
-      db.exec(`DROP TABLE chat_defaults;
-        CREATE TABLE chat_defaults (project TEXT PRIMARY KEY, mode TEXT NOT NULL);
-        INSERT INTO chat_defaults VALUES ('project', 'supervised');
+      if (version === 22) db.exec(`DROP TABLE chat_defaults;
+        CREATE TABLE chat_defaults (project TEXT PRIMARY KEY, mode TEXT NOT NULL);`);
+      db.exec(`INSERT INTO chat_defaults (project, mode) VALUES ('project', 'supervised');
         INSERT INTO chats VALUES ('chat', '{}');
         INSERT INTO chat_review_preferences VALUES ('chat', 'auto', 'claude-code', 'opus', 'now');`);
     }
-    db.pragma('user_version = 22');
+    db.pragma('user_version = ' + version);
     db.close();
 
     const upgraded = openDb(file);
     try {
+      assert.ok(upgraded.prepare("SELECT 1 FROM pragma_table_info('sessions') WHERE name = 'repo_root'").get());
       assert.deepEqual(upgraded.prepare('SELECT mode, tool_profile FROM chat_defaults').get(),
         variant === 'main' ? { mode: null, tool_profile: 'lean' } : { mode: 'supervised', tool_profile: null });
       assert.equal(upgraded.prepare('SELECT COUNT(*) FROM chat_reviews').pluck().get(), 0);

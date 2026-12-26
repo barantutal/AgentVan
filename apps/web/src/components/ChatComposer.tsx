@@ -70,9 +70,7 @@ export function DraftFiles({ draft, disabled }: Files) {
 const control = 'relative flex min-w-0 items-center gap-1.5 rounded-md px-2 py-1.5 text-xs text-muted hover:bg-hover hover:text-text focus-within:ring-1 focus-within:ring-accent';
 const select = 'absolute inset-0 h-full w-full cursor-pointer appearance-none opacity-0 disabled:cursor-default';
 
-export function CheckoutPicker({ cwd, change, browse, disabled }: {
-  cwd: string; change?: (path: string) => void; browse: () => void; disabled: boolean;
-}) {
+export function useChatCheckouts(cwd: string) {
   const [result, setResult] = useState<{ folder: string; choices: ChatCheckout[] }>();
   useEffect(() => {
     if (!cwd) return;
@@ -88,7 +86,7 @@ export function CheckoutPicker({ cwd, change, browse, disabled }: {
       } catch { /* Keep the last checkout during a temporary disconnect. */ }
       finally { pending = false; }
     }
-    const debounce = setTimeout(refresh, 300);
+    const debounce = setTimeout(refresh, 150);
     const poll = setInterval(refresh, 5000);
     window.addEventListener('focus', refresh);
     document.addEventListener('visibilitychange', refresh);
@@ -100,9 +98,26 @@ export function CheckoutPicker({ cwd, change, browse, disabled }: {
       document.removeEventListener('visibilitychange', refresh);
     };
   }, [cwd]);
-  const choices = result?.folder === cwd ? result.choices : [];
+  const exact = result?.folder === cwd;
+  const matched = !exact ? result?.choices.find(c => c.path === cwd) : undefined;
+  const choices = exact
+    ? result!.choices
+    : matched
+      ? result!.choices.map(c => ({ ...c, current: c.path === cwd }))
+      : [];
   const current = choices.find(c => c.current);
-  const label = current ? 'Current checkout · ' + current.branch : cwd ? cwd.split('/').filter(Boolean).pop() || cwd : 'Current checkout';
+  const repoRoot = current && current.main === false && current.repoRoot ? current.repoRoot : undefined;
+  return { choices, current, repoRoot };
+}
+
+export function CheckoutPicker({ cwd, checkouts, change, browse, disabled }: {
+  cwd: string; checkouts?: ReturnType<typeof useChatCheckouts>; change?: (path: string) => void; browse: () => void; disabled: boolean;
+}) {
+  const internal = useChatCheckouts(checkouts ? '' : cwd);
+  const { choices, current } = checkouts ?? internal;
+  const label = current
+    ? (current.main === false ? 'Worktree · ' : 'Current checkout · ') + current.branch
+    : cwd ? cwd.split('/').filter(Boolean).pop() || cwd : 'Current checkout';
   return <div className={control} title={cwd || 'Select a project folder'}>
     <Icon name="branch" size={14} className="shrink-0" />
     <span className="truncate">{label}</span>
@@ -111,7 +126,11 @@ export function CheckoutPicker({ cwd, change, browse, disabled }: {
       <select aria-label="Checkout" className={select} disabled={disabled} value=""
         onChange={e => e.target.value === 'browse' ? browse() : change(e.target.value)}>
         <option value="">{label}</option>
-        {choices.filter(c => !c.current).map(c => <option key={c.path} value={c.path}>{c.branch} · {c.path}</option>)}
+        {choices.filter(c => !c.current).map(c => (
+          <option key={c.path} value={c.path}>
+            {(c.main ? 'Main · ' : 'Worktree · ') + c.branch + ' · ' + c.path}
+          </option>
+        ))}
         <option value="browse">Choose folder…</option>
       </select>
     </>}

@@ -10,7 +10,7 @@ import {
   searchTerms,
 } from '@agentvan/shared';
 import { chatFiles } from './chat/changes.ts';
-import type { ProjectCatalog, ProjectCatalogEntry } from './projects.ts';
+import type { ProjectCatalog, ProjectFileRoot } from './projects.ts';
 import { cleanEnv, defaultBinDirs, findBin } from './util.ts';
 
 const MIN_CODE_QUERY = 2;
@@ -150,7 +150,7 @@ function runProcess(
 
 async function searchWithRipgrep(
   rgBin: string,
-  project: ProjectCatalogEntry,
+  project: ProjectFileRoot,
   query: string,
   opts: { caseSensitive: boolean; regex: boolean; glob: string | null; timeoutMs: number; signal?: AbortSignal },
 ): Promise<{ matches: CodeMatchHit[]; timedOut: boolean; truncated: boolean }> {
@@ -220,7 +220,7 @@ async function searchWithRipgrep(
 
 async function searchWithGitGrep(
   gitBin: string,
-  project: ProjectCatalogEntry,
+  project: ProjectFileRoot,
   query: string,
   opts: { caseSensitive: boolean; regex: boolean; glob: string | null; timeoutMs: number; signal?: AbortSignal },
 ): Promise<{ matches: CodeMatchHit[]; timedOut: boolean; truncated: boolean; notGit: boolean }> {
@@ -287,7 +287,7 @@ function globToRegex(glob: string): RegExp | null {
 }
 
 async function searchWithFs(
-  project: ProjectCatalogEntry,
+  project: ProjectFileRoot,
   query: string,
   opts: { caseSensitive: boolean; regex: boolean; glob: string | null; deadline: number; signal?: AbortSignal },
 ): Promise<{ matches: CodeMatchHit[]; timedOut: boolean; truncated: boolean }> {
@@ -381,7 +381,7 @@ export class CodeSearchService {
     this.gitBin = findBin('git', ['/usr/bin', ...extraDirs]);
   }
 
-  private async listProjectFiles(project: ProjectCatalogEntry): Promise<string[]> {
+  private async listProjectFiles(project: ProjectFileRoot): Promise<string[]> {
     const now = Date.now();
     const cached = this.fileCache.get(project.path);
     if (cached && now - cached.at < FILE_LIST_TTL_MS) return cached.files;
@@ -395,7 +395,7 @@ export class CodeSearchService {
     }
   }
 
-  private async searchFileNames(projects: ProjectCatalogEntry[], query: string, glob: string | null, signal?: AbortSignal): Promise<CodeFileHit[]> {
+  private async searchFileNames(projects: ProjectFileRoot[], query: string, glob: string | null, signal?: AbortSignal): Promise<CodeFileHit[]> {
     const terms = searchTerms(query);
     if (terms.length === 0) return [];
     const globRe = glob ? globToRegex(glob) : null;
@@ -448,20 +448,9 @@ export class CodeSearchService {
       };
     }
 
-    let targets: ProjectCatalogEntry[];
-    let skippedProjects = 0;
-    if (opts.project) {
-      const resolved = this.catalog.resolveKnownProject(opts.project);
-      targets = resolved && resolved.exists ? [resolved] : [];
-    } else {
-      const existing = this.catalog.list({ existingOnly: true });
-      if (existing.length > MAX_PROJECTS) {
-        skippedProjects = existing.length - MAX_PROJECTS;
-        targets = existing.slice(0, MAX_PROJECTS);
-      } else {
-        targets = existing;
-      }
-    }
+    const existing = this.catalog.searchRoots(opts.project);
+    const targets = existing.slice(0, MAX_PROJECTS);
+    const skippedProjects = existing.length - targets.length;
 
     if (targets.length === 0) {
       return {

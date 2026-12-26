@@ -17,8 +17,9 @@ import type { SessionSource } from './source.ts';
 import type { DB } from '../db.ts';
 import { addUsage } from '../daily-usage.ts';
 import { filesInProject } from './paths.ts';
-import { defaultMode, preferences, projectIdentity, projectRule, remember, remembered } from './preferences.ts';
+import { defaultMode, preferences, projectIdentity, projectRule, projectScope, remember, remembered } from './preferences.ts';
 import { readChatGlobalDefaults } from '../settings.ts';
+import { resolveGitProject } from '../git-project.ts';
 import { AnswerFiles, resolveAnswers } from './questions.ts';
 import { checkout, fileDiff } from './changes.ts';
 import { exportGit } from './handoffGit.ts';
@@ -169,6 +170,11 @@ function decode(raw: string): ChatSummary {
   // Existing preview records predate the agent selector.
   chat.agent ??= 'claude-code';
   if (chat.agent === 'claude-code') chat.sessionId ??= chat.id;
+  const git = resolveGitProject(chat.cwd);
+  if (git?.isWorktree && !git.bareMain) {
+    chat.repoRoot ??= git.repoRoot;
+    if (git.branch) chat.worktreeBranch = git.branch;
+  }
   return chat;
 }
 
@@ -391,8 +397,8 @@ export class ChatService {
 
   preferences(cmd: ChatPreferenceRequest) {
     if (!cmd || (cmd.agent !== 'codex' && cmd.agent !== 'claude-code' && cmd.agent !== 'antigravity' && cmd.agent !== 'gemini')) throw new ChatError('Choose a chat agent.');
-    const project = projectIdentity(projectDirectory(cmd.cwd), cmd.agent);
-    const result = preferences(this.db, project, cmd);
+    const dir = projectDirectory(cmd.cwd);
+    const result = preferences(this.db, projectScope(dir, cmd.agent), cmd);
     if (!result) throw new ChatError('Check the project folder and permission mode.');
     return result;
   }
@@ -1522,12 +1528,12 @@ export class ChatService {
         source = { id, mode, revision };
       }
       let from: ChatSummary['from'];
-      const project = projectIdentity(cwd, agent);
-      if (cmd.projectId !== undefined && cmd.projectId !== project) throw new ChatError('The project folder changed. Select it again.');
+      const { projectId, defaultId } = projectScope(cwd, agent);
+      if (cmd.projectId !== undefined && cmd.projectId !== projectId) throw new ChatError('The project folder changed. Select it again.');
       let permission = cmd.permission ?? (
         phoneGrant || portable
           ? 'ask'
-          : defaultMode(this.db, project, agent) ?? defaultChatPermission(agent, readChatGlobalDefaults(this.db))
+          : defaultMode(this.db, defaultId, agent) ?? defaultChatPermission(agent, readChatGlobalDefaults(this.db))
       );
       if (cmd.from !== undefined) {
         if (typeof cmd.from?.id !== 'string') throw new ChatError(stale);
@@ -1539,8 +1545,12 @@ export class ChatService {
         from = { id: source.id, turnId: source.turnId };
       }
       const id = randomUUID();
+      const gitProject = resolveGitProject(cwd);
       chat = {
         source, from, permission, checkoutRoot: baseline?.root,
+        ...(gitProject?.isWorktree && !gitProject.bareMain
+          ? { repoRoot: gitProject.repoRoot, ...(gitProject.branch ? { worktreeBranch: gitProject.branch } : {}) }
+          : {}),
         id, agent, sessionId: agent === 'claude-code' ? id : undefined, cwd, model: cmd.model,
         effort: effort || undefined, fast: cmd.fast || undefined,
         title: (cmd.text.trim() || (phoneGrant ? 'Review attached files' : files.info.map(f => f.name).join(', ')))

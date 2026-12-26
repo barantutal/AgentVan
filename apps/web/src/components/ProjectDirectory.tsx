@@ -18,22 +18,29 @@ export function ProjectDirectory({ cwd, change, browse, picking, label = 'Projec
   showRecent?: boolean;
 }) {
   const [projects, setProjects] = useState<ProjectDTO[]>([]);
+  const [editing, setEditing] = useState<string | null>(null);
   useEffect(() => {
     if (showRecent) void api.projects().then(setProjects, () => {});
   }, [showRecent]);
   const recent = showRecent ? projects.slice(0, 8) : [];
   const labels = projectLabels([...projects.map(p => p.path), ...(cwd ? [cwd] : [])]);
+  const inputValue = editing ?? cwd;
 
   return (
     <div className="flex items-center gap-2 rounded-lg border border-border bg-bg px-3 py-1.5 focus-within:border-accent/60">
-      <Icon name="folder" size={16} className={cwd ? 'text-muted' : 'text-faint'} />
+      <Icon name="folder" size={16} className={inputValue ? 'text-muted' : 'text-faint'} />
       <input
         type="text"
         aria-label={label}
         disabled={disabled}
         readOnly={readOnly}
-        value={cwd}
-        onChange={e => change(e.target.value)}
+        value={inputValue}
+        onFocus={() => setEditing(cwd)}
+        onBlur={() => setEditing(null)}
+        onChange={e => {
+          setEditing(e.target.value);
+          change(e.target.value);
+        }}
         data-autofocus={autoFocus || undefined}
         placeholder="Paste or type a project path (e.g. ~/projects/app)…"
         spellCheck={false}
@@ -62,6 +69,7 @@ export function ProjectDirectory({ cwd, change, browse, picking, label = 'Projec
                   hint={<span className="font-mono break-all">{p.path}</span>}
                   meta={`${p.sessionCount} ${p.sessionCount === 1 ? 'session' : 'sessions'} · ${relativeTime(p.lastActivityAt)}`}
                   onSelect={() => {
+                    setEditing(null);
                     change(p.path);
                     hide();
                   }}
@@ -74,7 +82,10 @@ export function ProjectDirectory({ cwd, change, browse, picking, label = 'Projec
       {!readOnly && (
         <button
           type="button"
-          onClick={() => void browse()}
+          onClick={() => {
+            setEditing(null);
+            void browse();
+          }}
           disabled={disabled || picking}
           className="h-7 shrink-0 rounded-md border border-border bg-panel px-2.5 text-xs font-medium text-muted hover:bg-raised hover:text-text disabled:opacity-60"
         >

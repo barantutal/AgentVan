@@ -88,6 +88,8 @@ export interface SessionDTO {
   agentKind: AgentKind;
   /** Stable starting project/workspace, used to group History independently of the current cwd. */
   projectCwd: string | null;
+  /** Main Git repository root when the session belongs to a linked worktree, used for project grouping. */
+  repoRoot?: string | null;
   cwd: string | null;
   terminalId: string | null;
   origin: 'panel' | 'external';

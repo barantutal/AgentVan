@@ -52,17 +52,31 @@ export async function chatCheckouts(folder: string): Promise<ChatCheckout[]> {
     const cwd = await fs.realpath(folder);
     const root = (await git(cwd, ['rev-parse', '--show-toplevel'])).replace(/\n$/, '');
     const raw = await git(root, ['worktree', 'list', '--porcelain', '-z']);
+    const records = raw.split('\0\0').filter(Boolean);
+    const firstFields = records[0]?.split('\0') ?? [];
+    const firstDir = firstFields[0]?.startsWith('worktree ') ? firstFields[0].slice('worktree '.length) : '';
+    const mainIsBare = firstFields.includes('bare');
+    const rawMainDir = firstDir && path.isAbsolute(firstDir) && !mainIsBare ? firstDir : undefined;
+    const mainDir = rawMainDir ? await fs.realpath(rawMainDir).catch(() => rawMainDir) : undefined;
     const choices: ChatCheckout[] = [];
-    for (const record of raw.split('\0\0')) {
+    for (const record of records) {
       const fields = record.split('\0');
-      const dir = fields[0]?.slice('worktree '.length);
+      const dir = fields[0]?.startsWith('worktree ') ? fields[0].slice('worktree '.length) : '';
       if (!dir || !path.isAbsolute(dir) || fields.some(f => f === 'bare' || f.startsWith('prunable'))) continue;
+      const realDir = await fs.realpath(dir).catch(() => dir);
       const branch = fields.find(f => f.startsWith('branch '))?.replace(/^branch (refs\/heads\/)?/, '')
         ?? 'Detached · ' + (fields.find(f => f.startsWith('HEAD '))?.slice(5, 13) ?? 'HEAD');
-      const current = dir === root;
-      choices.push({ path: current ? folder : dir, branch, current });
+      const current = realDir === root;
+      const main = mainDir ? realDir === mainDir : false;
+      choices.push({
+        path: current ? folder : realDir,
+        branch,
+        current,
+        main,
+        ...(mainDir ? { repoRoot: mainDir } : {}),
+      });
     }
-    return choices.sort((a, b) => Number(b.current) - Number(a.current));
+    return choices.sort((a, b) => Number(b.current) - Number(a.current) || Number(!!b.main) - Number(!!a.main));
   } catch { return []; } // Non-Git directories remain valid chat projects.
 }
 
