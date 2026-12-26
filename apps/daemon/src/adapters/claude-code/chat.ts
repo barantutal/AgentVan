@@ -1,3 +1,4 @@
+import { appliedChanges } from '../../chat/appliedEdit.ts';
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
@@ -239,7 +240,7 @@ export function claudeProtocol(
   let sawUsageLimit = false;
   const command = nativeChatCommand('claude-code', text);
   let hasOutput = false;
-  const edits = new Map<string, string>();
+  const edits = new Map<string, Extract<ChatRequest, { path: string }>>();
   const pending = new Set<string>();
   const subagents = new Map<string, TrackedSubagent>();
   const taskToSubagent = new Map<string, string>();
@@ -461,6 +462,10 @@ export function claudeProtocol(
           emit({ type: 'text', text: String(block.text) });
         }
         if (block.type === 'tool_use' && block.name !== 'AskUserQuestion') {
+          if ((block.name === 'Edit' || block.name === 'Write') && typeof block.id === 'string') {
+            const request = chatRequest(block.id, block.name, block.input);
+            if (request && 'path' in request) edits.set(block.id, request);
+          }
           if (agents.includes(block.name) && typeof block.id === 'string' && block.id) {
             const input = block.input && typeof block.input === 'object' ? (block.input as Record<string, unknown>) : undefined;
             const rawRole = input?.subagent_type ?? input?.type;
@@ -528,9 +533,11 @@ export function claudeProtocol(
             ...(totalTokens !== undefined ? { tokens: totalTokens } : {}),
           });
         }
-        const file = edits.get(block.tool_use_id);
+        const edit = edits.get(block.tool_use_id);
         edits.delete(block.tool_use_id);
-        if (file && !block.is_error) emit({ type: 'edited', paths: [file] });
+        if (edit && !block.is_error) {
+          emit({ type: 'edited', paths: [edit.path], itemId: block.tool_use_id, changes: appliedChanges(edit) });
+        }
       }
     } else if (msg.type === 'control_cancel_request' && pending.delete(msg.request_id)) {
       emit({ type: 'cancel', id: msg.request_id });
@@ -539,9 +546,12 @@ export function claudeProtocol(
       const id = msg.request_id;
       if (subtype !== 'can_use_tool' || typeof id !== 'string' || pending.has(id)) return end('Unsupported permission request.');
       const respond = (response: object) => send({ type: 'control_response', response: { subtype: 'success', request_id: id, response } });
-      const deny = (automatic?: boolean) => respond({ behavior: 'deny', message: automatic
-        ? 'AgentVan blocked or expired this request. Do not retry this action.'
-        : 'Request declined. Do not retry this action.' });
+      const deny = (automatic?: boolean) => {
+        edits.delete(msg.request.tool_use_id);
+        respond({ behavior: 'deny', message: automatic
+          ? 'AgentVan blocked or expired this request. Do not retry this action.'
+          : 'Request declined. Do not retry this action.' });
+      };
       if (tool === 'Read' && typeof input?.file_path === 'string' && ownsImage?.(input.file_path)) {
         return respond({ behavior: 'allow', updatedInput: { file_path: input.file_path } });
       }
@@ -562,7 +572,7 @@ export function claudeProtocol(
         if (stopping || !pending.delete(id)) return;
         if (!allow) return deny(automatic);
         if ('path' in request && typeof msg.request.tool_use_id === 'string') {
-          edits.set(msg.request.tool_use_id, request.path);
+          edits.set(msg.request.tool_use_id, request);
         }
         if (request.tool === 'AskUserQuestion') ownsImage = owns;
         const updatedInput = request.tool === 'AskUserQuestion'

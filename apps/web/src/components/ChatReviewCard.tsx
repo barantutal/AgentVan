@@ -5,6 +5,7 @@ import {
   REVIEW_CLEAN_LABEL,
   REVIEW_SCOPE_NOTE,
   reviewHeaderSummary,
+  scopeName,
   severityLabel,
 } from '../chatReview.ts';
 import { formatCost } from '../format.ts';
@@ -28,12 +29,14 @@ export function ChatReviewCard({
   isOlderTurn,
   busy,
   onCancel,
+  onReviewTree,
   onDismiss,
   onAddToDraft,
 }: {
   review: ChatReviewRecord;
   isOlderTurn: boolean;
   busy?: boolean;
+  onReviewTree?: (review: ChatReviewRecord) => void;
   onCancel: (review: ChatReviewRecord) => void;
   onDismiss: (review: ChatReviewRecord, findingId: string, dismissed: boolean) => void;
   onAddToDraft: (findings: ChatReviewFinding[]) => void;
@@ -59,7 +62,9 @@ export function ChatReviewCard({
         <div className="flex min-w-0 flex-wrap items-center gap-2">
           {isRunning && <span className="size-2 shrink-0 animate-pulse rounded-full bg-accent" />}
           <span className="font-semibold text-text">{reviewHeaderSummary(review)}</span>
+          <span className="break-all text-muted">{scopeName(review)}</span>
           {review.model && <span className="rounded bg-raised px-1.5 py-0.5 font-mono text-[10.5px] text-muted">{review.model}</span>}
+          {review.effort && <span className="text-muted">{review.effort} effort</span>}
           {duration && <span className="text-faint tabular-nums">{duration}</span>}
           {cost && <span className="text-faint tabular-nums">{cost}</span>}
           {isOlderTurn && (
@@ -67,6 +72,12 @@ export function ChatReviewCard({
           )}
         </div>
         <div className="flex shrink-0 items-center gap-2">
+          {review.status === 'skipped' && onReviewTree && (
+            <button type="button" disabled={busy} onClick={() => onReviewTree(review)}
+              className="rounded-md border border-border bg-panel px-2.5 py-1.5 font-medium text-accent hover:bg-raised disabled:opacity-50">
+              Review working tree
+            </button>
+          )}
           {isRunning && (
             <button
               type="button"
@@ -83,7 +94,7 @@ export function ChatReviewCard({
               onClick={() => onAddToDraft(activeFindings)}
               className="rounded-md border border-border bg-panel px-2.5 py-1 text-xs font-medium text-text hover:bg-raised"
             >
-              Add all to Codex draft
+              Add all to draft
             </button>
           )}
         </div>
@@ -130,7 +141,7 @@ export function ChatReviewCard({
                     onClick={() => onAddToDraft([finding])}
                     className="rounded-md border border-border bg-bg px-2.5 py-1 text-xs font-medium text-accent hover:bg-raised"
                   >
-                    Add to Codex draft
+                    Add to draft
                   </button>
                   <button
                     type="button"
@@ -188,7 +199,11 @@ export function ChatReviewCard({
         </div>
       )}
 
-      <p className="mt-2.5 text-[11px] text-faint">{REVIEW_SCOPE_NOTE}</p>
+      <p className="mt-2.5 text-[11px] text-faint">
+        {review.scope === 'working-tree' ? 'Includes uncommitted changes and non-ignored new files at capture time.'
+          : review.scope === 'branch' ? 'Committed branch changes only.'
+          : review.scope === 'pr' ? 'GitHub pull request diff only.' : REVIEW_SCOPE_NOTE}
+      </p>
     </section>
   );
 }

@@ -373,10 +373,41 @@ export type ChatReviewReasonCode =
   | 'interrupted_restart'
   | 'storage_error';
 
-export interface ChatTurnReviewIntent {
+export const CHAT_REVIEW_AGENTS: readonly ChatAgent[] = ['claude-code', 'codex', 'antigravity', 'gemini'];
+
+export function defaultReviewer(author: ChatAgent): ChatAgent {
+  return author === 'codex' ? 'claude-code' : 'codex';
+}
+
+export interface ChatReviewerConfig {
+  reviewer: ChatAgent;
+  available: boolean;
+  unavailableReason?: string;
+  defaultModel: string;
+}
+
+export type ProjectReviewScope = 'working-tree' | 'branch' | 'pr';
+export interface ChatReviewOptions {
+  scope?: 'auto' | 'turn' | ProjectReviewScope;
+  allowWorkingTree?: boolean;
+  target?: string;
+  instructions?: string;
+}
+
+export interface ChatReviewSelection extends ChatReviewOptions {
+  reviewer: ChatAgent;
+  model: string;
+  effort?: string;
+}
+
+export interface ManualReviewRequest extends ChatReviewSelection {
+  scope: ProjectReviewScope;
+  turnId: string;
+  requestId: string;
+}
+
+export interface ChatTurnReviewIntent extends Partial<ChatReviewSelection> {
   mode: 'next-turn' | 'auto';
-  reviewer?: ChatAgent;
-  model?: string;
 }
 
 export interface ChatReviewFinding {
@@ -401,15 +432,14 @@ export interface ChatReviewFinding {
   excerptExpired?: boolean;
 }
 
-export interface ChatReviewRecord {
+export interface ChatReviewRecord extends ChatReviewSelection {
   id: string;
   chatId: string;
   turnId: string;
-  reviewer: ChatAgent;
-  model: string;
   status: ChatReviewStatus;
   reasonCode?: ChatReviewReasonCode;
   reason?: string;
+  fallback?: boolean;
   inputDigest?: string;
   fileCount: number;
   patchCount: number;
@@ -421,15 +451,14 @@ export interface ChatReviewRecord {
   completedAt?: string;
 }
 
-export interface ChatReviewPreference {
+export interface ChatReviewPreference extends ChatReviewSelection {
   chatId: string;
   mode: ChatReviewPreferenceMode;
-  reviewer: ChatAgent;
-  model: string;
   updatedAt?: string;
 }
 
 export interface ChatReviewsResponse {
+  reviewers: ChatReviewerConfig[];
   preference: ChatReviewPreference;
   reviews: ChatReviewRecord[];
   available: boolean;

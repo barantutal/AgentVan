@@ -1,4 +1,4 @@
-import type { SessionChatPreview, ChatPreferences, ChatPreferenceRequest, ChatCheckout, ChatChanges, ChatCommand, ChatReviewPreference, ChatReviewPreferenceMode, ChatReviewRecord, ChatReviewsResponse, ChatSlashCommand, ChatSubagentTranscript, ChatSummary, ChatUploadResponse } from '@agentvan/shared';
+import type { ManualReviewRequest, SessionChatPreview, ChatPreferences, ChatPreferenceRequest, ChatCheckout, ChatChanges, ChatCommand, ChatReviewerConfig, ChatReviewSelection, ChatReviewPreference, ChatReviewPreferenceMode, ChatReviewRecord, ChatReviewsResponse, ChatSlashCommand, ChatSubagentTranscript, ChatSummary, ChatUploadResponse } from '@agentvan/shared';
 import type { ReviewAction, MemoryReview, ReviewSummary, ReviewRequest } from '@agentvan/shared';
 import type {
   AntigravityUsageReport,
@@ -201,10 +201,12 @@ export const api = {
   },
   cancelChatUpload: (id: string) =>
     request<{ ok: true; cancelled: boolean }>('/api/chat-uploads/' + encodeURIComponent(id), { method: 'DELETE' }),
-  chatReviewConfig: () => request<{ reviewer: ChatAgent; available: boolean; unavailableReason?: string; defaultModel: string }>('/api/chat-review-config'),
+  chatReviewConfig: () => request<{ reviewers: ChatReviewerConfig[] }>('/api/chat-review-config'),
   chatReviews: (id: string) => request<ChatReviewsResponse>('/api/chats/' + encodeURIComponent(id) + '/reviews'),
-  setChatReviewPreference: (id: string, body: { mode: ChatReviewPreferenceMode; model?: string; reviewer?: ChatAgent } | { mode: 'update-model'; model: string }) =>
+  setChatReviewPreference: (id: string, body: { mode: ChatReviewPreferenceMode | 'update-model'; expectedUpdatedAt?: string | null } & Partial<ChatReviewSelection>) =>
     request<ChatReviewPreference>('/api/chats/' + encodeURIComponent(id) + '/review-preference', { method: 'POST', body }),
+  startManualReview: (id: string, body: ManualReviewRequest) =>
+    request<ChatReviewRecord>('/api/chats/' + encodeURIComponent(id) + '/reviews', { method: 'POST', body }),
   cancelChatReview: (id: string, reviewId: string, turnId: string) =>
     request<ChatReviewRecord>('/api/chats/' + encodeURIComponent(id) + '/reviews/' + encodeURIComponent(reviewId) + '/cancel', { method: 'POST', body: { turnId } }),
   dismissChatReviewFinding: (id: string, reviewId: string, turnId: string, findingId: string, dismissed = true) =>

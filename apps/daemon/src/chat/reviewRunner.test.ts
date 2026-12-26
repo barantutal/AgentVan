@@ -4,16 +4,18 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
+import { Store } from '../store.ts';
 import { openDb } from '../db.ts';
 import type { LlmRequest, LlmRunner } from '../summarizer.ts';
 import { ChatService, type ChatEvent, type ChatProvider } from './service.ts';
 import { REVIEW_MAX_FILES, ReviewEvidenceCollector } from './reviewEvidence.ts';
 import {
   buildReviewPrompt,
-  ClaudeReviewRunner,
+  CliReviewRunner,
   validateReviewOutput,
   type ChatReviewerRunner,
   type ChatReviewRunRequest,
+  type ChatReviewRunResult,
 } from './reviewRunner.ts';
 import { ChatReviewService } from './reviewService.ts';
 
@@ -66,7 +68,7 @@ function createHarness(
   return { dir, db, calls, chats, reviews, cleanup };
 }
 
-test('ClaudeReviewRunner uses dedicated isolated CLI runner with only frozen patches and escapes closing tags', async () => {
+test('CliReviewRunner uses dedicated isolated CLI runner with only frozen patches and escapes closing tags', async () => {
   const requests: LlmRequest[] = [];
   const fakeCli: LlmRunner = {
     model: 'sonnet',
@@ -75,7 +77,7 @@ test('ClaudeReviewRunner uses dedicated isolated CLI runner with only frozen pat
       return { content: { findings: [] }, costUsd: 0.012 };
     },
   };
-  const runner = new ClaudeReviewRunner({ cliRunner: fakeCli, defaultModel: 'sonnet' });
+  const runner = new CliReviewRunner('claude-code', { cliRunner: fakeCli, defaultModel: 'sonnet' });
   const collector = new ReviewEvidenceCollector('chat-1', 'turn-1', process.cwd());
   collector.record('item-1', [{
     path: path.join(process.cwd(), 'src/upload.ts'),
@@ -85,18 +87,19 @@ test('ClaudeReviewRunner uses dedicated isolated CLI runner with only frozen pat
   const frozen = collector.freeze();
   assert.equal(frozen.ok, true);
 
-  const result = await runner.run({ evidence: frozen.evidence, model: 'opus' });
+  const result = await runner.run({ evidence: frozen.evidence, model: 'opus', effort: 'high' });
   assert.equal(requests.length, 1);
   assert.equal(requests[0]!.model, 'opus');
+  assert.equal(requests[0]!.effort, 'high');
   assert.ok(!requests[0]!.prompt.includes(process.cwd()));
   // Closing tag inside untrusted patch is neutralized so it cannot break out of <applied_patches>.
   assert.equal((requests[0]!.prompt.match(/<\/applied_patches>/g) ?? []).length, 1);
   assert.equal(result.costUsd, 0.012);
 
   // Unavailable runner reports clear reason without fallback.
-  const unavailable = new ClaudeReviewRunner({ bin: null });
+  const unavailable = new CliReviewRunner('claude-code', { bin: null });
   assert.equal(unavailable.available, false);
-  assert.match(unavailable.unavailableReason ?? '', /Claude Code/i);
+  assert.match(unavailable.unavailableReason ?? '', /install/i);
   await assert.rejects(() => unavailable.run({ evidence: frozen.evidence }));
 });
 
@@ -104,7 +107,7 @@ test('Claude review rejects partial JSON and unsuccessful CLI exits even when th
   const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'agentvan-review-cli-'));
   t.after(() => fs.rmSync(cwd, { recursive: true, force: true }));
   const bin = path.join(cwd, 'fake-claude');
-  const runner = new ClaudeReviewRunner({ bin, cwd });
+  const runner = new CliReviewRunner('claude-code', { bin, cwd });
   const collector = new ReviewEvidenceCollector('chat', 'turn', fs.realpathSync(cwd));
   collector.record('edit', [{ path: 'file.ts', kind: 'update', diff: '-old\n+new' }]);
   const frozen = collector.freeze();
@@ -397,4 +400,87 @@ test('Phase 2 exit test: invalid output, unknown anchors, secrets and overflow n
   const prompt = buildReviewPrompt(frozen.evidence);
   assert.match(prompt, /<applied_patches>/);
   assert.match(prompt, /src\/upload\.ts/);
+});
+
+test('Codex reviews use private stdin, isolated read-only mode and the selected effort', async t => {
+  const cwd = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'agentvan-review-codex-')));
+  t.after(() => fs.rmSync(cwd, { recursive: true, force: true }));
+  const bin = path.join(cwd, 'fake-codex');
+  const collector = new ReviewEvidenceCollector('chat', 'turn', cwd);
+  collector.record('edit', [{ path: 'file.ts', kind: 'update', diff: '-old\n+new' }]);
+  const frozen = collector.freeze();
+  assert.ok(frozen.ok);
+  const runner = new CliReviewRunner('codex', { bin, cwd });
+  const run = (text: string, code = 0) => {
+    const events = [
+      { type: 'item.completed', item: { type: 'agent_message', text } },
+      { type: 'turn.completed' },
+    ].map(event => JSON.stringify(event)).join('\n');
+    fs.writeFileSync(bin, `#!/bin/sh
+printf '%s\\n' "$@" >args
+cat >input
+echo '${events}'
+exit ${code}
+`, { mode: 0o700 });
+    return runner.run({ evidence: frozen.evidence, model: 'gpt-5.4', effort: 'high' });
+  };
+  const clean = '{"findings":[]}';
+  assert.deepEqual((await run(clean)).rawOutput, { findings: [] });
+  const args = fs.readFileSync(path.join(cwd, 'args'), 'utf8').trim().split('\n');
+  for (const arg of ['--ephemeral', '--ignore-user-config', 'read-only', 'gpt-5.4', 'model_reasoning_effort="high"']) {
+    assert.ok(args.includes(arg));
+  }
+  assert.equal(args.at(-1), '-');
+  assert.ok(!args.join(' ').includes('file.ts'));
+  assert.match(fs.readFileSync(path.join(cwd, 'input'), 'utf8'), /file\.ts/);
+  await assert.rejects(run(clean + ' trailing'));
+  await assert.rejects(run(clean, 1));
+});
+
+test('ACP reviewers use fresh sessions, reject tool use, and close on cancellation', async t => {
+  const cwd = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'agentvan-review-acp-')));
+  t.after(() => fs.rmSync(cwd, { recursive: true, force: true }));
+  const collector = new ReviewEvidenceCollector('chat', 'turn', cwd);
+  collector.record('edit', [{ path: 'file.ts', kind: 'update', diff: '-old\n+new' }]);
+  const frozen = collector.freeze();
+  assert.ok(frozen.ok);
+  const db = openDb(':memory:');
+  t.after(() => db.close());
+  const store = new Store(db);
+  for (const reviewer of ['antigravity', 'gemini'] as const) {
+    let action: string = 'ok';
+    let closed = 0;
+    let interrupted = false;
+    const effort = reviewer === 'gemini' ? undefined : 'high';
+    const provider: ChatProvider = (chat, resume, text, emit) => {
+      assert.equal(resume, false);
+      assert.equal(chat.sessionId, undefined);
+      assert.equal(chat.permission, 'deny-edits');
+      assert.equal(chat.model, 'test-model');
+      assert.equal(chat.effort, effort);
+      assert.match(text, /file\.ts/);
+      const id = randomUUID();
+      emit({ type: 'session', id });
+      assert.ok(store.isReviewSession(id));
+      assert.ok(store.ownsChat(id));
+      if (action === 'tool') emit({ type: 'tool', name: 'Read', detail: '' });
+      if (action !== 'wait') {
+        emit({ type: 'text', text: '{"findings":[]}' });
+        emit({ type: 'end' });
+      }
+      return { interrupt() { interrupted = true; }, close() { closed++; } };
+    };
+    const runner = new CliReviewRunner(reviewer, { provider, cwd, registerSession: id => store.registerReviewSession(id) });
+    const controller = new AbortController();
+    const run = (): Promise<ChatReviewRunResult> => runner.run({ evidence: frozen.evidence, model: 'test-model', effort, signal: controller.signal });
+    assert.deepEqual((await run()).rawOutput, { findings: [] });
+    action = 'tool';
+    await assert.rejects(run(), /tool/);
+    action = 'wait';
+    const waiting = run();
+    controller.abort();
+    await assert.rejects(waiting, /cancelled/);
+    assert.ok(interrupted);
+    assert.equal(closed, 3);
+  }
 });

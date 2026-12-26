@@ -1,3 +1,4 @@
+import { appliedChanges } from '../../chat/appliedEdit.ts';
 import type { ChatImage } from '../../chat/attachments.ts';
 import { spawn } from 'node:child_process';
 import { createInterface } from 'node:readline';
@@ -9,6 +10,8 @@ import {
   childToolSessionId,
   describeAntigravityToolCall,
   extractCommandInfo,
+  extractFileApproval,
+  type PermissionBuildResult,
   extractReadPath,
   extractSubagentSessionId,
   isOutlivingToolCall,
@@ -258,7 +261,7 @@ export function antigravityProtocol(
   const pendingSubagentLaunches = new Map<string, { role: string; description?: string; prompt?: string; model?: string }>();
   const trackedChildTools = new Map<string, { childId: string; innerKey: string; kind?: string; rawInput?: unknown }>();
   const outlivingTools = new Set<string>();
-  const acceptedEdits = new Map<string, string[]>();
+  const acceptedEdits = new Map<string, Pick<PermissionBuildResult, 'request' | 'paths'>>();
   const answerImageChecks: ((file: string) => boolean)[] = [];
 
   const write = (data: object, flush = false) => send({ jsonrpc: '2.0', ...data }, flush);
@@ -438,7 +441,7 @@ export function antigravityProtocol(
       const allowOnce = permissionOptionId(params?.options, 'allow_once');
       if (allowOnce) {
         const built = buildPermissionRequest(chat.cwd, params, tracked, 'full');
-        if (toolCallId && built?.paths.length) acceptedEdits.set(toolCallId, built.paths);
+        if (toolCallId && built?.paths.length) acceptedEdits.set(toolCallId, built);
         write({ id, result: { outcome: { outcome: 'selected', optionId: allowOnce } } });
         return;
       }
@@ -464,7 +467,7 @@ export function antigravityProtocol(
     }
 
     if (fullAccess) {
-      if (toolCallId && built.paths.length) acceptedEdits.set(toolCallId, built.paths);
+      if (toolCallId && built.paths.length) acceptedEdits.set(toolCallId, built);
       write({ id, result: { outcome: { outcome: 'selected', optionId: built.allowOnce } } });
       return;
     }
@@ -475,7 +478,7 @@ export function antigravityProtocol(
       request: built.request,
       answer(allow) {
         if (stopped || ended || !pending.delete(entry.id)) return;
-        if (allow && toolCallId && built.paths.length) acceptedEdits.set(toolCallId, built.paths);
+        if (allow && toolCallId && built.paths.length) acceptedEdits.set(toolCallId, built);
         write({
           id,
           result: { outcome: { outcome: 'selected', optionId: allow ? built.allowOnce : built.rejectOnce } },
@@ -689,7 +692,11 @@ export function antigravityProtocol(
         const cmd = extractCommandInfo(current?.rawInput, u.rawOutput);
         // agy reports run_command as completed even on non-zero exit codes.
         const isFailed = u.status === 'failed' || (current?.kind === 'execute' && cmd.exitCode !== undefined && cmd.exitCode !== 0);
-        const paths = acceptedEdits.get(u.toolCallId);
+        // Native auto may complete an edit without a permission round trip.
+        const nativeAuto = chat.permission === 'auto' && profile === 'full' && requestedMode === 'auto';
+        const edit = acceptedEdits.get(u.toolCallId) ?? (!isFailed && nativeAuto && current?.kind === 'edit'
+          ? extractFileApproval({ ...current }) : undefined);
+        const paths = edit?.paths;
         const subagentId = extractSubagentSessionId(u.rawOutput);
         const launch = pendingSubagentLaunches.get(u.toolCallId);
         pendingSubagentLaunches.delete(u.toolCallId);
@@ -721,7 +728,9 @@ export function antigravityProtocol(
           ...(paths?.length ? { files: paths } : {}),
           ...(subagentId ? { subagentId } : {}),
         });
-        if (!isFailed && paths?.length) emit({ type: 'edited', paths });
+        if (!isFailed && edit && paths?.length) {
+          emit({ type: 'edited', paths, itemId: u.toolCallId, changes: appliedChanges(edit.request) });
+        }
         if (postSettle && outlivingTools.size === 0) schedulePostSettleGrace();
       }
     }

@@ -5,7 +5,7 @@ import { claudeChat } from './adapters/claude-code/chat.ts';
 import { geminiChat } from './adapters/gemini/chat.ts';
 import { sessionSource } from './chat/source.ts';
 import { ChatService } from './chat/service.ts';
-import { ClaudeReviewRunner } from './chat/reviewRunner.ts';
+import { CliReviewRunner } from './chat/reviewRunner.ts';
 import { ChatReviewService } from './chat/reviewService.ts';
 import { ChatUploads } from './chat/uploads.ts';
 import { ReplyImageService } from './chat/replyImages.ts';
@@ -202,11 +202,22 @@ async function main() {
   );
   const reviews = new MemoryReviews(path.join(config.home, 'memory-reviews'), memory,
     orchestration.providers, readUserTurns(store, adapters, memory, search), memoryChanged);
-  const chatReviewRunner = new ClaudeReviewRunner({
-    bin: detected.bin,
-    cwd: path.join(config.home, 'tmp', 'chat-review'),
-  });
-  const chatReviews = new ChatReviewService(db, chatReviewRunner);
+  const reviewDir = path.join(config.home, 'tmp', 'chat-review');
+  const registerSession = (id: string) => store.registerReviewSession(id);
+  const chatReviews = new ChatReviewService(db, [
+    new CliReviewRunner('claude-code', { bin: detected.bin, cwd: path.join(reviewDir, 'claude') }),
+    new CliReviewRunner('codex', { bin: detectedCodex.bin, cwd: path.join(reviewDir, 'codex') }),
+    new CliReviewRunner('antigravity', {
+      provider: detectedAntigravity.bin ? antigravityChat(detectedAntigravity.bin) : undefined,
+      cwd: path.join(reviewDir, 'antigravity'), registerSession,
+    }),
+    new CliReviewRunner('gemini', {
+      provider: detectedGemini.bin ? geminiChat({
+        bin: detectedGemini.bin, settingsDir: config.home, getApiKey: () => settings.resolveGeminiApiKey().key,
+      }) : undefined,
+      cwd: path.join(reviewDir, 'gemini'), registerSession,
+    }),
+  ]);
   let chats!: ChatService;
   const projectCatalog = new ProjectCatalog({
     store,

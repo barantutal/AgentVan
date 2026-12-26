@@ -318,7 +318,7 @@ test('handles Edit, Write, Patch (replace_file_content), Command with security w
     method: 'session/update',
     params: { sessionId, update: { sessionUpdate: 'tool_call_update', toolCallId: 'tc-patch', status: 'completed' } },
   });
-  assert.deepEqual(events.at(-1), { type: 'edited', paths: [sampleFile] });
+  assert.deepEqual(events.at(-1), { type: 'edited', paths: [sampleFile], itemId: 'tc-patch', changes: patchEvent.request.changes });
 
   // 2. Command approval merged with tracked tool_call & security warning + non-zero exitCode failure
   rpc.receive({

@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
-import type { ChatFrame } from '@agentvan/shared';
+import { CHAT_REVIEW_AGENTS, type ChatAgent, type ChatReviewSelection, type ChatFrame } from '@agentvan/shared';
 import { openDb } from '../db.ts';
 import { SearchIndex } from '../search.ts';
 import { buildServer, type ServerDeps } from '../server.ts';
@@ -42,7 +42,7 @@ function deferred<T>() {
 }
 
 function makeEnv(
-  runner: ChatReviewerRunner,
+  runner: ChatReviewerRunner | ChatReviewerRunner[],
   opts: { timeoutMs?: number; maxQueued?: number } = {},
 ) {
   const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'agentvan-phase3-')));
@@ -67,7 +67,7 @@ function makeEnv(
   const reviews = new ChatReviewService(db, runner, opts);
   const chats = new ChatService(
     db,
-    { codex: provider, 'claude-code': provider },
+    { codex: provider, 'claude-code': provider, antigravity: provider },
     () => {},
     undefined,
     undefined,
@@ -106,6 +106,15 @@ test('v22 and v23 schemas upgrade without losing existing chat defaults or revie
         CREATE TABLE chat_defaults (project TEXT PRIMARY KEY, mode TEXT NOT NULL);`);
       db.exec(`INSERT INTO chat_defaults (project, mode) VALUES ('project', 'supervised');
         INSERT INTO chats VALUES ('chat', '{}');
+        ALTER TABLE chat_review_preferences DROP COLUMN options;
+        ALTER TABLE chat_review_preferences DROP COLUMN effort;
+        DROP INDEX chat_reviews_automatic;
+        ALTER TABLE chat_reviews DROP COLUMN options;
+        ALTER TABLE chat_reviews DROP COLUMN manual;
+        ALTER TABLE chat_reviews DROP COLUMN effort;
+        CREATE UNIQUE INDEX old_reviews ON chat_reviews(chat_id, turn_id, reviewer);
+        INSERT INTO chat_reviews (id, chat_id, turn_id, reviewer, model, status, file_count, created_at, updated_at)
+          VALUES ('old', 'chat', 'turn', 'claude-code', 'opus', 'completed', 5, 'now', 'now');
         INSERT INTO chat_review_preferences VALUES ('chat', 'auto', 'claude-code', 'opus', 'now');`);
     }
     db.pragma('user_version = ' + version);
@@ -116,7 +125,8 @@ test('v22 and v23 schemas upgrade without losing existing chat defaults or revie
       assert.ok(upgraded.prepare("SELECT 1 FROM pragma_table_info('sessions') WHERE name = 'repo_root'").get());
       assert.deepEqual(upgraded.prepare('SELECT mode, tool_profile FROM chat_defaults').get(),
         variant === 'main' ? { mode: null, tool_profile: 'lean' } : { mode: 'supervised', tool_profile: null });
-      assert.equal(upgraded.prepare('SELECT COUNT(*) FROM chat_reviews').pluck().get(), 0);
+      assert.deepEqual(upgraded.prepare('SELECT id, status, file_count, manual, options FROM chat_reviews').all(),
+        variant === 'main' ? [] : [{ id: 'old', status: 'completed', file_count: 5, manual: 0, options: '{}' }]);
       assert.equal(upgraded.prepare('SELECT model FROM chat_review_preferences').pluck().get(),
         variant === 'main' ? undefined : 'opus');
     } finally {
@@ -193,7 +203,7 @@ test('Phase 3 exit test: two tabs, reconnects and duplicate completion produce o
   assert.equal(activeRuns.length, 1);
 
   // Attempting to manually re-dispatch the same jobId produces zero duplicate calls.
-  reviews.afterPublishSuccess(snap1.reviews[0]!.id, activeRuns[0]!.req.evidence);
+  reviews.afterPublishSuccess(snap1.reviews[0]!.id);
   assert.equal(activeRuns.length, 1);
 
   // While review 1 is still running, a new Codex send stays immediately responsive!
@@ -574,6 +584,14 @@ test('Phase 3 HTTP routes enforce authentication, Host/Origin, chat+turn binding
   });
   calls[0]!.emit({ type: 'end' });
 
+  const manualUrl = `/api/chats/${codexChat.id}/reviews`;
+  const payload = { requestId: randomUUID(), turnId: codexTurn, reviewer: 'claude-code', model: 'sonnet',
+    scope: 'branch', target: '--bad-ref' };
+  assert.equal((await app.inject({ method: 'POST', url: manualUrl, headers: { host, origin }, payload })).statusCode, 401);
+  const invalid = await app.inject({ method: 'POST', url: manualUrl, headers: authHeaders, payload });
+  assert.equal(invalid.statusCode, 400);
+  assert.equal(invalid.headers['cache-control'], 'no-store');
+
   const claudeChat = chats.command({
     action: 'create',
     agent: 'claude-code',
@@ -584,7 +602,7 @@ test('Phase 3 HTTP routes enforce authentication, Host/Origin, chat+turn binding
   });
   calls[1]!.emit({ type: 'end' });
 
-  // Preference endpoint rejects non-Codex chat.
+  // The only registered runner is Claude, so this chat has no independent reviewer.
   const nonCodexPref = await app.inject({
     method: 'POST',
     url: `/api/chats/${claudeChat.id}/review-preference`,
@@ -636,10 +654,17 @@ test('Phase 3 HTTP routes enforce authentication, Host/Origin, chat+turn binding
     method: 'POST',
     url: `/api/chats/${codexChat.id}/review-preference`,
     headers: authHeaders,
-    payload: { mode: 'auto', model: 'sonnet' },
+    payload: { mode: 'auto', model: 'sonnet', effort: 'medium' },
   });
   assert.equal(enablePref.statusCode, 200);
   assert.equal(enablePref.json().mode, 'auto');
+  const stale = await app.inject({
+    method: 'POST', url: `/api/chats/${codexChat.id}/review-preference`, headers: authHeaders,
+    payload: { mode: 'update-model', model: 'sonnet', allowWorkingTree: true, expectedUpdatedAt: 'stale' },
+  });
+  assert.equal(stale.statusCode, 409);
+  assert.ok(!reviews.getPreference(codexChat.id).allowWorkingTree);
+  assert.equal(reviews.getPreference(codexChat.id).effort, 'medium');
   const changeModel = () => app.inject({
     method: 'POST',
     url: `/api/chats/${codexChat.id}/review-preference`,
@@ -647,6 +672,7 @@ test('Phase 3 HTTP routes enforce authentication, Host/Origin, chat+turn binding
     payload: { mode: 'update-model', model: 'opus' },
   });
   assert.equal((await changeModel()).json().model, 'opus');
+  assert.equal(reviews.getPreference(codexChat.id).effort, undefined);
 
   const disablePref = await app.inject({
     method: 'POST',
@@ -675,4 +701,74 @@ test('Phase 3 HTTP routes enforce authentication, Host/Origin, chat+turn binding
   await reviews.drain();
   assert.equal(chats.get(codexChat.id).status, 'ready');
   assert.equal(reviews.listForChat(codexChat.id).reviews.length, 1);
+});
+
+test('every editing agent can use every other reviewer with its own model and effort', async t => {
+  const runs: { reviewer: ChatAgent; model?: string; effort?: string }[] = [];
+  const runners: ChatReviewerRunner[] = CHAT_REVIEW_AGENTS.map(reviewer => ({
+    reviewer, defaultModel: '', available: true,
+    async run({ model, effort }) {
+      runs.push({ reviewer, model, effort });
+      return { rawOutput: { findings: [] }, model: model ?? '', durationMs: 1, costUsd: null };
+    },
+  }));
+  const { dir, calls, chats, reviews, cleanup } = makeEnv(runners);
+  t.after(cleanup);
+  const modelFor = { codex: 'gpt-5.4', 'claude-code': 'opus', antigravity: 'gemini-3-pro', gemini: 'gemini-2.5-pro' };
+  for (const agent of CHAT_REVIEW_AGENTS) {
+    if (agent === 'gemini') continue;
+    const create = { action: 'create' as const, agent, cwd: dir, text: 'edit', model: modelFor[agent] };
+    assert.throws(() => chats.command({ ...create, turnId: randomUUID(),
+      review: { mode: 'auto', reviewer: agent } }), /reviewer/);
+    for (const reviewer of CHAT_REVIEW_AGENTS) {
+      if (agent === reviewer) continue;
+      const choice: ChatReviewSelection = { reviewer, model: modelFor[reviewer], effort: reviewer === 'gemini' ? undefined : 'high' };
+      const chat = chats.command({ ...create, turnId: randomUUID(), review: { mode: 'auto', ...choice } });
+      const emit = calls.at(-1)!.emit;
+      if (agent !== 'claude-code') emit({ type: 'session', id: randomUUID() });
+      emit({ type: 'edited', itemId: 'tool', paths: ['a.ts'], changes: [{ path: 'a.ts', kind: 'update', diff: SAMPLE_DIFF }] });
+      emit({ type: 'end' });
+      await reviews.drain();
+      assert.deepEqual(runs.at(-1), choice);
+      const { preference, reviews: records } = reviews.listForChat(chat.id);
+      for (const row of [preference, records[0]!]) {
+        assert.equal(row.reviewer, choice.reviewer);
+        assert.equal(row.model, choice.model);
+        assert.equal(row.effort, choice.effort);
+      }
+      assert.equal(records[0]?.status, 'completed');
+      assert.throws(() => reviews.setPreference(chat.id, { mode: 'auto', reviewer, effort: 'bogus' }), /effort/);
+      assert.throws(() => reviews.setPreference(chat.id, { mode: 'auto', reviewer: 'gemini', effort: 'high' }), /effort/);
+    }
+  }
+  assert.equal(runs.length, 9);
+});
+
+test('switching reviewers revokes pending capture and never forwards the old patches', async t => {
+  const seen: ChatAgent[] = [];
+  const runners: ChatReviewerRunner[] = CHAT_REVIEW_AGENTS.map(reviewer => ({
+    reviewer, defaultModel: '', available: true,
+    async run() {
+      seen.push(reviewer);
+      return { rawOutput: { findings: [] }, model: '', durationMs: 1, costUsd: null };
+    },
+  }));
+  const { dir, calls, chats, reviews, cleanup } = makeEnv(runners);
+  t.after(cleanup);
+  const chat = chats.command({ action: 'create', agent: 'antigravity', cwd: dir, text: 'edit', model: '',
+    turnId: randomUUID(), review: { mode: 'auto', reviewer: 'codex', effort: 'high' } });
+  const edit = () => calls.at(-1)!.emit({ type: 'edited', itemId: 'tool', paths: ['a.ts'],
+    changes: [{ path: 'a.ts', kind: 'update', diff: SAMPLE_DIFF }] });
+  calls[0]!.emit({ type: 'session', id: randomUUID() });
+  edit();
+  const changed = reviews.setPreference(chat.id, { mode: 'auto', reviewer: 'gemini' });
+  assert.equal(changed.effort, undefined);
+  calls[0]!.emit({ type: 'end' });
+  await reviews.drain();
+  assert.deepEqual(seen, []);
+  chats.command({ action: 'send', id: chat.id, previous: chat.turnId, text: 'edit again', turnId: randomUUID() });
+  edit();
+  calls[1]!.emit({ type: 'end' });
+  await reviews.drain();
+  assert.deepEqual(seen, ['gemini']);
 });

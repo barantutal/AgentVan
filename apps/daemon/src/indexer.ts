@@ -113,6 +113,9 @@ export class Indexer {
 
   private async process(file: string): Promise<void> {
     const sessionId = this.adapter.sessionIdFromTranscript(file);
+    // Internal ACP review prompts can contain raw patches. Never index their transcripts.
+    const acp = this.adapter.kind === 'antigravity' || this.adapter.kind === 'gemini';
+    if (acp && this.store.isReviewSession(sessionId)) return;
     const stat = await fs.promises.stat(file);
     const row = this.store.getSession(sessionId);
 
@@ -140,7 +143,8 @@ export class Indexer {
         for (const item of this.adapter.foldLine(summary, line)) items.push(item);
       });
     }
-    if (next === offset) return;
+    // Registration may have completed while the provider's first frame was being read.
+    if (next === offset || (acp && this.store.isReviewSession(sessionId))) return;
     summary.usageIndexed = true;
     // Keep an unchanged file's search index intact during the usage upgrade.
     if (!upgrade || next !== row?.transcriptOffset) {

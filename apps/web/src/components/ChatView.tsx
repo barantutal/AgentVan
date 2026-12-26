@@ -1,4 +1,4 @@
-import { codexAgentsEnabled, continuationPrompt, nativeChatCommand, phoneChatRestriction, searchTerms, type AgentModelChoice, type ChatReviewFinding, type ChatReviewMode, type ChatReviewRecord, type ChatReviewsResponse, type ChatSlashCommand, type ChatSubagentTranscript, type ChatToolProfile, type ReplyImageRef, type SessionChatPreview, type ChatAgent, type ChatAnswer, type ChatCommand, type ChatPermission, type ChatFrame, type ChatRequest, type ChatSummary, type ChatTurn } from '@agentvan/shared';
+import { type ProjectReviewScope, defaultReviewer, type ChatReviewSelection, type ChatReviewerConfig, codexAgentsEnabled, continuationPrompt, nativeChatCommand, phoneChatRestriction, searchTerms, type AgentModelChoice, type ChatReviewFinding, type ChatReviewMode, type ChatReviewRecord, type ChatReviewsResponse, type ChatSlashCommand, type ChatSubagentTranscript, type ChatToolProfile, type ReplyImageRef, type SessionChatPreview, type ChatAgent, type ChatAnswer, type ChatCommand, type ChatPermission, type ChatFrame, type ChatRequest, type ChatSummary, type ChatTurn } from '@agentvan/shared';
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useStore as useComposer } from 'zustand';
 import { desktopComposer, questionDraftsFor, pruneQuestions } from '../desktopDrafts.ts';
@@ -35,7 +35,7 @@ import {
 } from '../chatExternalFiles.ts';
 import { ChatReviewCard } from './ChatReviewCard.tsx';
 import { SecondOpinionControl } from './SecondOpinionControl.tsx';
-import { appendFindingsToDraft, expireReviewExcerpts, hasActiveReviews } from '../chatReview.ts';
+import { projectDisclosure, appendFindingsToDraft, expireReviewExcerpts, hasActiveReviews } from '../chatReview.ts';
 import { ChatSubagentBar, SubagentContextView } from './ChatSubagents.tsx';
 import { ChatScroller } from './ChatScroller.tsx';
 import { ChatPanel, ChatShell, type ChatTab } from './ChatWorkspace.tsx';
@@ -620,31 +620,24 @@ export function ChatView({
   const message = origin && !fork ? [summary.trim(), text.trim()].filter(Boolean).join('\n\n') : text;
   const available = (kind: ChatAgent) => !(origin && kind === 'gemini') && (installed?.includes(kind) ?? kind === 'claude-code');
   const models = useAgentModels(agent, !id || !!chat);
-  const claudeReviewModels = useAgentModels('claude-code', agent === 'codex');
-  const [reviewConfig, setReviewConfig] = useState<{ available: boolean; unavailableReason?: string; defaultModel: string }>();
-  const [reviewData, setReviewData] = useState<ChatReviewsResponse>();
+  const [reviewConfig, setReviewConfig] = useState<ChatReviewerConfig[]>([]);
+  const [loadedReviews, setReviewData] = useState<ChatReviewsResponse>();
+  const reviewData = loadedReviews?.preference.chatId === id ? loadedReviews : undefined;
   const [reviewBusy, setReviewBusy] = useState(false);
-  const [draftReviewMode, setDraftReviewMode] = useState<ChatReviewMode>('off');
-  const [draftReviewModel, setDraftReviewModel] = useState<string>('sonnet');
-  const [nextTurnReview, setNextTurnReview] = useState(false);
-  const [nextTurnReviewModel, setNextTurnReviewModel] = useState<string>('');
+  const [localReview, setLocalReview] = useState<{ mode: ChatReviewMode; selection: ChatReviewSelection }>();
 
   useEffect(() => {
-    setNextTurnReview(false);
-    setNextTurnReviewModel('');
-    if (!id) setReviewData(undefined);
-  }, [id]);
+    setLocalReview(undefined);
+  }, [id, agent]);
 
   useEffect(() => {
-    if (agent !== 'codex') return;
+    if (id || isGemini) return;
     let live = true;
     void api.chatReviewConfig().then(cfg => {
-      if (!live) return;
-      setReviewConfig(cfg);
-      setDraftReviewModel(prev => prev || cfg.defaultModel);
+      if (live) setReviewConfig(cfg.reviewers ?? []);
     }).catch(() => {});
     return () => { live = false; };
-  }, [agent]);
+  }, [id, isGemini]);
 
   const reviewRequest = useRef(0);
   const refreshReviews = useCallback(async (chatId: string) => {
@@ -658,12 +651,12 @@ export function ChatView({
   }, []);
 
   useEffect(() => {
-    if (!id || chat?.agent !== 'codex') return;
+    if (!id || !chat || chat.agent === 'gemini') return;
     void refreshReviews(id);
   }, [id, chat?.agent, chat?.turnId, chat?.status, refreshReviews]);
 
   useEffect(() => {
-    if (!id || chat?.agent !== 'codex') return;
+    if (!id || !chat || chat.agent === 'gemini') return;
     const onFocus = () => { if (!document.hidden) void refreshReviews(id); };
     window.addEventListener('focus', onFocus);
     document.addEventListener('visibilitychange', onFocus);
@@ -688,7 +681,7 @@ export function ChatView({
   }, [reviewData]);
 
   useEffect(() => {
-    if (!id || chat?.agent !== 'codex' || !reviewsActive) return;
+    if (!id || !chat || chat.agent === 'gemini' || !reviewsActive) return;
     const timer = window.setInterval(() => {
       if (!document.hidden) void refreshReviews(id);
     }, 1500);
@@ -696,71 +689,78 @@ export function ChatView({
   }, [id, chat?.agent, reviewsActive, refreshReviews]);
 
   const reviewByTurn = useMemo(() => {
-    const map = new Map<string, ChatReviewRecord>();
+    const map = new Map<string, ChatReviewRecord[]>();
     if (reviewData?.reviews) {
-      for (const r of reviewData.reviews) map.set(r.turnId, r);
+      for (const r of reviewData.reviews) {
+        const list = map.get(r.turnId) ?? [];
+        list.push(r);
+        map.set(r.turnId, list);
+      }
     }
     return map;
   }, [reviewData]);
 
-  const reviewAvailable = id ? (reviewData?.available ?? reviewConfig?.available ?? false) : (reviewConfig?.available ?? false);
-  const reviewUnavailableReason = id ? (reviewData?.unavailableReason ?? reviewConfig?.unavailableReason) : reviewConfig?.unavailableReason;
-  const effectiveReviewMode: ChatReviewMode = id
-    ? (reviewData?.preference.mode === 'auto' ? 'auto' : nextTurnReview ? 'next-turn' : 'off')
-    : draftReviewMode;
-  const effectiveReviewModel = id
-    ? ((effectiveReviewMode !== 'auto' && nextTurnReviewModel) || reviewData?.preference.model || reviewConfig?.defaultModel || 'sonnet')
-    : (draftReviewModel || reviewConfig?.defaultModel || 'sonnet');
+  const reviewers = (reviewData?.reviewers ?? reviewConfig).filter(r => r.reviewer !== agent);
+  const fallback = reviewers.find(r => r.reviewer === defaultReviewer(agent) && r.available)
+    ?? reviewers.find(r => r.available) ?? reviewers[0];
+  const autoReview = reviewData?.preference.mode === 'auto';
+  const effectiveReviewMode = autoReview ? 'auto' : localReview?.mode ?? 'off';
+  const savedReview = reviewData?.preference;
+  const reviewSelection = (!autoReview && localReview?.selection) || (savedReview?.updatedAt && savedReview) || {
+    reviewer: fallback?.reviewer ?? defaultReviewer(agent), model: fallback?.defaultModel ?? '',
+  };
 
-  async function handleSelectReviewMode(nextMode: ChatReviewMode) {
+  async function saveReview(mode: ChatReviewMode, selection: ChatReviewSelection) {
     if (!id) {
-      setDraftReviewMode(nextMode);
+      setLocalReview({ mode, selection });
       return;
     }
     setReviewBusy(true);
     setError('');
     try {
-      if (nextMode === 'off') {
-        setNextTurnReview(false);
-        // A one-shot review has no job row until the author turn finishes.
-        // Always revoke on the daemon, even when this tab sees no active jobs.
-        await api.setChatReviewPreference(id, { mode: 'off' });
-        await refreshReviews(id);
-      } else if (nextMode === 'next-turn') {
-        if (reviewData?.preference.mode === 'auto') {
-          await api.setChatReviewPreference(id, { mode: 'off', model: effectiveReviewModel });
-          await refreshReviews(id);
-        }
-        setNextTurnReview(true);
-      } else {
-        setNextTurnReview(false);
-        await api.setChatReviewPreference(id, { mode: 'auto', model: effectiveReviewModel });
-        await refreshReviews(id);
+      if (mode !== 'next-turn' || autoReview) {
+        const sameReviewer = reviewData?.preference.reviewer === selection.reviewer;
+        const saved = await api.setChatReviewPreference(id, {
+          ...selection,
+          expectedUpdatedAt: savedReview?.updatedAt ?? null,
+          effort: selection.effort ?? '',
+          mode: mode !== 'auto' ? 'off' : autoReview && sameReviewer ? 'update-model' : 'auto',
+        });
+        ++reviewRequest.current;
+        setReviewData(prev => prev?.preference.chatId === id ? { ...prev, preference: saved } : prev);
+        void refreshReviews(id);
       }
+      setLocalReview(mode === 'next-turn' ? { mode, selection } : undefined);
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Could not update second opinion setting.');
+      void refreshReviews(id);
     } finally {
       setReviewBusy(false);
     }
   }
 
-  async function handleSelectReviewModel(model: string) {
-    if (!id) {
-      setDraftReviewModel(model);
-      return;
+  async function reviewNow(scope: ProjectReviewScope, choice: ChatReviewSelection) {
+    if (!chat || !id || reviewBusy) return;
+    setError('');
+    setReviewBusy(true);
+    try {
+      const result = await api.startManualReview(id, {
+        ...choice, scope, turnId: chat.turnId, requestId: crypto.randomUUID(),
+      });
+      ++reviewRequest.current;
+      setReviewData(prev => prev?.preference.chatId === id && !prev.reviews.some(r => r.id === result.id)
+        ? { ...prev, reviews: [...prev.reviews, result] } : prev);
+      void refreshReviews(id);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Could not start review.');
+    } finally {
+      setReviewBusy(false);
     }
-    if (reviewData?.preference.mode === 'auto') {
-      setReviewBusy(true);
-      try {
-        await api.setChatReviewPreference(id, { mode: 'update-model', model });
-      } catch (e) {
-        setError(e instanceof Error ? e.message : 'Could not update reviewer model.');
-      } finally {
-        await refreshReviews(id);
-        setReviewBusy(false);
-      }
-    } else {
-      setNextTurnReviewModel(model);
+  }
+
+  function reviewTree({ reviewer, model, effort }: ChatReviewRecord) {
+    if (window.confirm(projectDisclosure(reviewer, 'working-tree') + '\n\nReview the current working tree now?')) {
+      void reviewNow('working-tree', { reviewer, model, effort });
     }
   }
 
@@ -847,7 +847,7 @@ export function ChatView({
   const steerable = data?.canSteer && !nativeChatCommand(agent, text) &&
     (!pending || (pending.tool === 'AskUserQuestion' && pending.blocking === false));
   const ready = !!(id || override || isGemini || project.data) && available(agent) && !missingSession && !disabled && !running && !locked && !!(id || cwd.trim()) && !incompatibleUploads;
-  const canSend = (input: string) => ready && (!isGemini || !draft.hasFiles) && (!!input.trim() || draft.hasFiles) && input.length <= 64000;
+  const canSend = (input: string) => ready && !reviewBusy && (!isGemini || !draft.hasFiles) && (!!input.trim() || draft.hasFiles) && input.length <= 64000;
   const failedGeminiPrompt = chat?.agent === 'gemini' && chat.status === 'error'
     ? (() => {
         const lastTurn = data?.turns.at(-1);
@@ -1116,8 +1116,7 @@ export function ChatView({
         setMode(undefined);
         setTools(undefined);
         setModelOverride(undefined);
-        setNextTurnReview(false);
-        setDraftReviewMode('off');
+        if (cmd.review || cmd.action === 'create') setLocalReview(undefined);
         const active = useStore.getState().active;
         if (cmd.action === 'create' && active === pane && active?.kind === 'chat' && !active.id && active.sourceId === origin?.session.id) open(response.id);
         else input.current?.focus();
@@ -1200,10 +1199,8 @@ export function ChatView({
       }
 
       const isSlash = Boolean(nativeChatCommand(agent, content));
-      const reviewIntent = agent === 'codex' && !isSlash
-        ? (!chat
-          ? (draftReviewMode !== 'off' ? { mode: draftReviewMode, reviewer: 'claude-code' as const, model: effectiveReviewModel } : undefined)
-          : (nextTurnReview ? { mode: 'next-turn' as const, reviewer: 'claude-code' as const, model: effectiveReviewModel } : undefined))
+      const reviewIntent = !isGemini && !isSlash && localReview && localReview.mode !== 'off' && !autoReview
+        ? { ...localReview.selection, mode: localReview.mode }
         : undefined;
       const prompt = {
         confirmFull: permission === 'full',
@@ -1438,16 +1435,18 @@ export function ChatView({
                       terms={highlightTerms}
                       targetItemId={chatFind.open ? undefined : activeFind?.itemId}
                     />
-                    {turnReview && (
+                    {turnReview?.map(record => (
                       <ChatReviewCard
-                        review={turnReview}
+                        key={record.id}
+                        review={record}
+                        onReviewTree={!running && online ? reviewTree : undefined}
                         isOlderTurn={index < data.turns.length - 1}
                         busy={reviewBusy}
                         onCancel={r => void handleCancelReview(r)}
                         onDismiss={(r, fid, d) => void handleDismissFinding(r, fid, d)}
                         onAddToDraft={handleAddFindingsToDraft}
                       />
-                    )}
+                    ))}
                   </div>
                 );
               })}
@@ -1811,17 +1810,17 @@ export function ChatView({
           <div className="mt-1.5 flex flex-wrap items-center justify-between gap-1">
             <CheckoutPicker cwd={activeCwd} checkouts={checkouts} change={id || origin ? undefined : setCwd} browse={() => void pick()} disabled={locked} />
             <div className="ml-auto flex shrink-0 items-center">
-              {agent === 'codex' && (
+              {!isGemini && (
                 <SecondOpinionControl
+                  key={id + agent + (savedReview?.updatedAt ?? '')}
+                  author={agent}
                   mode={effectiveReviewMode}
-                  model={effectiveReviewModel}
-                  available={reviewAvailable}
-                  unavailableReason={reviewUnavailableReason}
-                  claudeModels={claudeReviewModels}
-                  disabled={locked || reviewBusy || (!!id && !online)}
+                  selection={reviewSelection}
+                  onReviewNow={chat && !running ? reviewNow : undefined}
+                  reviewers={reviewers}
+                  disabled={locked || reviewBusy || (!!id && (!online || !reviewData))}
                   onOpen={() => { if (id) void refreshReviews(id); }}
-                  onSelectMode={m => void handleSelectReviewMode(m)}
-                  onSelectModel={m => void handleSelectReviewModel(m)}
+                  onSave={(mode, choice) => void saveReview(mode, choice)}
                 />
               )}
               {!isGemini && <ChatTools ref={toolsSelect} agent={agent} value={toolProfile} readOnly={permission === 'deny-edits'}

@@ -540,3 +540,21 @@ rl.on('line', line => {
   });
   assert.match(endEvent.error!, /external file attachments in restricted mode/i);
 });
+
+test('only successful, matched Claude edits and writes supply review patches', () => {
+  const events: ChatEvent[] = [];
+  const rpc = claudeProtocol({ id: 'chat', cwd: '/project' }, 'edit', () => {}, e => events.push(e));
+  rpc.start();
+  for (const [id, name, input] of [
+    ['edit', 'Edit', { file_path: 'a.ts', old_string: 'old', new_string: 'new' }],
+    ['write', 'Write', { file_path: 'b.ts', content: 'created' }],
+    ['failed', 'Write', { file_path: 'c.ts', content: 'failed' }],
+  ] as const) {
+    rpc.receive({ type: 'assistant', message: { content: [{ type: 'tool_use', id, name, input }] } });
+    rpc.receive({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: id, is_error: id === 'failed' }] } });
+  }
+  assert.deepEqual(events.filter(e => e.type === 'edited'), [
+    { type: 'edited', itemId: 'edit', paths: ['a.ts'], changes: [{ path: 'a.ts', kind: 'update', diff: '@@\n-old\n+new' }] },
+    { type: 'edited', itemId: 'write', paths: ['b.ts'], changes: [{ path: 'b.ts', kind: 'add', diff: 'created' }] },
+  ]);
+});

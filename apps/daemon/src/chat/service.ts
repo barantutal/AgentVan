@@ -27,7 +27,8 @@ import { buildHandoffPackage, handoffPrompt, machinePrompt, workspaceStatus, typ
 import { prepareAttachments, AttachmentError, type ChatImage } from './attachments.ts';
 import { ChatUploads, formatClaimedUploadsPrompt, UploadError, type ClaimedUploads, type UploadTarget } from './uploads.ts';
 import type { ReplyImageService } from './replyImages.ts';
-import { ReviewEvidenceCollector, type FrozenReviewEvidence, type ReviewEvidenceResult } from './reviewEvidence.ts';
+import { reviewOptionError } from './reviewOptions.ts';
+import { ReviewEvidenceCollector, type ReviewEvidenceResult } from './reviewEvidence.ts';
 import { expandHome } from '../util.ts';
 
 export class ChatError extends Error {}
@@ -125,7 +126,7 @@ export interface ChatReviewHooks {
   /** Reserve the review record before publishing the final turn. Returns a jobId when dispatch should follow. */
   beforePublishSuccess?(chat: ChatSummary, turnId: string, result: ReviewEvidenceResult): string | undefined;
   /** Dispatch an already-reserved review after the final turn is published (never awaited). */
-  afterPublishSuccess?(jobId: string, evidence: FrozenReviewEvidence): void;
+  afterPublishSuccess?(jobId: string): void;
   /** Notify when a turn ends without succeeding (error, stop, etc.). */
   onTurnAborted?(chat: ChatSummary, turnId: string): void;
 }
@@ -790,14 +791,12 @@ export class ChatService {
     const next = !error && !stopped && live.chat.sessionId && queued?.[0];
     if (next) delete live.turn.queued;
     let reviewJobId: string | undefined;
-    let frozenEvidence: FrozenReviewEvidence | undefined;
     if (live.reviewCollector) {
       if (!error && !stopped) {
         const result = live.reviewCollector.freeze();
         live.reviewCollector = undefined;
         try {
           reviewJobId = this.reviewHooks?.beforePublishSuccess?.(live.chat, live.turn.id, result);
-          if (result.ok) frozenEvidence = result.evidence;
         } catch {
           // A review storage error must never fail the author turn.
         }
@@ -806,9 +805,9 @@ export class ChatService {
       }
     }
     this.publish(live, error ? 'error' : stopped ? 'stopped' : 'ready');
-    if (reviewJobId && frozenEvidence) {
+    if (reviewJobId) {
       try {
-        this.reviewHooks?.afterPublishSuccess?.(reviewJobId, frozenEvidence);
+        this.reviewHooks?.afterPublishSuccess?.(reviewJobId);
       } catch {
         // Never fail the author turn after publish.
       }
@@ -1618,15 +1617,8 @@ export class ChatService {
       if (typeof cmd.review !== 'object' || cmd.review === null || (cmd.review.mode !== 'next-turn' && cmd.review.mode !== 'auto')) {
         throw new ChatError('Invalid review option.');
       }
-      if (agent !== 'codex') {
-        throw new ChatError('Second opinion review is currently supported only in Codex Chat.');
-      }
-      if (cmd.review.reviewer !== undefined && cmd.review.reviewer !== 'claude-code') {
-        throw new ChatError('Unsupported reviewer agent.');
-      }
-      if (cmd.review.model !== undefined) {
-        validateModelOptions('claude-code', cmd.review.model, undefined, undefined);
-      }
+      const error = reviewOptionError(agent, cmd.review);
+      if (error) throw new ChatError(error);
     }
     if (cmd.permission && ['supervised', 'full'].includes(cmd.permission) && agent !== 'codex' && agent !== 'antigravity') {
       throw new ChatError('This mode requires Codex or Antigravity.');
