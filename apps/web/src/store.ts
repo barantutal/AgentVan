@@ -442,7 +442,15 @@ export const useStore = create<State>((set, get) => ({
     const state = get();
     const activeChat = state.active?.kind === 'chat' ? state.chats[state.active.id] : undefined;
     const activeTerm = state.active?.kind === 'terminal' ? state.terminals[state.active.id] : undefined;
-    const resolved = normalizeProjectKey(projectKey ?? activeChat?.checkoutRoot ?? activeChat?.cwd ?? activeTerm?.cwd ?? state.routesProject) || null;
+    const activeTermSession = activeTerm?.currentSessionId ? state.sessions[activeTerm.currentSessionId] : undefined;
+    const activeSession = state.active?.kind === 'session' ? state.sessions[state.active.id] : undefined;
+    const resolved = normalizeProjectKey(
+      projectKey
+      ?? activeChat?.repoRoot ?? activeChat?.checkoutRoot ?? activeChat?.cwd
+      ?? activeTermSession?.repoRoot ?? activeTermSession?.projectCwd ?? activeTerm?.cwd
+      ?? activeSession?.repoRoot ?? activeSession?.projectCwd ?? activeSession?.cwd
+      ?? state.routesProject,
+    ) || null;
     const projectModes = resolved ? writeProjectMode(state.projectModes, resolved, 'routes') : state.projectModes;
     if (state.active?.kind === 'chat') {
       set({
@@ -729,7 +737,9 @@ export const useStore = create<State>((set, get) => ({
     // The terminal left behind may have closed or belong to another view.
     const back = previousView !== 'terminals' && stash?.kind !== 'chat' && isCompatibleStash(stash, nextState) ? stash : null;
     const nextActive = back ?? first;
-    const nextProject = nextActive?.kind === 'terminal' ? state.terminals[nextActive.id]?.cwd : undefined;
+    const nextTerm = nextActive?.kind === 'terminal' ? state.terminals[nextActive.id] : undefined;
+    const nextTermSession = nextTerm?.currentSessionId ? state.sessions[nextTerm.currentSessionId] : undefined;
+    const nextProject = nextTerm ? (nextTermSession?.repoRoot ?? nextTermSession?.projectCwd ?? nextTerm.cwd) : undefined;
     const nextMode = nextProject ? resolveProjectMode(state.projectModes, nextProject, state.mode) : state.mode;
     set({ tabFilter: nextFilter, active: nextActive, stash: null, mode: nextMode, ...(nextProject && nextMode === 'routes' ? { routesProject: normalizeProjectKey(nextProject) } : {}) });
   },

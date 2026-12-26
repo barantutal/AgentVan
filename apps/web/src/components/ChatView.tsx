@@ -5,13 +5,13 @@ import { desktopComposer, questionDraftsFor, pruneQuestions } from '../desktopDr
 import { api, ApiError, wsUrl } from '../api.ts';
 import { activityLabel, chatStatusLabel, groupActivity, toolTitle } from '../chatActivity.ts';
 import { collectChatSubagents } from '../chatSubagents.ts';
-import { chatDefaults, chatToolProfile, needsNewChat, resolvedNewChatPermission, resolvedNewChatToolProfile, switchedPermission } from '../newSession.ts';
+import { chatDefaults, chatToolProfile, needsNewChat, projectPermissionKey, resolvedNewChatPermission, resolvedNewChatToolProfile, switchedPermission } from '../newSession.ts';
 import { agents, chatAgentLabel, chatEffort, effortChoices, effortLabel, useAgentModels } from '../chatModels.ts';
 import { EarlierMessages, OriginalSession, SourceEditor, type SessionDraft } from './SessionChat.tsx';
 import { chatCostUsd, formatContext, formatCost, IS_MAC, sessionTitle } from '../format.ts';
 import { contextStamp, newChatPane, type Find, useStore } from '../store.ts';
 import { CompactNotice, ContextNotice, useContextWeight } from './ContextNotice.tsx';
-import { AttachButton, CheckoutPicker, ChatTools, DraftFiles, PermissionPicker, useAttachments } from './ChatComposer.tsx';
+import { AttachButton, CheckoutPicker, ChatTools, DraftFiles, PermissionPicker, useAttachments, useChatCheckouts } from './ChatComposer.tsx';
 import { ChatSubagentBar, SubagentContextView } from './ChatSubagents.tsx';
 import { ChatPanel, ChatShell, type ChatTab } from './ChatWorkspace.tsx';
 import { FindBar, useConversationFind } from './FindBar.tsx';
@@ -539,8 +539,15 @@ export function ChatView({
   };
   const settings = useStore(s => s.settings);
   const supervisedCapable = agent === 'codex' || agent === 'antigravity';
-  const project = useProjectPermissions(chat?.cwd ?? cwd.trim(), agent);
-  const override = mode && mode.turnId === chat?.turnId && mode.key === project.key ? mode.value : undefined;
+  const activeCwd = chat?.cwd ?? cwd.trim();
+  const checkouts = useChatCheckouts(activeCwd);
+  const project = useProjectPermissions(activeCwd, agent);
+  // Only the validated preference scope may carry permission and tool overrides between checkouts.
+  const repoRoot = project.data?.defaultScopePath;
+  const projectDisplayCwd = repoRoot ?? (!project.data && !project.error ? checkouts.repoRoot : undefined) ?? cwd;
+  const permissionKey = projectPermissionKey(repoRoot ?? activeCwd, agent);
+  const matchesPermissionScope = (key: string) => key === permissionKey || key === project.key;
+  const override = mode && mode.turnId === chat?.turnId && matchesPermissionScope(mode.key) ? mode.value : undefined;
   const permission: ChatPermission = id
     ? (isGemini ? 'deny-edits' : (override ?? chat?.permission ?? 'ask'))
     : resolvedNewChatPermission(agent, settings, project.data, override);
@@ -549,7 +556,7 @@ export function ChatView({
     : agent === 'antigravity'
       ? chat?.antigravityProfile
       : chat?.claudeProfile;
-  const selectedTools = tools && tools.turnId === chat?.turnId && tools.key === project.key ? tools.value : savedTools;
+  const selectedTools = tools && tools.turnId === chat?.turnId && matchesPermissionScope(tools.key) ? tools.value : savedTools;
   const toolProfile = id
     ? chatToolProfile(false, permission, selectedTools)
     : resolvedNewChatToolProfile(agent, permission, settings, project.data, selectedTools);
@@ -642,9 +649,11 @@ export function ChatView({
       }
       const { selection } = checked;
       const trimmedCwd = cwd.trim();
+      let targetScope = repoRoot ?? trimmedCwd;
       if (selection.agent !== agent && trimmedCwd) {
         try {
-          await api.chatPreferences({ action: 'read', cwd: trimmedCwd, agent: selection.agent });
+          const targetPrefs = await api.chatPreferences({ action: 'read', cwd: trimmedCwd, agent: selection.agent });
+          targetScope = targetPrefs.defaultScopePath ?? trimmedCwd;
         } catch {
           setApplyError(formatApplyFailure('preferences_unavailable'));
           return;
@@ -657,7 +666,7 @@ export function ChatView({
         }
       }
 
-      const transition = computeSmartRouteApplyTransition(agent, selection, trimmedCwd);
+      const transition = computeSmartRouteApplyTransition(agent, selection, targetScope);
       if (transition.switchedAgent) {
         setLimits(undefined);
         setSelected(transition.agent);
@@ -757,8 +766,9 @@ export function ChatView({
     setPicking(true);
     setError('');
     try {
+      const start = projectDisplayCwd || undefined;
       const choose = window.agentvanDesktop?.pickDirectory;
-      const path = choose ? await choose(cwd || undefined) : (await api.pickDirectory(cwd || undefined)).path;
+      const path = choose ? await choose(start) : (await api.pickDirectory(start)).path;
       if (path) setCwd(path);
     } catch { setError('Could not open the folder picker. Enter a project path.'); }
     finally { setPicking(false); }
@@ -926,7 +936,7 @@ export function ChatView({
                 type="button"
                 aria-label="Live Routes"
                 title={`Live Routes (${IS_MAC ? '⌘⇧O' : 'Ctrl ⇧ O'})`}
-                onClick={() => useStore.getState().openRoutes(chat.checkoutRoot ?? chat.cwd)}
+                onClick={() => useStore.getState().openRoutes(chat.repoRoot ?? chat.checkoutRoot ?? chat.cwd)}
                 className="flex items-center gap-1.5 rounded-md p-2 hover:bg-hover"
               >
                 <Icon name="routes" size={15} />
@@ -1064,7 +1074,7 @@ export function ChatView({
               permission === 'deny-edits' ? `Choose a project. ${label} can read files but cannot edit them.` :
               `Choose a project. ${label} can read its files and will ask before editing.`}</p>
             <div className="mt-5">
-              <ProjectDirectory label="Project folder" cwd={cwd} change={path => { setError(''); setCwd(path); }}
+              <ProjectDirectory label="Project folder" cwd={projectDisplayCwd} change={path => { setError(''); setCwd(path); }}
                 browse={pick} picking={picking} disabled={locked} />
             </div>
           </div>
@@ -1281,7 +1291,7 @@ export function ChatView({
                   setLimits(undefined);
                   setSelected(kind);
                   setTools(undefined);
-                  setMode(switchedPermission(cwd, kind, override));
+                  setMode(switchedPermission(repoRoot ?? activeCwd, kind, override));
                   setChoice({ model: '', effort: '', fast: false });
                   setError('');
                 }}
@@ -1332,12 +1342,12 @@ export function ChatView({
             </div>
           </div>
           <div className="mt-1.5 flex flex-wrap items-center justify-between gap-1">
-            <CheckoutPicker cwd={chat?.cwd ?? cwd.trim()} change={id || origin ? undefined : setCwd} browse={() => void pick()} disabled={locked} />
+            <CheckoutPicker cwd={activeCwd} checkouts={checkouts} change={id || origin ? undefined : setCwd} browse={() => void pick()} disabled={locked} />
             <div className="ml-auto flex shrink-0 items-center">
               {!isGemini && <ChatTools ref={toolsSelect} agent={agent} value={toolProfile} readOnly={permission === 'deny-edits'}
-                change={value => setTools({ turnId: chat?.turnId, key: project.key, value })}
+                change={value => setTools({ turnId: chat?.turnId, key: permissionKey, value })}
                 disabled={locked || !!waiting} />}
-              <PermissionPicker ref={permissionSelect} supervisedCapable={supervisedCapable} planCapable={agent === 'claude-code'} readOnlyOnly={isGemini} value={permission} change={value => setMode({ turnId: chat?.turnId, value, key: project.key })}
+              <PermissionPicker ref={permissionSelect} supervisedCapable={supervisedCapable} planCapable={agent === 'claude-code'} readOnlyOnly={isGemini} value={permission} change={value => setMode({ turnId: chat?.turnId, value, key: permissionKey })}
                 disabled={locked || !!waiting} />
               {!isGemini && <ProjectPermissions key={project.key} project={project} disabled={locked || (!!id && !online)} />}
             </div>
