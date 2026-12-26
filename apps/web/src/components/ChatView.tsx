@@ -15,6 +15,7 @@ import { contextStamp, newChatPane, type Find, useStore } from '../store.ts';
 import { CompactNotice, ContextNotice, useContextWeight } from './ContextNotice.tsx';
 import {
   AttachButton,
+  InsertPathButton,
   CheckoutPicker,
   ChatTools,
   DraftFiles,
@@ -466,9 +467,11 @@ export function ChatView({
   const sendingRef = useRef(false);
   const chat = data?.chat;
   const agent: ChatAgent = chat?.agent ?? selected;
+  const input = useRef<HTMLTextAreaElement>(null);
+  const localPaths = !!window.agentvanDesktop?.pathForFile;
   const draft = useAttachments(setError, content, next => {
     composer.edit(content, next);
-  }, agent === 'claude-code' && !origin);
+  }, agent, agent === 'claude-code' && !origin, input);
   const { text, setText } = draft;
   useEffect(() => {
     setDismissedPath(undefined);
@@ -489,7 +492,6 @@ export function ChatView({
   const [dragging, setDragging] = useState(false);
   const scroller = useRef<HTMLDivElement>(null);
   const pinned = useRef(true);
-  const input = useRef<HTMLTextAreaElement>(null);
   const [tab, setTab] = useState<ChatTab>();
   const [handoffTarget, setHandoffTarget] = useState<ChatAgent>();
   const [dismissedLimitKey, setDismissedLimitKey] = useState<string>('');
@@ -829,8 +831,8 @@ export function ChatView({
   const largeUploadsSupported = supportsExternalUploads({ agent, isOrigin: Boolean(origin), text });
   const incompatibleUploads = draft.hasUploads && !largeUploadsSupported;
   const detectedPathHint = useMemo(
-    () => (largeUploadsSupported && !running ? detectExternalPathHint(text, activeCwd) : null),
-    [largeUploadsSupported, running, text, activeCwd],
+    () => (largeUploadsSupported && !running ? detectExternalPathHint(text, activeCwd, content.pathTokens) : null),
+    [largeUploadsSupported, running, text, activeCwd, content.pathTokens],
   );
   useEffect(() => {
     if (dismissedPath && detectedPathHint?.raw !== dismissedPath.raw) {
@@ -1632,16 +1634,12 @@ export function ChatView({
           </p>}
           <div className={'relative rounded-2xl border bg-bg p-3 shadow-sm transition-colors focus-within:border-accent/70 focus-within:ring-3 focus-within:ring-accent/10 @min-[900px]/chat:p-4 ' + (dragging ? 'border-accent' : 'border-border')}
             onDragOver={e => {
-              if (e.dataTransfer.types.includes('Files')) { e.preventDefault(); setDragging(!locked && !isGemini); }
+              if (e.dataTransfer.types.includes('Files')) { e.preventDefault(); setDragging(!locked && (!isGemini || localPaths)); }
             }}
             onDragLeave={e => { if (!e.currentTarget.contains(e.relatedTarget as Node)) setDragging(false); }}
             onDrop={e => {
               e.preventDefault();
               setDragging(false);
-              if (isGemini) {
-                setError('Attachments are not supported in Gemini Chat yet.');
-                return;
-              }
               if (!locked) {
                 shortcuts.reset();
                 void draft.add(e.dataTransfer);
@@ -1649,7 +1647,9 @@ export function ChatView({
               }
             }}>
             {dragging && <div className="pointer-events-none absolute inset-0 z-10 grid place-items-center rounded-2xl bg-panel/95 text-sm text-accent">
-              {window.agentvanDesktop?.pathForFile ? 'Drop files to attach or folders to insert their paths' : 'Drop files to attach'}
+              {!localPaths ? 'Drop images or text files to attach' : isGemini
+                ? 'Drop PDFs or folders to insert their paths'
+                : 'Drop PDFs or folders to insert paths · Images and text attach as files'}
             </div>}
             <input
               hidden
@@ -1713,6 +1713,9 @@ export function ChatView({
                 }}
               />
             )}
+            {!!content.pathTokens?.length && <p role="status" className="mb-2 text-xs text-muted">
+              Sending shares the full file path in chat. The agent may need permission to read the file.
+            </p>}
             <DraftFiles draft={draft} disabled={locked} />
             {isGemini && draft.files.length > 0 && (
               <p role="alert" className="mb-2 text-xs text-attention">
@@ -1726,10 +1729,6 @@ export function ChatView({
               onPaste={e => {
                 if (!e.clipboardData.files.length) return;
                 e.preventDefault();
-                if (isGemini) {
-                  setError('Attachments are not supported in Gemini Chat yet.');
-                  return;
-                }
                 if (!locked) {
                   shortcuts.reset();
                   void draft.add(e.clipboardData);
@@ -1746,6 +1745,7 @@ export function ChatView({
               }} />
             <div className="flex items-center gap-1.5">
               {!isGemini && <AttachButton draft={draft} disabled={locked} allowLargeText={largeUploadsSupported} />}
+              {localPaths && <InsertPathButton draft={draft} disabled={locked} />}
               {!id ? <ModelPicker triggerRef={modelTrigger} agent={agent} models={models} value={activeChoice} change={setChoice} disabled={modelDisabled}
                 available={available} missing={kind => kind !== 'claude-code' && !installed ? '(restart required)' : '(not installed)'}
                 selectAgent={kind => {

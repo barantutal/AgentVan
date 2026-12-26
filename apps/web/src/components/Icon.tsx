@@ -4,6 +4,7 @@ import type { ReactNode } from 'react';
 export type IconName =
   | 'machines'
   | 'paperclip'
+  | 'link'
   | 'bolt'
   | 'branch'
   | 'shield'
@@ -50,6 +51,7 @@ export type IconName =
   | 'external';
 
 const ICON_PATHS: Record<IconName, ReactNode> = {
+  link: <path d="M10 13a5 5 0 0 0 7.5.5l3-3a5 5 0 0 0-7-7L12 5M14 11a5 5 0 0 0-7.5-.5l-3 3a5 5 0 0 0 7 7L12 19" />,
   archive: <><rect x="3" y="4" width="18" height="4" rx="1" /><path d="M5 8v11a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V8M10 12h4" /></>,
   restore: <path d="M3 11a9 9 0 1 1 2.6 7.4M3 5v6h6M12 7v5l3 2" />,
   bolt: <path d="M13 2 4 14h7l-1 8 9-12h-7z" />,

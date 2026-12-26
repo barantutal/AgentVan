@@ -1,4 +1,4 @@
-import { type Ref, useEffect, useRef, useState } from 'react';
+import { type Ref, type RefObject, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import {
   CHAT_FILE_LIMIT, type ChatAgent, type ChatCheckout, type ChatPermission, type ChatToolProfile,
 } from '@agentvan/shared';
@@ -7,13 +7,13 @@ import type { ChatDraft } from '../chatDrafts.ts';
 import {
   formatAttachmentSize,
   isPathMismatch,
+  prepareComposerFiles,
   replacePathWithAttachmentLabel,
   validateAndPartitionChatFiles,
   type ExternalPathHint,
   type StagedDraftUpload,
   type UploadProgress,
 } from '../chatExternalFiles.ts';
-import { chatDrop } from '../chatTools.ts';
 import { api } from '../api.ts';
 import { Icon } from './Icon.tsx';
 
@@ -24,7 +24,8 @@ export interface PendingNameMismatch {
   prepared: { inline: DraftFile[]; uploads: StagedDraftUpload[] };
 }
 
-export function useAttachments(setError: (message: string) => void, content: ChatDraft, setDraft: (next: ChatDraft) => void, allowLargeText: boolean) {
+export function useAttachments(setError: (message: string) => void, content: ChatDraft, setDraft: (next: ChatDraft) => void,
+  agent: ChatAgent, allowLargeText: boolean, input: RefObject<HTMLTextAreaElement | null>) {
   const draft = { ...content, setDraft, setText: (text: string) => setDraft({ ...content, text }) };
   const { files, uploads = [] } = draft;
   const setFiles = (files: DraftFile[]) => setDraft({ ...content, files });
@@ -34,24 +35,37 @@ export function useAttachments(setError: (message: string) => void, content: Cha
   const hintPicker = useRef<HTMLInputElement>(null);
   const totalCount = files.length + uploads.length;
 
-  async function add(source: FileList | DataTransfer) {
-    if (reading) return;
+  const pending = useRef<symbol | null>(null);
+  useLayoutEffect(() => {
+    setReading(false);
+    return () => { pending.current = null; };
+  }, [agent]);
+
+  async function add(source: FileList | DataTransfer, pathsOnly = false) {
+    if (reading || pending.current) return;
+    const request = pending.current = Symbol();
     setReading(true);
     setError('');
     try {
-      const incoming = 'items' in source
-        ? chatDrop(source, draft.text, window.agentvanDesktop?.pathForFile)
-        : { text: draft.text, files: Array.from(source) };
-      if (incoming.files.length) {
-        const added = await validateAndPartitionChatFiles(files, uploads, incoming.files, { allowLargeText });
-        draft.setDraft({
-          text: incoming.text,
-          files: [...files, ...added.inline],
-          uploads: [...uploads, ...added.uploads],
-        });
-      } else if (incoming.text !== draft.text) draft.setText(incoming.text);
-    } catch (e) { setError(e instanceof Error ? e.message : 'Could not read the selected file.'); }
-    finally { setReading(false); }
+      const { next, caret } = await prepareComposerFiles(content, source, {
+        agent, pathsOnly, allowLargeText, pathForFile: window.agentvanDesktop?.pathForFile,
+        selectionStart: input.current?.selectionStart, selectionEnd: input.current?.selectionEnd,
+      });
+      if (pending.current !== request) return;
+      draft.setDraft(next);
+      if (caret !== undefined) requestAnimationFrame(() => {
+        if (input.current?.value !== next.text) return;
+        input.current.focus();
+        input.current.setSelectionRange(caret, caret);
+      });
+    } catch (e) {
+      if (pending.current === request) setError(e instanceof Error ? e.message : 'Could not read the selected file.');
+    } finally {
+      if (pending.current === request) {
+        pending.current = null;
+        setReading(false);
+      }
+    }
   }
 
   async function pickForHint(file: File, hint: ExternalPathHint): Promise<{ mismatch?: PendingNameMismatch; attached?: boolean }> {
@@ -71,6 +85,7 @@ export function useAttachments(setError: (message: string) => void, content: Cha
         };
       }
       draft.setDraft({
+        ...content,
         text: replacePathWithAttachmentLabel(draft.text, hint, file.name),
         files: [...files, ...prepared.inline],
         uploads: [...uploads, ...prepared.uploads],
@@ -86,6 +101,7 @@ export function useAttachments(setError: (message: string) => void, content: Cha
 
   function confirmMismatch(pending: PendingNameMismatch) {
     draft.setDraft({
+      ...content,
       text: replacePathWithAttachmentLabel(draft.text, pending.hint, pending.selectedName),
       files: [...files, ...pending.prepared.inline],
       uploads: [...uploads, ...pending.prepared.uploads],
@@ -113,6 +129,22 @@ export function useAttachments(setError: (message: string) => void, content: Cha
 }
 
 type Files = { draft: ReturnType<typeof useAttachments>; disabled: boolean; allowLargeText?: boolean };
+
+export function InsertPathButton({ draft, disabled }: Files) {
+  const picker = useRef<HTMLInputElement>(null);
+  return <>
+    <input hidden ref={picker} multiple type="file" disabled={disabled}
+      onChange={e => {
+        if (e.currentTarget.files?.length) void draft.add(e.currentTarget.files, true);
+        e.currentTarget.value = '';
+      }} />
+    <button type="button" aria-label="Insert file path" title="Insert file path · Shares the path as text without uploading a copy"
+      className="flex size-8 shrink-0 items-center justify-center rounded-lg text-muted hover:bg-raised hover:text-text disabled:opacity-40"
+      disabled={disabled} onClick={() => picker.current?.click()}>
+      <Icon name="link" size={17} />
+    </button>
+  </>;
+}
 
 export function AttachButton({ draft, disabled, allowLargeText }: Files) {
   const title = allowLargeText

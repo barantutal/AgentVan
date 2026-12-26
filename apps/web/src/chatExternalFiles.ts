@@ -9,6 +9,24 @@ import {
   type ChatUploadResponse,
 } from '@agentvan/shared';
 import type { DraftFile } from './components/AnswerFiles.tsx';
+import type { ChatDraft } from './chatDrafts.ts';
+import { chatDrop, isPdf, type ComposerFileOptions } from './chatTools.ts';
+
+// Resolve every path before reading any attachments. Commit the entire selection together.
+export async function prepareComposerFiles(draft: ChatDraft, source: DataTransfer | FileList,
+  options: ComposerFileOptions & { allowLargeText: boolean; pathForFile?: (file: File) => string }) {
+  const incoming = chatDrop(source, draft.text, options.pathForFile, options);
+  const next = { ...draft, text: incoming.text };
+  if (incoming.pathTokens?.length) {
+    next.pathTokens = [...new Set([...(draft.pathTokens ?? []), ...incoming.pathTokens])];
+  }
+  if (incoming.files.length) {
+    const added = await validateAndPartitionChatFiles(draft.files, draft.uploads ?? [], incoming.files, options);
+    next.files = [...draft.files, ...added.inline];
+    next.uploads = [...(draft.uploads ?? []), ...added.uploads];
+  }
+  return { next, caret: incoming.caret };
+}
 
 export interface StagedDraftUpload {
   name: string;
@@ -136,11 +154,12 @@ export async function validateAndPartitionChatFiles(
   const addedUploads: StagedDraftUpload[] = [];
 
   for (const file of incoming) {
+    if (isPdf(file)) throw new Error('PDFs can be shared as paths. Drop the PDF into desktop Chat or paste its full path.');
     if (!file.name || !file.name.trim() || file.name.length > 255 || /[\x00-\x1f/\\\x7f]/.test(file.name)) {
       throw new Error('Invalid file name.');
     }
     if (!file.size) {
-      throw new Error('Empty files cannot be attached.');
+      throw new Error('Empty files cannot be attached. Remove ' + file.name + ' and try again.');
     }
     const maxAllowed = opts.allowLargeText ? CHAT_UPLOAD_FILE_LIMIT : CHAT_BYTE_LIMIT;
     if (file.size > maxAllowed) {
@@ -174,7 +193,11 @@ export async function validateAndPartitionChatFiles(
     if (combinedBytes + bytes.length > (opts.allowLargeText ? CHAT_UPLOAD_COMBINED_LIMIT : CHAT_BYTE_LIMIT)) {
       throw new Error(opts.allowLargeText ? 'Attachments exceed 20 MiB.' : 'Attachments exceed 4 MiB.');
     }
-    validateUtf8Bytes(bytes);
+    try { validateUtf8Bytes(bytes); }
+    catch (error) {
+      if (error instanceof Error) throw new Error(file.name + ' · ' + error.message);
+      throw error;
+    }
 
     const fitsInline =
       inlineTextBytes + bytes.length <= CHAT_TEXT_LIMIT &&
@@ -234,7 +257,7 @@ function isLikelyFileCandidate(displayPath: string): boolean {
   if (!displayPath || /[\/\\]$/.test(displayPath)) return false;
   if (/^\/\//.test(displayPath)) return false;
   const base = extractBaseName(displayPath);
-  if (!base || base === '.' || base === '..') return false;
+  if (!base || base === '.' || base === '..' || /\.pdf$/i.test(base)) return false;
   // Require at least two segments for POSIX root paths to avoid matching slash commands or short tokens.
   if (displayPath.startsWith('/')) {
     const parts = displayPath.split('/').filter(Boolean);
@@ -315,8 +338,13 @@ function findPathInLine(line: string, lineOffset: number, projectCwd: string): E
  * Recognizes a likely standalone external file path in the user's draft text using string analysis only.
  * Never accesses the filesystem or makes network/IPC calls.
  */
-export function detectExternalPathHint(draftText: string, projectCwd: string): ExternalPathHint | null {
+export function detectExternalPathHint(draftText: string, projectCwd: string, pathTokens?: string[]): ExternalPathHint | null {
   if (!draftText || !draftText.trim()) return null;
+  // Preserve offsets for any other hints while skipping explicit Insert file path selections.
+  if (pathTokens?.length) {
+    const inserted = new Set(pathTokens);
+    draftText = draftText.replace(/"(?:[^"\\\n]|\\.)*"/g, token => inserted.has(token) ? ' '.repeat(token.length) : token);
+  }
   // Never trigger on leading slash commands.
   if (/^\s*\/\S+/.test(draftText) && !/^\s*\/[^\s/]+\/[^\s/]/.test(draftText)) return null;
 

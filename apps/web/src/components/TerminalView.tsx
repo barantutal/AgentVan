@@ -6,6 +6,7 @@ import { type ITheme, Terminal } from '@xterm/xterm';
 import { type RefObject, useEffect, useRef, useState } from 'react';
 import { api, wsUrl } from '../api.ts';
 import { IS_MAC } from '../format.ts';
+import { isTransientPath } from '../localFilePath.ts';
 
 const SELECTION_TIP_KEY = 'agentvan.dismissedSelectionTip';
 function isSelectionTipDismissed(): boolean {
@@ -45,15 +46,6 @@ const CLEAR_DARK: ITheme = {
 /** Makes a path pasteable into a shell; like macOS Terminal, prefixes special characters with \. */
 function shellEscape(path: string): string {
   return path.replace(/[^\w\-./,:+@%=\u0080-￿]/g, '\\$&');
-}
-
-/**
- * Paths the agent can't rely on: macOS temporary items, e.g. the screenshot thumbnail dragged
- * from the corner of the screen. That file is only readable by the app receiving the drop and
- * is deleted right after it, so the agent would only see a dead path.
- */
-function isTransientPath(path: string): boolean {
-  return /\/TemporaryItems\/|^(\/private)?\/var\/folders\//.test(path);
 }
 
 /**
