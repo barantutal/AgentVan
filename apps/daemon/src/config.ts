@@ -23,6 +23,8 @@ export interface Config {
   /** AgentVan's memory store (a git repository) */
   memoryDir: string;
   summaries: SummaryConfig;
+  /** Opt-in switch for native Gemini ACP Chat (kept off by default until live verification passes). */
+  geminiChatEnabled: boolean;
 }
 
 export interface SummaryConfig {
@@ -113,5 +115,6 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     allowedOrigins,
     memoryDir: path.join(home, 'memory'),
     summaries: summaryConfig(fileConfig, env),
+    geminiChatEnabled: env.AGENTVAN_GEMINI_CHAT === '1',
   };
 }

@@ -88,6 +88,8 @@ export interface SessionDTO {
   agentKind: AgentKind;
   /** Stable starting project/workspace, used to group History independently of the current cwd. */
   projectCwd: string | null;
+  /** Main Git repository root when the session belongs to a linked worktree, used for project grouping. */
+  repoRoot?: string | null;
   cwd: string | null;
   terminalId: string | null;
   origin: 'panel' | 'external';
@@ -156,8 +158,11 @@ export interface ProjectDTO {
 }
 
 export * from './chat.ts';
+export * from './handoffPolicy.ts';
+export * from './markdown.ts';
 export * from './search.ts';
-import type { ChatAgent, ChatFileInfo, PhoneChatRequest, ChatSummary } from './chat.ts';
+export * from './textSelect.ts';
+import type { ChatAgent, ChatFileInfo, ChatGlobalDefaults, ChatGlobalDefaultsPatch, PhoneChatRequest, ChatSummary } from './chat.ts';
 
 export interface StateSnapshot {
   settings?: SettingsDTO;
@@ -312,6 +317,8 @@ export interface SettingsDTO {
   launchProfile: Exclude<LaunchProfile, 'custom'>;
   /** Codex display mode preselected in the launcher */
   launchCodexDisplayMode: CodexDisplayMode;
+  /** Global default permission mode and tool profile for new desktop/web chats, per agent */
+  chatDefaults: ChatGlobalDefaults;
   /** Masked preview of the active Gemini API key (e.g. "AIza…9aBc"), or null */
   geminiApiKeyMasked: string | null;
   /** Where the active Gemini API key comes from */
@@ -319,9 +326,11 @@ export interface SettingsDTO {
 }
 
 export interface SettingsUpdateRequest
-  extends Partial<Omit<SettingsDTO, 'geminiApiKeyMasked' | 'geminiApiKeySource'>> {
+  extends Partial<Omit<SettingsDTO, 'geminiApiKeyMasked' | 'geminiApiKeySource' | 'chatDefaults'>> {
   /** Non-empty string saves a key in AgentVan settings; empty string clears the saved key */
   geminiApiKey?: string;
+  /** Partial per-agent updates to global chat permission and tool defaults */
+  chatDefaults?: ChatGlobalDefaultsPatch;
 }
 
 // --- external session monitoring ---
@@ -1341,6 +1350,8 @@ export interface UsageWindow {
   minutes: number;
   used: number;
   resetsAt: number;
+  /** Set when the window covers one model only (e.g. Claude's weekly `Fable` limit). Absent for account-wide windows. */
+  label?: string;
 }
 
 export interface AntigravityUsageLimit {
@@ -1394,7 +1405,16 @@ export interface PhoneChat extends Pick<ChatSummary, 'id' | 'agent' | 'model' | 
 }
 
 export interface PhoneChatPage {
-  messages: { kind: 'user' | 'assistant'; text: string; truncated: boolean; turnStart?: boolean; turnKey?: string; activity?: string[] }[];
+  messages: {
+    kind: 'user' | 'assistant';
+    text: string;
+    truncated: boolean;
+    turnStart?: boolean;
+    turnKey?: string;
+    itemId?: string;
+    images?: import('./replyImages.ts').ReplyImageRef[];
+    activity?: string[];
+  }[];
   before?: number;
   turnId: string;
   pending?: PhoneChatRequest;
@@ -1536,12 +1556,28 @@ export interface SessionErrorDTO {
   at: string;
 }
 
+export type HandoffSummarySource = 'local' | 'cached' | 'stale' | 'ai';
+
+export interface HandoffFileAttribution {
+  /** Files the provider reported editing after approval in this chat/session. */
+  agentEdited: string[];
+  /** Files reported by a fresh summary. */
+  summaryReported: string[];
+  /** Working-tree paths from git status not attributed to this agent (may include preexisting/unrelated edits). */
+  workingTree: string[];
+}
+
 export interface HandoffSectionStatus {
   summary: boolean;
   files: boolean;
   completed: boolean;
   remaining: boolean;
   decisions: boolean;
+  latestRequest?: boolean;
+  excerpts?: boolean;
+  proposals?: boolean;
+  verification?: boolean;
+  workingTree?: boolean;
 }
 
 export interface HandoffStructuredContent {
@@ -1551,6 +1587,12 @@ export interface HandoffStructuredContent {
   completedSteps: string[];
   remainingWork: string[];
   decisions: string[];
+  latestRequest?: string;
+  constraints?: string[];
+  findings?: string[];
+  proposals?: string[];
+  verification?: string[];
+  fileAttribution?: HandoffFileAttribution;
 }
 
 export interface HandoffPackage {
@@ -1561,6 +1603,12 @@ export interface HandoffPackage {
   cwd: string;
   aiSummarized: boolean;
   summaryProvider?: string;
+  summarySource?: HandoffSummarySource;
+  destination?: import('./handoffPolicy.ts').HandoffDestination;
+  mode?: import('./handoffPolicy.ts').HandoffMode;
+  coverage?: import('./handoffPolicy.ts').HandoffCoverage;
+  chained?: boolean;
+  summaryPartial?: boolean;
   structured: HandoffStructuredContent;
   sections: HandoffSectionStatus;
   prompt: string;
@@ -1582,3 +1630,5 @@ export function classifyLimitError(message: string | null | undefined): HandoffT
   if (USAGE_LIMIT_RE.test(message)) return 'usage_limit';
   return undefined;
 }
+
+export * from './replyImages.ts';

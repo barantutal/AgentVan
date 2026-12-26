@@ -32,3 +32,29 @@ test('usage probes expose only valid time windows and never invent missing readi
   } }), expected);
   assert.deepEqual(providerLimits('claude-code', { rate_limits_available: true, rate_limits: null }), []);
 });
+
+test('Claude usage adds model-scoped weekly limits such as Fable after the account windows', () => {
+  const reset = 1900000000;
+  const at = new Date(reset * 1000).toISOString();
+  const fable = { kind: 'weekly_scoped', group: 'weekly', percent: 24, resets_at: at, scope_key: 'fable',
+    scope: { model: { id: null, display_name: ' Fable ' }, surface: null } };
+  assert.deepEqual(providerLimits('claude-code', { subscription_type: 'private', rate_limits: {
+    five_hour: { utilization: 26, resets_at: at },
+    seven_day: { utilization: 21, resets_at: at },
+    limits: [
+      { kind: 'session', group: 'session', percent: 26, resets_at: at, scope: null },
+      { kind: 'weekly_all', group: 'weekly', percent: 21, resets_at: at, scope: null },
+      fable,
+      { ...fable, scope: { model: null, surface: 'private' } },
+      { ...fable, scope: { model: { display_name: 7 } } },
+      { ...fable, percent: 'many' },
+      { ...fable, resets_at: 'never' },
+      null,
+    ],
+  } }), [
+    { minutes: 300, used: 26, resetsAt: reset * 1000 },
+    { minutes: 10080, used: 21, resetsAt: reset * 1000 },
+    { minutes: 10080, used: 24, resetsAt: reset * 1000, label: 'Fable' },
+  ]);
+  assert.deepEqual(providerLimits('claude-code', { rate_limits: { limits: 'private' } }), []);
+});

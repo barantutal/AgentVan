@@ -124,11 +124,13 @@ test('migration repairs existing history from transcript or terminal metadata an
     DROP TABLE chat_defaults;
     DROP TABLE chat_files;
     DROP TABLE chat_turns;
+    DROP TABLE chat_previous_sessions;
     DROP TABLE chats;
     DROP TRIGGER episodes_insert;
     DROP TRIGGER episodes_update;
     DROP TRIGGER episodes_delete;
     DROP TABLE episodes_fts;
+    ALTER TABLE sessions DROP COLUMN repo_root;
     ALTER TABLE sessions DROP COLUMN last_error;
     ALTER TABLE sessions DROP COLUMN turn_started_at;
     ALTER TABLE sessions DROP COLUMN project_cwd;
@@ -152,6 +154,29 @@ test('migration repairs existing history from transcript or terminal metadata an
   db.close();
   db = openDb(file);
   assert.equal(toSessionDTO(new Store(db).getSession('task-101')!).projectCwd, PROJECT);
+});
+
+test('both previous schema variants upgrade without losing defaults or tool profiles', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'agentvan-schema-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  for (const variant of ['worktree', 'defaults']) {
+    const file = join(dir, variant + '.db');
+    let db = openDb(file);
+    db.exec("INSERT INTO chat_defaults (project, mode, tool_profile) VALUES ('test', 'deny-edits', 'core')");
+    if (variant === 'worktree') db.exec('ALTER TABLE chat_defaults DROP COLUMN tool_profile');
+    else db.exec('ALTER TABLE sessions DROP COLUMN repo_root');
+    db.pragma('user_version = 22');
+    db.close();
+    db = openDb(file);
+    try {
+      assert.deepEqual(db.prepare('SELECT * FROM chat_defaults').get(), {
+        project: 'test', mode: 'deny-edits', tool_profile: variant === 'worktree' ? null : 'core',
+      });
+      const store = new Store(db);
+      transcript(new SessionService(store), 'test', PROJECT);
+      assert.equal(store.getSession('test')?.repoRoot, null);
+    } finally { db.close(); }
+  }
 });
 
 test('a terminal measures the current turn across tool calls and approval waits', t => {

@@ -169,7 +169,8 @@ export function useConversationFind({
         state.launcher ||
         state.settingsTab ||
         state.shortcutsOpen ||
-        document.querySelector('dialog[open]')
+        document.querySelector('dialog[open]') ||
+        document.querySelector('[data-reply-image-lightbox]')
       ) {
         return;
       }

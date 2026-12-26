@@ -86,7 +86,7 @@ export function providerInfo(bin: string, agent: InfoAgent, cwd: string, full: b
         }
       } catch { done(); }
     });
-    if (codex) send({ id: 'init', method: 'initialize', params: { clientInfo: { name: 'agentvan', version: '1.7.1' } } });
+    if (codex) send({ id: 'init', method: 'initialize', params: { clientInfo: { name: 'agentvan', version: '1.7.2' } } });
     else control('init', 'initialize');
   }).finally(() => pending.delete(key));
   pending.set(key, task);

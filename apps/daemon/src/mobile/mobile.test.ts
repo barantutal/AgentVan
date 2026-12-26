@@ -1335,6 +1335,11 @@ test('draft keys require opt-in, Continue and the original device and folder gra
   await change(true);
   assert.equal((await keys())![first], secret);
   devices.setChatCreation(device, first, true);
+  devices.setChatAccess(device, first, { gitHandoff: true });
+  assert.equal(grant(), first);
+  assert.equal((await keys())![first], secret);
+  devices.removeProject(device, first, 'chatProjects');
+  devices.allowProject(device, cwd, 'chatProjects');
   assert.equal((await keys())![first], undefined);
   assert.notEqual((await keys())![grant()!], secret);
   await change(false);
@@ -1375,6 +1380,8 @@ test('chat result alerts are opt-in, private, queue-aware and scoped to one gran
   assert.equal((await watch(true)).statusCode, 409);
   devices.subscribe(device, { endpoint: 'https://web.push.apple.com/test', keys: { auth: 'test', p256dh: 'test' } });
   assert.equal((await watch(true)).statusCode, 200);
+  devices.setChatCreation(device, grant()!, true);
+  devices.setChatAccess(device, grant()!, { gitHandoff: true });
   assert.equal((await list())[0]?.following, true);
   chats.command({ action: 'queue', id: chat.id, turnId: chat.turnId, text: 'later', messageId: randomUUID() });
   send({ type: 'end' });
@@ -1725,6 +1732,10 @@ test('creating phone chats needs a separate folder grant, Continue and a single-
   assert.equal(created.permission, 'ask');
   send({ type: 'end' });
   body.ticket = (await options()).ticket;
+  devices.setChatAccess(device, grant()!, { gitHandoff: true });
+  devices.setChatAccess(device, grant()!, { gitHandoff: false });
+  assert.equal((await start(body)).statusCode, 403);
+  body.ticket = (await options()).ticket;
   devices.setChatCreation(device, grant()!, false);
   devices.setChatCreation(device, grant()!, true);
   assert.equal((await start(body)).statusCode, 403);
@@ -1930,5 +1941,37 @@ test('phone launches skip desktop project rules and defaults', async t => {
   send({ type: 'request', request, answer: () => assert.fail('desktop rule applied to phone') });
   assert.equal(chats.pending(created.id)?.id, request.id);
   assert.equal(chats.pending(created.id)?.projectRule, undefined);
+  send({ type: 'end' });
+});
+
+test('mobile chat options, list, creation, continuation, and approvals explicitly exclude Gemini Chat', async t => {
+  const { devices, device, cwd, send, grant, list, get, post, app, auth, chats, chat } = await chatFixture(t, 'gemini');
+  assert.deepEqual(chats.available(), ['gemini']);
+  devices.allowProject(device, cwd, 'chatProjects');
+  devices.setContinue(device, true);
+  devices.setChatCreation(device, grant()!, true);
+
+  // Gemini is excluded from phone options and chat list
+  const opts = (await get('/api/chats/options')).json();
+  assert.deepEqual(opts.agents, []);
+  assert.deepEqual(await list(), []);
+
+  // Direct read, handoff, continuation, stop, and approval requests for a Gemini chat are rejected
+  assert.equal((await get()).statusCode, 404);
+  assert.equal((await get('/api/chat/' + chat.id + '/handoff')).statusCode, 403);
+  assert.equal((await get('/api/chat/' + chat.id + '/machine-patch')).statusCode, 403);
+  assert.equal((await post({ action: 'stop' })).statusCode, 403);
+  assert.equal((await post({ action: 'send', text: 'follow up' })).statusCode, 403);
+  assert.equal((await post({ action: 'decide', requestId: 'req-1', allow: true })).statusCode, 403);
+
+  // Direct creation with agent=gemini is rejected even with a valid form ticket from another agent
+  const created = await app.inject({
+    method: 'POST',
+    url: '/api/chats',
+    headers: auth,
+    payload: { ticket: opts.ticket, project: grant(), agent: 'gemini', model: '', prompt: 'Hello' },
+  });
+  assert.ok(created.statusCode === 400 || created.statusCode === 409);
+
   send({ type: 'end' });
 });

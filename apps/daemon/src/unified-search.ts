@@ -161,7 +161,7 @@ export class UnifiedSearchService {
       chatBySessionId.set(chat.id, chat);
       if (chat.sessionId) chatBySessionId.set(chat.sessionId, chat);
       if (!includeArchived && chat.archived) continue;
-      if (matchesFilter(chat.checkoutRoot ?? chat.cwd) || matchesFilter(chat.cwd)) {
+      if (matchesFilter(chat.repoRoot ?? chat.checkoutRoot ?? chat.cwd) || matchesFilter(chat.cwd)) {
         scopedChats.push(chat);
       }
     }
@@ -179,7 +179,7 @@ export class UnifiedSearchService {
 
       const byId = new Map<string, { chat: ChatSummary; score: number; hits: number; titleRanges: Array<[number, number]>; snippets: ChatSearchHit['snippets'] }>();
       for (const chat of scopedChats) {
-        const titleHay = fold(`${chat.title} ${chat.cwd} ${chat.agent}`);
+        const titleHay = fold(`${chat.title} ${chat.repoRoot ?? ''} ${chat.cwd} ${chat.worktreeBranch ?? ''} ${chat.agent}`);
         const titleMatch = terms.length === 0 || terms.every((t) => titleHay.includes(t));
         const contentHit = fts?.byChat.get(chat.id);
         if (!titleMatch && !contentHit) continue;
@@ -223,7 +223,7 @@ export class UnifiedSearchService {
       .map((r) => this.deps.store.toDTO(r));
     const sessionMap = new Map(allSessions.map((s) => [s.id, s]));
     const scopedSessionIds = projectFilter
-      ? new Set(allSessions.filter((s) => matchesFilter(s.projectCwd ?? s.cwd)).map((s) => s.id))
+      ? new Set(allSessions.filter((s) => matchesFilter(s.repoRoot ?? s.projectCwd ?? s.cwd)).map((s) => s.id))
       : undefined;
 
     const sessions: UnifiedSessionSearchHit[] = [];
@@ -254,7 +254,7 @@ export class UnifiedSearchService {
           if (dto.messageCount === 0 && !dto.terminalId) continue;
 
           const display = sessionDisplayTitle(dto);
-          const hay = fold(`${display} ${dto.firstPrompt ?? ''} ${dto.lastPrompt ?? ''} ${dto.projectCwd ?? ''} ${dto.cwd ?? ''}`);
+          const hay = fold(`${display} ${dto.firstPrompt ?? ''} ${dto.lastPrompt ?? ''} ${dto.repoRoot ?? ''} ${dto.projectCwd ?? ''} ${dto.cwd ?? ''} ${dto.gitBranch ?? ''}`);
           const titleMatch = terms.length === 0 || terms.every((t) => hay.includes(t));
           const contentHit = ftsBySession.get(dto.id);
           if (!titleMatch && !contentHit) continue;
@@ -296,7 +296,8 @@ export class UnifiedSearchService {
           const dto = sessionMap.get(hit.sessionId);
           const ownedChat = chatBySessionId.get(hit.sessionId);
           const cwd = ownedChat?.cwd ?? dto?.projectCwd ?? dto?.cwd ?? null;
-          if (!matchesFilter(cwd)) continue;
+          const groupCwd = ownedChat?.repoRoot ?? ownedChat?.checkoutRoot ?? dto?.repoRoot ?? cwd;
+          if (!matchesFilter(groupCwd) && !matchesFilter(cwd)) continue;
           summaries.push({
             sessionId: hit.sessionId,
             ...(ownedChat ? { chatId: ownedChat.id } : {}),

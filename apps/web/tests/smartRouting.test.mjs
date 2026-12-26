@@ -903,3 +903,16 @@ test('breaks ties stably by headroom then agent/model IDs and ignores response o
   assert.equal(order1.alternative?.agent, 'codex');
   assert.equal(order1.alternative?.model, 'k-a');
 });
+
+test('evaluateAgentUsage ignores model-scoped limits such as an exhausted weekly Fable window', () => {
+  const account = { minutes: 300, used: 20, resetsAt: NOW + HOUR };
+  const fable = { minutes: 10080, used: 100, resetsAt: NOW + 2 * HOUR, label: 'Fable' };
+  const mixed = evaluateAgentUsage(freshUsage([account, fable]), NOW);
+  assert.equal(mixed.status, 'available');
+  assert.equal(mixed.limitingWindow.minutes, 300);
+  assert.deepEqual(mixed.exhaustedWindows, []);
+  assert.equal(mixed.expiresAt <= NOW + HOUR, true);
+
+  const onlyScoped = evaluateAgentUsage(freshUsage([fable]), NOW);
+  assert.equal(onlyScoped.status, 'unknown');
+});

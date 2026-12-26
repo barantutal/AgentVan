@@ -20,6 +20,7 @@ const SUPPORTED_PERMISSIONS: Readonly<Record<ChatAgent, ReadonlySet<ChatPermissi
   'claude-code': new Set<ChatPermission>(['deny-edits', 'plan', 'ask', 'accept-edits', 'auto']),
   codex: new Set<ChatPermission>(['deny-edits', 'ask', 'supervised', 'accept-edits', 'auto', 'full']),
   antigravity: new Set<ChatPermission>(['deny-edits', 'ask', 'supervised', 'accept-edits', 'auto', 'full']),
+  gemini: new Set<ChatPermission>(['deny-edits']),
 };
 
 export type ChatTaskClass = 'investigation' | 'implementation' | 'small-edit' | 'unclear';
@@ -456,6 +457,8 @@ export function evaluateAgentUsage(observation: UsageObservation | undefined, no
   let sawStructurallyValid = false;
   const active: LimitingUsageWindow[] = [];
   for (const raw of windows) {
+    // A model-scoped limit (e.g. Claude's weekly Fable limit) does not block the whole provider.
+    if (raw && typeof raw === 'object' && raw.label !== undefined) continue;
     if (!isStructurallyValidWindow(raw)) continue;
     sawStructurallyValid = true;
     if (raw.resetsAt <= now) continue;

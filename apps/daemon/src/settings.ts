@@ -3,7 +3,9 @@ import os from 'node:os';
 import path from 'node:path';
 import {
   CODEX_DISPLAY_MODES,
+  CONFIGURABLE_CHAT_AGENTS,
   DEFAULT_ACTIVE_TAB_WINDOW_MINUTES,
+  DEFAULT_CHAT_DEFAULTS,
   DEFAULT_CODEX_DISPLAY_MODE,
   DEFAULT_LAUNCH_AGENT,
   DEFAULT_LAUNCH_EFFORT,
@@ -20,6 +22,9 @@ import {
   DEFAULT_HANDOFF_EFFORT,
   DEFAULT_HANDOFF_MODEL,
   EFFORT_CHOICES,
+  type ChatAgentDefaults,
+  type ChatGlobalDefaults,
+  type ConfigurableChatAgent,
   type GeminiApiKeySource,
   MAX_ACTIVE_TAB_WINDOW_MINUTES,
   MEMORY_APPROVAL_MODES,
@@ -30,6 +35,8 @@ import {
   type SummaryProvider,
   type SettingsDTO,
   type SettingsUpdateRequest,
+  validChatToolProfile,
+  validProjectMode,
 } from '@agentvan/shared';
 import type { DB } from './db.ts';
 
@@ -70,6 +77,48 @@ const LAUNCH_CHOICES = {
 } as const satisfies Partial<Record<keyof SettingsDTO, readonly string[]>>;
 type LaunchKey = keyof typeof LAUNCH_CHOICES;
 const LAUNCH_KEYS = Object.keys(LAUNCH_CHOICES) as LaunchKey[];
+
+const CHAT_DEFAULT_KEY = {
+  'claude-code': {
+    mode: 'setting:chat_default_mode_claude',
+    toolProfile: 'setting:chat_default_tools_claude',
+  },
+  codex: {
+    mode: 'setting:chat_default_mode_codex',
+    toolProfile: 'setting:chat_default_tools_codex',
+  },
+  antigravity: {
+    mode: 'setting:chat_default_mode_antigravity',
+    toolProfile: 'setting:chat_default_tools_antigravity',
+  },
+} as const satisfies Record<ConfigurableChatAgent, { mode: string; toolProfile: string }>;
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function isConfigurableChatAgent(value: string): value is ConfigurableChatAgent {
+  return (CONFIGURABLE_CHAT_AGENTS as readonly string[]).includes(value);
+}
+
+/** Reads global per-agent chat permission and tool defaults directly from the `meta` table. */
+export function readChatGlobalDefaults(db: DB): ChatGlobalDefaults {
+  const stmt = db.prepare<[string], { value: string }>('SELECT value FROM meta WHERE key = ?');
+  const read = (key: string) => stmt.get(key)?.value ?? null;
+  const resolve = (agent: ConfigurableChatAgent): ChatAgentDefaults => {
+    const mode = read(CHAT_DEFAULT_KEY[agent].mode);
+    const toolProfile = read(CHAT_DEFAULT_KEY[agent].toolProfile);
+    return {
+      mode: validProjectMode(agent, mode) ? mode : DEFAULT_CHAT_DEFAULTS[agent].mode,
+      toolProfile: validChatToolProfile(toolProfile) ? toolProfile : DEFAULT_CHAT_DEFAULTS[agent].toolProfile,
+    };
+  };
+  return {
+    'claude-code': resolve('claude-code'),
+    codex: resolve('codex'),
+    antigravity: resolve('antigravity'),
+  };
+}
 
 const FLAGS = ['notifyAttention', 'notifyDone', 'monitorExternalSessions', 'notifyExternal', 'memoryRequireApproval'] as const;
 
@@ -216,6 +265,7 @@ export class Settings {
       launchPermissionMode: this.launch('launchPermissionMode', DEFAULT_LAUNCH_PERMISSION_MODE),
       launchProfile: this.launch('launchProfile', DEFAULT_LAUNCH_PROFILE),
       launchCodexDisplayMode: this.launch('launchCodexDisplayMode', DEFAULT_CODEX_DISPLAY_MODE),
+      chatDefaults: readChatGlobalDefaults(this.db),
       geminiApiKeyMasked: gemini.key ? maskApiKey(gemini.key) : null,
       geminiApiKeySource: gemini.source,
     };
@@ -256,6 +306,38 @@ export class Settings {
         throw new SettingsError('Invalid Gemini API key format.');
       }
     }
+    const chatDefaultWrites: Array<[string, string]> = [];
+    if (change.chatDefaults !== undefined) {
+      if (!isPlainRecord(change.chatDefaults)) {
+        throw new SettingsError('chatDefaults must be an object.');
+      }
+      for (const [agent, patch] of Object.entries(change.chatDefaults)) {
+        if (!isConfigurableChatAgent(agent)) {
+          throw new SettingsError(`Unknown chat agent for chatDefaults: ${agent}.`);
+        }
+        if (patch === undefined) continue;
+        if (!isPlainRecord(patch)) {
+          throw new SettingsError(`chatDefaults.${agent} must be an object.`);
+        }
+        for (const field of Object.keys(patch)) {
+          if (field !== 'mode' && field !== 'toolProfile') {
+            throw new SettingsError(`Unknown chatDefaults.${agent} field: ${field}.`);
+          }
+        }
+        if (patch.mode !== undefined) {
+          if (!validProjectMode(agent, patch.mode)) {
+            throw new SettingsError(`Unknown permission mode for ${agent}.`);
+          }
+          chatDefaultWrites.push([CHAT_DEFAULT_KEY[agent].mode, patch.mode]);
+        }
+        if (patch.toolProfile !== undefined) {
+          if (!validChatToolProfile(patch.toolProfile)) {
+            throw new SettingsError(`Unknown tool profile for ${agent}.`);
+          }
+          chatDefaultWrites.push([CHAT_DEFAULT_KEY[agent].toolProfile, patch.toolProfile]);
+        }
+      }
+    }
     const write = this.db.prepare(
       'INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value',
     );
@@ -278,6 +360,9 @@ export class Settings {
     for (const key of LAUNCH_KEYS) {
       const value = change[key];
       if (typeof value === 'string') write.run(KEY[key], value);
+    }
+    for (const [key, value] of chatDefaultWrites) {
+      write.run(key, value);
     }
     if (typeof change.geminiApiKey === 'string') {
       const trimmed = change.geminiApiKey.trim();

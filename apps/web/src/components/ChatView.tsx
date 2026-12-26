@@ -1,11 +1,13 @@
-import { codexAgentsEnabled, continuationPrompt, nativeChatCommand, phoneChatRestriction, searchTerms, type AgentModelChoice, type ChatSlashCommand, type ChatSubagentTranscript, type ChatToolProfile, type SessionChatPreview, type ChatAgent, type ChatAnswer, type ChatCommand, type ChatPermission, type ChatFrame, type ChatRequest, type ChatSummary, type ChatTurn } from '@agentvan/shared';
+import { codexAgentsEnabled, continuationPrompt, nativeChatCommand, phoneChatRestriction, searchTerms, type AgentModelChoice, type ChatReviewFinding, type ChatReviewMode, type ChatReviewRecord, type ChatReviewsResponse, type ChatSlashCommand, type ChatSubagentTranscript, type ChatToolProfile, type ReplyImageRef, type SessionChatPreview, type ChatAgent, type ChatAnswer, type ChatCommand, type ChatPermission, type ChatFrame, type ChatRequest, type ChatSummary, type ChatTurn } from '@agentvan/shared';
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useStore as useComposer } from 'zustand';
 import { desktopComposer, questionDraftsFor, pruneQuestions } from '../desktopDrafts.ts';
 import { api, ApiError, wsUrl } from '../api.ts';
+import { chatImageUrl, hasReplyImageCandidates, NO_REPLY_IMAGES } from '../replyImages.ts';
+import { ReplyImagesProvider, type ReplyImageAdapter } from './ReplyImageCard.tsx';
 import { activityLabel, chatStatusLabel, groupActivity, toolTitle } from '../chatActivity.ts';
 import { collectChatSubagents } from '../chatSubagents.ts';
-import { chatDefaults, chatToolProfile, needsNewChat, switchedPermission } from '../newSession.ts';
+import { chatDefaults, chatToolProfile, needsNewChat, projectPermissionKey, resolvedNewChatPermission, resolvedNewChatToolProfile, switchedPermission } from '../newSession.ts';
 import { agents, chatAgentLabel, chatEffort, effortChoices, effortLabel, useAgentModels } from '../chatModels.ts';
 import { EarlierMessages, OriginalSession, SourceEditor, type SessionDraft } from './SessionChat.tsx';
 import { chatCostUsd, formatContext, formatCost, IS_MAC, sessionTitle } from '../format.ts';
@@ -21,6 +23,7 @@ import {
   PermissionPicker,
   UploadProgressBanner,
   useAttachments,
+  useChatCheckouts,
   type PendingNameMismatch,
 } from './ChatComposer.tsx';
 import {
@@ -30,7 +33,11 @@ import {
   type ExternalPathHint,
   type UploadProgress,
 } from '../chatExternalFiles.ts';
+import { ChatReviewCard } from './ChatReviewCard.tsx';
+import { SecondOpinionControl } from './SecondOpinionControl.tsx';
+import { appendFindingsToDraft, expireReviewExcerpts, hasActiveReviews } from '../chatReview.ts';
 import { ChatSubagentBar, SubagentContextView } from './ChatSubagents.tsx';
+import { ChatScroller } from './ChatScroller.tsx';
 import { ChatPanel, ChatShell, type ChatTab } from './ChatWorkspace.tsx';
 import { FindBar, useConversationFind } from './FindBar.tsx';
 import { HighlightTerms } from './Highlight.tsx';
@@ -67,7 +74,7 @@ function openSelect(select: HTMLSelectElement | null) {
   try { select.showPicker?.(); } catch { /* Focus stays on the select. */ }
 }
 
-interface Conversation { chat: ChatSummary; turns: ChatTurn[]; pending?: ChatRequest; pendingCount?: number; commands?: ChatSlashCommand[] }
+interface Conversation { chat: ChatSummary; turns: ChatTurn[]; pending?: ChatRequest; pendingCount?: number; commands?: ChatSlashCommand[]; canSteer?: boolean }
 function useConversation(id: string) {
   const [data, setData] = useState<Conversation>();
   const [online, setOnline] = useState(false);
@@ -88,7 +95,7 @@ function useConversation(id: string) {
           const turns = previous.turns.slice();
           const index = turns.findIndex(t => t.id === frame.turn.id);
           turns[index < 0 ? turns.length : index] = frame.turn;
-          return { chat: frame.chat, turns, pending: frame.pending, pendingCount: frame.pendingCount, commands: frame.commands ?? previous.commands };
+          return { chat: frame.chat, turns, canSteer: frame.canSteer, pending: frame.pending, pendingCount: frame.pendingCount, commands: frame.commands ?? previous.commands };
         });
         setOnline(true);
       };
@@ -426,8 +433,9 @@ export function ChatView({
   // Snapshot once so changing preferences in another window cannot redirect a draft.
   const [initial] = useState(() => {
     const { settings, chatAgents } = useStore.getState();
-    const defaults = chatDefaults(settings, chatAgents);
-    const source = chatAgents?.find(a => a === origin?.session.agentKind);
+    const eligible = origin ? chatAgents?.filter(a => a !== 'gemini') : chatAgents;
+    const defaults = chatDefaults(settings, eligible);
+    const source = eligible?.find(a => a === origin?.session.agentKind);
     return source ? { agent: source, model: source === 'claude-code' ? settings?.launchModel ?? '' : '' } : defaults;
   });
   const [composer] = useState(() => desktopComposer({
@@ -520,12 +528,19 @@ export function ChatView({
   const activeSubagent = activeSubagentId
     ? subagents.find(s => s.id === activeSubagentId || s.childId === activeSubagentId)
     : undefined;
+  const [replyImageState, setReplyImageState] = useState<{
+    chatId: string;
+    settledSig: string;
+    items: Record<string, ReplyImageRef[]>;
+  }>({ chatId: '', settledSig: '', items: {} });
+  const replyImageMap = replyImageState.chatId === id ? replyImageState.items : NO_REPLY_IMAGES;
+
   const chatFind = useConversationFind({
     enabled: Boolean(id || origin),
     containerRef: findScopeRef,
     resetKey: id || (origin ? 'origin:' + origin.session.id : 'new'),
     initialQuery: activeFind?.query,
-    contentDeps: [data?.turns, origin?.preview.messages, activeSubagent?.id, subagentRev],
+    contentDeps: [data?.turns, origin?.preview.messages, activeSubagent?.id, subagentRev, replyImageMap],
     onBeforeScroll: () => { pinned.current = false; },
     onClose: () => { setActiveFind(undefined); },
   });
@@ -537,7 +552,7 @@ export function ChatView({
   useEffect(() => {
     if (!activeSubagent) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape' || chatFind.open) return;
+      if (e.key !== 'Escape' || chatFind.open || document.querySelector('[data-reply-image-lightbox]')) return;
       const target = e.target as HTMLElement | null;
       if (target && (target.tagName === 'TEXTAREA' || target.tagName === 'INPUT' || target.isContentEditable)) return;
       selectSubagent(null);
@@ -561,6 +576,7 @@ export function ChatView({
   const sidebarOpen = useStore(s => s.sidebarOpen);
   const closeSidebar = () => useStore.getState().setSidebarOpen(false);
   const locked = busy || picking || !!retry || draft.reading || summarizing || !!uploadProgress;
+  const isGemini = agent === 'gemini';
   const [limits, setLimits] = useState<{ agent: ChatAgent; key: string }>();
   const quote = useRef<(source: string) => void>(() => {});
   quote.current = source => {
@@ -571,17 +587,29 @@ export function ChatView({
     setText(next);
     input.current?.focus();
   };
+  const settings = useStore(s => s.settings);
   const supervisedCapable = agent === 'codex' || agent === 'antigravity';
-  const project = useProjectPermissions(chat?.cwd ?? cwd.trim(), agent);
-  const override = mode && mode.turnId === chat?.turnId && mode.key === project.key ? mode.value : undefined;
-  const permission = override ?? chat?.permission ?? (!id ? project.data?.mode : undefined) ?? (!id && supervisedCapable ? 'supervised' : 'ask');
+  const activeCwd = chat?.cwd ?? cwd.trim();
+  const checkouts = useChatCheckouts(activeCwd);
+  const project = useProjectPermissions(activeCwd, agent);
+  // Only the validated preference scope may carry permission and tool overrides between checkouts.
+  const repoRoot = project.data?.defaultScopePath;
+  const projectDisplayCwd = repoRoot ?? (!project.data && !project.error ? checkouts.repoRoot : undefined) ?? cwd;
+  const permissionKey = projectPermissionKey(repoRoot ?? activeCwd, agent);
+  const matchesPermissionScope = (key: string) => key === permissionKey || key === project.key;
+  const override = mode && mode.turnId === chat?.turnId && matchesPermissionScope(mode.key) ? mode.value : undefined;
+  const permission: ChatPermission = id
+    ? (isGemini ? 'deny-edits' : (override ?? chat?.permission ?? 'ask'))
+    : resolvedNewChatPermission(agent, settings, project.data, override);
   const savedTools = agent === 'codex'
     ? (chat?.status === 'working' ? data?.turns.at(-1)?.codexProfile : chat?.codexProfile)
     : agent === 'antigravity'
       ? chat?.antigravityProfile
       : chat?.claudeProfile;
-  const selectedTools = tools && tools.turnId === chat?.turnId && tools.key === project.key ? tools.value : savedTools;
-  const toolProfile = chatToolProfile(!id, permission, selectedTools);
+  const selectedTools = tools && tools.turnId === chat?.turnId && matchesPermissionScope(tools.key) ? tools.value : savedTools;
+  const toolProfile = id
+    ? chatToolProfile(false, permission, selectedTools)
+    : resolvedNewChatToolProfile(agent, permission, settings, project.data, selectedTools);
   const restriction = phoneChatRestriction(toolProfile, permission);
   const claudeProfile = agent === 'claude-code' ? toolProfile : undefined;
   const codexProfile = agent === 'codex' && toolProfile !== 'files' ? toolProfile : undefined;
@@ -590,8 +618,190 @@ export function ChatView({
   const canFork = origin?.preview.canFork && agent === origin.session.agentKind;
   const fork = !!canFork && !preferSummary;
   const message = origin && !fork ? [summary.trim(), text.trim()].filter(Boolean).join('\n\n') : text;
-  const available = (kind: ChatAgent) => installed?.includes(kind) ?? kind === 'claude-code';
+  const available = (kind: ChatAgent) => !(origin && kind === 'gemini') && (installed?.includes(kind) ?? kind === 'claude-code');
   const models = useAgentModels(agent, !id || !!chat);
+  const claudeReviewModels = useAgentModels('claude-code', agent === 'codex');
+  const [reviewConfig, setReviewConfig] = useState<{ available: boolean; unavailableReason?: string; defaultModel: string }>();
+  const [reviewData, setReviewData] = useState<ChatReviewsResponse>();
+  const [reviewBusy, setReviewBusy] = useState(false);
+  const [draftReviewMode, setDraftReviewMode] = useState<ChatReviewMode>('off');
+  const [draftReviewModel, setDraftReviewModel] = useState<string>('sonnet');
+  const [nextTurnReview, setNextTurnReview] = useState(false);
+  const [nextTurnReviewModel, setNextTurnReviewModel] = useState<string>('');
+
+  useEffect(() => {
+    setNextTurnReview(false);
+    setNextTurnReviewModel('');
+    if (!id) setReviewData(undefined);
+  }, [id]);
+
+  useEffect(() => {
+    if (agent !== 'codex') return;
+    let live = true;
+    void api.chatReviewConfig().then(cfg => {
+      if (!live) return;
+      setReviewConfig(cfg);
+      setDraftReviewModel(prev => prev || cfg.defaultModel);
+    }).catch(() => {});
+    return () => { live = false; };
+  }, [agent]);
+
+  const reviewRequest = useRef(0);
+  const refreshReviews = useCallback(async (chatId: string) => {
+    const request = ++reviewRequest.current;
+    try {
+      const next = await api.chatReviews(chatId);
+      if (request === reviewRequest.current) setReviewData(next);
+    } catch {
+      // Keep last known review state on transient network error.
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!id || chat?.agent !== 'codex') return;
+    void refreshReviews(id);
+  }, [id, chat?.agent, chat?.turnId, chat?.status, refreshReviews]);
+
+  useEffect(() => {
+    if (!id || chat?.agent !== 'codex') return;
+    const onFocus = () => { if (!document.hidden) void refreshReviews(id); };
+    window.addEventListener('focus', onFocus);
+    document.addEventListener('visibilitychange', onFocus);
+    return () => {
+      window.removeEventListener('focus', onFocus);
+      document.removeEventListener('visibilitychange', onFocus);
+    };
+  }, [id, chat?.agent, refreshReviews]);
+
+  const reviewsActive = Boolean(reviewData && hasActiveReviews(reviewData.reviews));
+  useEffect(() => {
+    if (!reviewData) return;
+    let earliest = Infinity;
+    for (const review of reviewData.reviews) {
+      for (const finding of review.findings) earliest = Math.min(earliest, finding.excerptExpiresAt ?? Infinity);
+    }
+    if (!Number.isFinite(earliest)) return;
+    const timer = window.setTimeout(() => {
+      setReviewData(prev => prev && { ...prev, reviews: expireReviewExcerpts(prev.reviews, Date.now()) });
+    }, Math.max(0, earliest - Date.now()));
+    return () => window.clearTimeout(timer);
+  }, [reviewData]);
+
+  useEffect(() => {
+    if (!id || chat?.agent !== 'codex' || !reviewsActive) return;
+    const timer = window.setInterval(() => {
+      if (!document.hidden) void refreshReviews(id);
+    }, 1500);
+    return () => window.clearInterval(timer);
+  }, [id, chat?.agent, reviewsActive, refreshReviews]);
+
+  const reviewByTurn = useMemo(() => {
+    const map = new Map<string, ChatReviewRecord>();
+    if (reviewData?.reviews) {
+      for (const r of reviewData.reviews) map.set(r.turnId, r);
+    }
+    return map;
+  }, [reviewData]);
+
+  const reviewAvailable = id ? (reviewData?.available ?? reviewConfig?.available ?? false) : (reviewConfig?.available ?? false);
+  const reviewUnavailableReason = id ? (reviewData?.unavailableReason ?? reviewConfig?.unavailableReason) : reviewConfig?.unavailableReason;
+  const effectiveReviewMode: ChatReviewMode = id
+    ? (reviewData?.preference.mode === 'auto' ? 'auto' : nextTurnReview ? 'next-turn' : 'off')
+    : draftReviewMode;
+  const effectiveReviewModel = id
+    ? ((effectiveReviewMode !== 'auto' && nextTurnReviewModel) || reviewData?.preference.model || reviewConfig?.defaultModel || 'sonnet')
+    : (draftReviewModel || reviewConfig?.defaultModel || 'sonnet');
+
+  async function handleSelectReviewMode(nextMode: ChatReviewMode) {
+    if (!id) {
+      setDraftReviewMode(nextMode);
+      return;
+    }
+    setReviewBusy(true);
+    setError('');
+    try {
+      if (nextMode === 'off') {
+        setNextTurnReview(false);
+        // A one-shot review has no job row until the author turn finishes.
+        // Always revoke on the daemon, even when this tab sees no active jobs.
+        await api.setChatReviewPreference(id, { mode: 'off' });
+        await refreshReviews(id);
+      } else if (nextMode === 'next-turn') {
+        if (reviewData?.preference.mode === 'auto') {
+          await api.setChatReviewPreference(id, { mode: 'off', model: effectiveReviewModel });
+          await refreshReviews(id);
+        }
+        setNextTurnReview(true);
+      } else {
+        setNextTurnReview(false);
+        await api.setChatReviewPreference(id, { mode: 'auto', model: effectiveReviewModel });
+        await refreshReviews(id);
+      }
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Could not update second opinion setting.');
+    } finally {
+      setReviewBusy(false);
+    }
+  }
+
+  async function handleSelectReviewModel(model: string) {
+    if (!id) {
+      setDraftReviewModel(model);
+      return;
+    }
+    if (reviewData?.preference.mode === 'auto') {
+      setReviewBusy(true);
+      try {
+        await api.setChatReviewPreference(id, { mode: 'update-model', model });
+      } catch (e) {
+        setError(e instanceof Error ? e.message : 'Could not update reviewer model.');
+      } finally {
+        await refreshReviews(id);
+        setReviewBusy(false);
+      }
+    } else {
+      setNextTurnReviewModel(model);
+    }
+  }
+
+  async function handleCancelReview(review: ChatReviewRecord) {
+    if (!id) return;
+    setReviewBusy(true);
+    try {
+      const updated = await api.cancelChatReview(id, review.id, review.turnId);
+      setReviewData(prev => prev ? { ...prev, reviews: prev.reviews.map(r => r.id === updated.id ? updated : r) } : prev);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Could not cancel review.');
+    } finally {
+      setReviewBusy(false);
+    }
+  }
+
+  async function handleDismissFinding(review: ChatReviewRecord, findingId: string, dismissed: boolean) {
+    if (!id) return;
+    setReviewBusy(true);
+    try {
+      const updated = await api.dismissChatReviewFinding(id, review.id, review.turnId, findingId, dismissed);
+      setReviewData(prev => prev ? { ...prev, reviews: prev.reviews.map(r => r.id === updated.id ? updated : r) } : prev);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Could not update finding.');
+    } finally {
+      setReviewBusy(false);
+    }
+  }
+
+  function handleAddFindingsToDraft(findings: ChatReviewFinding[]) {
+    if (locked) return;
+    const res = appendFindingsToDraft(text, findings, 64000);
+    if (!res.ok) {
+      setError(res.error);
+      return;
+    }
+    shortcuts.reset();
+    setError('');
+    setText(res.text);
+    requestAnimationFrame(() => input.current?.focus());
+  }
   const savedChoice: ModelChoice | undefined = chat
     ? { model: chat.model, effort: chat.effort ?? '', fast: !!chat.fast }
     : undefined;
@@ -618,10 +828,9 @@ export function ChatView({
   const disabled = busy || (id ? !online : !connected);
   const largeUploadsSupported = supportsExternalUploads({ agent, isOrigin: Boolean(origin), text });
   const incompatibleUploads = draft.hasUploads && !largeUploadsSupported;
-  const activeProjectCwd = chat?.cwd ?? cwd.trim();
   const detectedPathHint = useMemo(
-    () => (largeUploadsSupported && !running ? detectExternalPathHint(text, activeProjectCwd) : null),
-    [largeUploadsSupported, running, text, activeProjectCwd],
+    () => (largeUploadsSupported && !running ? detectExternalPathHint(text, activeCwd) : null),
+    [largeUploadsSupported, running, text, activeCwd],
   );
   useEffect(() => {
     if (dismissedPath && detectedPathHint?.raw !== dismissedPath.raw) {
@@ -635,10 +844,17 @@ export function ChatView({
     ? detectedPathHint
     : null;
   const canDirect = !!running && chat.status !== 'stopping' && !disabled && !locked && !!text.trim() && !draft.hasFiles;
-  const steerable = supervisedCapable && !nativeChatCommand(agent, text) &&
+  const steerable = data?.canSteer && !nativeChatCommand(agent, text) &&
     (!pending || (pending.tool === 'AskUserQuestion' && pending.blocking === false));
-  const ready = !!(id || override || project.data) && available(agent) && !missingSession && !disabled && !running && !locked && !!(id || cwd.trim()) && !incompatibleUploads;
-  const canSend = (input: string) => ready && (!!input.trim() || draft.hasFiles) && input.length <= 64000;
+  const ready = !!(id || override || isGemini || project.data) && available(agent) && !missingSession && !disabled && !running && !locked && !!(id || cwd.trim()) && !incompatibleUploads;
+  const canSend = (input: string) => ready && (!isGemini || !draft.hasFiles) && (!!input.trim() || draft.hasFiles) && input.length <= 64000;
+  const failedGeminiPrompt = chat?.agent === 'gemini' && chat.status === 'error'
+    ? (() => {
+        const lastTurn = data?.turns.at(-1);
+        const firstUser = lastTurn?.items.find((i): i is Extract<ChatTurn['items'][number], { kind: 'user' }> => i.kind === 'user');
+        return firstUser?.text ?? '';
+      })()
+    : '';
   const suggestTrigger = useRef<HTMLButtonElement>(null);
   const canSuggest = canSuggestChatRoute({
     isNewChat: !id,
@@ -682,9 +898,11 @@ export function ChatView({
       }
       const { selection } = checked;
       const trimmedCwd = cwd.trim();
+      let targetScope = repoRoot ?? trimmedCwd;
       if (selection.agent !== agent && trimmedCwd) {
         try {
-          await api.chatPreferences({ action: 'read', cwd: trimmedCwd, agent: selection.agent });
+          const targetPrefs = await api.chatPreferences({ action: 'read', cwd: trimmedCwd, agent: selection.agent });
+          targetScope = targetPrefs.defaultScopePath ?? trimmedCwd;
         } catch {
           setApplyError(formatApplyFailure('preferences_unavailable'));
           return;
@@ -697,7 +915,7 @@ export function ChatView({
         }
       }
 
-      const transition = computeSmartRouteApplyTransition(agent, selection, trimmedCwd);
+      const transition = computeSmartRouteApplyTransition(agent, selection, targetScope);
       if (transition.switchedAgent) {
         setLimits(undefined);
         setSelected(transition.agent);
@@ -719,11 +937,81 @@ export function ChatView({
   const modelDisabled = locked || !!waiting || (!!id && (missingSession || !available(agent)));
   const unavailable = {
     model: waiting ?? (modelDisabled ? 'Model selection is unavailable' : undefined),
-    permissions: waiting,
-    tools: waiting ?? (permission === 'deny-edits' ? 'Change read-only permissions first' : undefined),
+    permissions: waiting ?? (isGemini ? 'Gemini Chat currently supports Read only mode' : undefined),
+    tools: waiting ?? (isGemini ? 'Tool profiles are unavailable for Gemini Chat' : permission === 'deny-edits' ? 'Change read-only permissions first' : undefined),
     handoff: !chat ? 'Start a chat before handing off' : waiting,
     new: undefined,
   };
+  const replyImageSignature = useMemo(() => {
+    if (!id || !data?.turns.length) return '';
+    const parts: string[] = [];
+    for (const turn of data.turns) {
+      for (const item of turn.items) {
+        if (item.kind === 'assistant' && hasReplyImageCandidates(item.text)) {
+          parts.push(`${item.id}:${item.text.length}`);
+        }
+      }
+    }
+    return parts.length ? `${id}|${data.chat.status}|${parts.join(',')}` : '';
+  }, [id, data]);
+
+  const replyImagesLoading =
+    Boolean(id && replyImageSignature) &&
+    (replyImageState.chatId !== id || replyImageState.settledSig !== replyImageSignature);
+
+  useEffect(() => {
+    if (!id || !replyImageSignature) return;
+    let cancelled = false;
+    const delay = data?.chat.status === 'working' ? 250 : 0;
+    const timer = window.setTimeout(() => {
+      api.chatImages(id).then(
+        (res) => {
+          if (cancelled) return;
+          setReplyImageState({ chatId: id, settledSig: replyImageSignature, items: res.items });
+        },
+        () => {
+          if (cancelled) return;
+          setReplyImageState((prev) => ({
+            chatId: id,
+            settledSig: replyImageSignature,
+            items: prev.chatId === id ? prev.items : {},
+          }));
+        },
+      );
+    }, delay);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [id, replyImageSignature]);
+
+  const importChatImage = useCallback(async (itemId: string, imageId: string, file: File) => {
+    if (!id) return;
+    const bytes = await file.arrayBuffer();
+    const updated = await api.importChatImage(id, imageId, bytes);
+    setReplyImageState((prev) => {
+      const currentItems = prev.chatId === id ? prev.items : {};
+      return {
+        ...prev,
+        chatId: id,
+        items: {
+          ...currentItems,
+          [itemId]: (currentItems[itemId] ?? []).map((r) => (r.id === imageId ? updated : r)),
+        },
+      };
+    });
+  }, [id]);
+
+  const replyImagesAdapter = useMemo<ReplyImageAdapter>(
+    () => ({
+      byItem: replyImageMap,
+      loading: replyImagesLoading,
+      imageUrl: (imageId, opts) => (id ? chatImageUrl(id, imageId, opts) : ''),
+      importImage: id ? importChatImage : undefined,
+    }),
+    [replyImageMap, replyImagesLoading, id, importChatImage],
+  );
+
   const shortcuts = useChatShortcuts(chat?.cwd ?? cwd.trim(), data?.turns, input, text, setText, locked, {
     live: data?.commands, agent, profile: toolProfile, unavailable, run: runAppCommand, limits: showLimits,
   });
@@ -797,8 +1085,9 @@ export function ChatView({
     setPicking(true);
     setError('');
     try {
+      const start = projectDisplayCwd || undefined;
       const choose = window.agentvanDesktop?.pickDirectory;
-      const path = choose ? await choose(cwd || undefined) : (await api.pickDirectory(cwd || undefined)).path;
+      const path = choose ? await choose(start) : (await api.pickDirectory(start)).path;
       if (path) setCwd(path);
     } catch { setError('Could not open the folder picker. Enter a project path.'); }
     finally { setPicking(false); }
@@ -827,6 +1116,8 @@ export function ChatView({
         setMode(undefined);
         setTools(undefined);
         setModelOverride(undefined);
+        setNextTurnReview(false);
+        setDraftReviewMode('off');
         const active = useStore.getState().active;
         if (cmd.action === 'create' && active === pane && active?.kind === 'chat' && !active.id && active.sourceId === origin?.session.id) open(response.id);
         else input.current?.focus();
@@ -908,27 +1199,34 @@ export function ChatView({
         }
       }
 
+      const isSlash = Boolean(nativeChatCommand(agent, content));
+      const reviewIntent = agent === 'codex' && !isSlash
+        ? (!chat
+          ? (draftReviewMode !== 'off' ? { mode: draftReviewMode, reviewer: 'claude-code' as const, model: effectiveReviewModel } : undefined)
+          : (nextTurnReview ? { mode: 'next-turn' as const, reviewer: 'claude-code' as const, model: effectiveReviewModel } : undefined))
+        : undefined;
       const prompt = {
         confirmFull: permission === 'full',
         turnId,
         text: content,
-        attachments: draft.payload,
+        attachments: isGemini ? undefined : draft.payload,
         ...(uploadedIds?.length ? { uploads: uploadedIds } : {}),
         permission,
         claudeProfile,
         codexProfile,
         antigravityProfile,
+        ...(reviewIntent ? { review: reviewIntent } : {}),
       };
       const source = origin && { id: origin.session.id, revision: origin.preview.revision,
         mode: fork ? 'fork' as const : 'summary' as const };
       const modelUpdate = modelChanged ? {
         model: activeChoice.model,
-        effort: activeChoice.effort,
+        effort: isGemini ? undefined : activeChoice.effort,
         ...(agent === 'codex' ? { fast: activeChoice.fast } : {}),
       } : {};
       await command(chat ? { action: 'send', id, previous: chat.turnId, ...modelUpdate, ...prompt } :
         { action: 'create', agent, cwd: cwd.trim(), projectId: project.data?.projectId, model: activeChoice.model,
-          effort: activeChoice.effort || undefined, fast: activeChoice.fast || undefined, source, ...prompt });
+          effort: isGemini ? undefined : (activeChoice.effort || undefined), fast: agent === 'codex' ? (activeChoice.fast || undefined) : undefined, source, ...prompt });
     } finally {
       sendingRef.current = false;
     }
@@ -1005,7 +1303,7 @@ export function ChatView({
             )}
             {chat?.source && <OriginalSession id={chat.source.id} />}
             {chat?.from && <button aria-label="Original chat" title="Original chat" onClick={() => open(chat.from!.id)}
-              className="rounded-md p-2 hover:bg-hover"><Icon name="switch" size={15} /></button>}
+              className="rounded-md p-2 hover:bg-hover"><Icon name="restore" size={15} /></button>}
             <button
               type="button"
               aria-label="Find in chat"
@@ -1021,23 +1319,38 @@ export function ChatView({
                 type="button"
                 aria-label="Live Routes"
                 title={`Live Routes (${IS_MAC ? '⌘⇧O' : 'Ctrl ⇧ O'})`}
-                onClick={() => useStore.getState().openRoutes(chat.checkoutRoot ?? chat.cwd)}
+                onClick={() => useStore.getState().openRoutes(chat.repoRoot ?? chat.checkoutRoot ?? chat.cwd)}
                 className="flex items-center gap-1.5 rounded-md p-2 hover:bg-hover"
               >
                 <Icon name="routes" size={15} />
-                <span className="hidden @min-[580px]/chat:inline">Routes</span>
+                <span className="hidden @min-[640px]/chat:inline">Routes</span>
               </button>
-              <ContinueOnPhone chat={chat} />
+              {chat.agent !== 'gemini' && <ContinueOnPhone chat={chat} />}
               <button aria-label="Shell" title="Shell" aria-pressed={shell} onClick={() => setShell(!shell)}
                 className="rounded-md p-2 hover:bg-hover aria-pressed:bg-hover aria-pressed:text-accent"><Icon name="terminal" size={15} /></button>
-              <button aria-label="Changes" title="Changes, context and handoff" aria-expanded={!!tab}
-                onClick={() => setTab(tab ? undefined : 'Changes')}
-                className="flex items-center gap-1.5 rounded-md p-2 hover:bg-hover aria-expanded:bg-hover aria-expanded:text-accent">
+              <button
+                type="button"
+                aria-label="Handoff"
+                title="Hand off to another agent or machine"
+                aria-expanded={tab === 'Handoff'}
+                onClick={() => setTab(tab === 'Handoff' ? undefined : 'Handoff')}
+                className="flex items-center gap-1.5 rounded-md p-2 hover:bg-hover aria-expanded:bg-hover aria-expanded:text-accent"
+              >
+                <Icon name="switch" size={15} /><span className="hidden @min-[480px]/chat:inline">Handoff</span>
+              </button>
+              <button
+                type="button"
+                aria-label="Changes"
+                title="Changes and context"
+                aria-expanded={!!tab && tab !== 'Handoff'}
+                onClick={() => setTab(tab && tab !== 'Handoff' ? undefined : 'Changes')}
+                className="flex items-center gap-1.5 rounded-md p-2 hover:bg-hover aria-expanded:bg-hover aria-expanded:text-accent"
+              >
                 <Icon name="panel-right" size={15} /><span className="hidden @min-[410px]/chat:inline">Changes</span>
               </button>
             </>}
             <button aria-label="New chat" title="New chat" onClick={() => open('')} className="flex items-center gap-1 rounded-lg p-2 hover:bg-raised">
-              <Icon name="plus" size={14} /><span className="hidden @min-[510px]/chat:inline">New chat</span>
+              <Icon name="plus" size={14} /><span className="hidden @min-[560px]/chat:inline">New chat</span>
             </button>
           </div>}
         </header>
@@ -1073,6 +1386,7 @@ export function ChatView({
         )}
         {id || origin ? (
           <TranscriptProject value={chat?.cwd ?? origin?.preview.cwd}>
+            <ReplyImagesProvider adapter={replyImagesAdapter}>
             <div ref={findScopeRef} className="flex min-h-0 flex-1 flex-col">
           {activeSubagent && chat ? (
             <SubagentContextView
@@ -1085,10 +1399,7 @@ export function ChatView({
               scrollSeq={contextScrollSeq}
             />
           ) : (
-          <div ref={scroller} onScroll={e => {
-            const el = e.currentTarget;
-            pinned.current = el.scrollHeight - el.scrollTop - el.clientHeight < 56;
-          }} className="min-h-0 flex-1 overflow-y-auto">
+          <ChatScroller scroller={scroller} pinned={pinned}>
             {activeFind && !chatFind.open && (
               <div className="sticky top-0 z-10 flex items-center justify-between gap-2 border-b border-border bg-raised/95 px-4 py-1.5 text-xs backdrop-blur">
                 <span className="truncate text-muted">
@@ -1114,26 +1425,41 @@ export function ChatView({
             )}
             <div className={column + ' space-y-6 py-6 @min-[900px]/chat:space-y-8'}>
               {origin && <EarlierMessages messages={origin.preview.messages} terms={highlightTerms} />}
-              {data?.turns.map((turn, index) => (
-                <Turn
-                  key={turn.id}
-                  turn={turn}
-                  quote={quote}
-                  chatId={chat?.id}
-                  modelBadge={turnModelBadge(turn, index > 0 ? data.turns[index - 1] : undefined, models)}
-                  onOpenSubagent={subagents.length ? openSubagent : undefined}
-                  terms={highlightTerms}
-                  targetItemId={chatFind.open ? undefined : activeFind?.itemId}
-                />
-              ))}
+              {data?.turns.map((turn, index) => {
+                const turnReview = reviewByTurn.get(turn.id);
+                return (
+                  <div key={turn.id} className="space-y-3">
+                    <Turn
+                      turn={turn}
+                      quote={quote}
+                      chatId={chat?.id}
+                      modelBadge={turnModelBadge(turn, index > 0 ? data.turns[index - 1] : undefined, models)}
+                      onOpenSubagent={subagents.length ? openSubagent : undefined}
+                      terms={highlightTerms}
+                      targetItemId={chatFind.open ? undefined : activeFind?.itemId}
+                    />
+                    {turnReview && (
+                      <ChatReviewCard
+                        review={turnReview}
+                        isOlderTurn={index < data.turns.length - 1}
+                        busy={reviewBusy}
+                        onCancel={r => void handleCancelReview(r)}
+                        onDismiss={(r, fid, d) => void handleDismissFinding(r, fid, d)}
+                        onAddToDraft={handleAddFindingsToDraft}
+                      />
+                    )}
+                  </div>
+                );
+              })}
               {id && <div role="status" className="flex items-center gap-2 px-3 text-xs text-muted">
                 {running && <span className="size-2 animate-pulse rounded-full bg-accent" />}
                 {missing ? 'Chat unavailable. Start a new chat.' : !online ? 'Connecting…' : chat?.archived ? 'Sending a message will restore this chat.' : chat && chatStatusLabel[chat.status]}
               </div>}
             </div>
-          </div>
+          </ChatScroller>
           )}
             </div>
+            </ReplyImagesProvider>
           </TranscriptProject>
         ) : (
           <div className={column + ' flex flex-1 flex-col justify-end pb-5 pt-8'}>
@@ -1144,7 +1470,7 @@ export function ChatView({
               permission === 'deny-edits' ? `Choose a project. ${label} can read files but cannot edit them.` :
               `Choose a project. ${label} can read its files and will ask before editing.`}</p>
             <div className="mt-5">
-              <ProjectDirectory label="Project folder" cwd={cwd} change={path => { setError(''); setCwd(path); }}
+              <ProjectDirectory label="Project folder" cwd={projectDisplayCwd} change={path => { setError(''); setCwd(path); }}
                 browse={pick} picking={picking} disabled={locked} />
             </div>
           </div>
@@ -1174,15 +1500,65 @@ export function ChatView({
             </div>
           )}
           {origin && <SourceEditor origin={origin} fork={fork} target={label} disabled={locked} onBusy={setSummarizing}
-            toggle={canFork ? () => setPreferSummary(!preferSummary) : undefined} text={summary} change={setSummary} />}
+            toggle={canFork ? () => setPreferSummary(!preferSummary) : undefined} text={summary} change={setSummary}
+            extraChars={text.trim() ? text.trim().length + (summary.trim() ? 2 : 0) : 0} />}
           {message.length > 64000 && <p role="alert" className="mb-2 text-xs text-error">Shorten the summary or message to 64,000 characters combined.</p>}
           {chat?.source?.mode === 'fork' && chat.status === 'error' && <button className={button + ' mb-2'}
             onClick={() => useStore.getState().activate({ kind: 'chat', id: '', sourceId: chat.source!.id, useSummary: true })}>
             Start from the original session summary
           </button>}
           {connected && !installed && <p className="mb-2 text-xs text-attention">Restart AgentVan to enable the new agent selector.</p>}
-          {!available(agent) && <p role="alert" className="mb-2 text-xs text-error">Install {label} and restart AgentVan to use this agent.</p>}
-          {missingSession && <button className={button + ' mb-2'} onClick={() => open('')}>Start a new chat</button>}
+          {!available(agent) && <p role="alert" className="mb-2 text-xs text-error">
+            {agent === 'gemini'
+              ? 'Gemini Chat is currently disabled or unavailable. Existing messages stay readable here.'
+              : `Install ${label} and restart AgentVan to use this agent.`}
+          </p>}
+          {chat?.agent === 'gemini' && chat.status === 'error' && !running && (
+            <div className="mb-2 flex flex-wrap items-center gap-2 rounded-lg border border-border bg-bg px-3 py-2 text-xs">
+              <span className="text-muted">Review your message, retry after fixing sign-in or model selection, or continue in a terminal.</span>
+              <div className="ml-auto flex flex-wrap items-center gap-2">
+                {failedGeminiPrompt && text.trim() !== failedGeminiPrompt.trim() && (
+                  <button type="button" className={button} disabled={locked} onClick={() => {
+                    shortcuts.reset();
+                    setText(failedGeminiPrompt);
+                    input.current?.focus();
+                  }}>Load failed prompt</button>
+                )}
+                {available('gemini') && (text.trim() || failedGeminiPrompt) && (
+                  <button type="button" className={primary} disabled={locked || disabled} onClick={() => {
+                    const retryText = text.trim() || failedGeminiPrompt;
+                    if (chat.sessionId) {
+                      void command({
+                        action: 'send',
+                        id: chat.id,
+                        previous: chat.turnId,
+                        turnId: crypto.randomUUID(),
+                        text: retryText,
+                        permission: 'deny-edits',
+                        ...(modelChanged ? { model: activeChoice.model } : {}),
+                      });
+                    } else {
+                      void command({
+                        action: 'create',
+                        agent: 'gemini',
+                        cwd: chat.cwd,
+                        model: activeChoice.model,
+                        permission: 'deny-edits',
+                        turnId: crypto.randomUUID(),
+                        text: retryText,
+                      });
+                    }
+                  }}>Retry</button>
+                )}
+                <button type="button" className={button} disabled={locked} onClick={() => useStore.getState().openLauncher({
+                  agent: 'gemini',
+                  cwd: chat.cwd,
+                  prompt: text.trim() || failedGeminiPrompt,
+                })}>Open terminal…</button>
+              </div>
+            </div>
+          )}
+          {missingSession && chat?.agent !== 'gemini' && <button className={button + ' mb-2'} onClick={() => open('')}>Start a new chat</button>}
           {chat && subagents.length > 0 && (
             <ChatSubagentBar
               subagents={subagents}
@@ -1256,12 +1632,16 @@ export function ChatView({
           </p>}
           <div className={'relative rounded-2xl border bg-bg p-3 shadow-sm transition-colors focus-within:border-accent/70 focus-within:ring-3 focus-within:ring-accent/10 @min-[900px]/chat:p-4 ' + (dragging ? 'border-accent' : 'border-border')}
             onDragOver={e => {
-              if (e.dataTransfer.types.includes('Files')) { e.preventDefault(); setDragging(!locked); }
+              if (e.dataTransfer.types.includes('Files')) { e.preventDefault(); setDragging(!locked && !isGemini); }
             }}
             onDragLeave={e => { if (!e.currentTarget.contains(e.relatedTarget as Node)) setDragging(false); }}
             onDrop={e => {
               e.preventDefault();
               setDragging(false);
+              if (isGemini) {
+                setError('Attachments are not supported in Gemini Chat yet.');
+                return;
+              }
               if (!locked) {
                 shortcuts.reset();
                 void draft.add(e.dataTransfer);
@@ -1334,6 +1714,11 @@ export function ChatView({
               />
             )}
             <DraftFiles draft={draft} disabled={locked} />
+            {isGemini && draft.files.length > 0 && (
+              <p role="alert" className="mb-2 text-xs text-attention">
+                Attachments are not supported in Gemini Chat yet. Remove attached files or switch agents to send them.
+              </p>
+            )}
             {shortcuts.menu}
             <textarea ref={input} {...shortcuts.slashProps} rows={3} maxLength={64000} aria-label={'Message ' + (agent === 'claude-code' ? 'Claude' : label)} placeholder={running ? 'Queue a follow-up with Enter…' : 'Ask ' + label + ' anything or type / for commands…'}
               title="/ for slash commands · @ to reference a project file · ↑ in an empty draft to recall previous prompts"
@@ -1341,6 +1726,10 @@ export function ChatView({
               onPaste={e => {
                 if (!e.clipboardData.files.length) return;
                 e.preventDefault();
+                if (isGemini) {
+                  setError('Attachments are not supported in Gemini Chat yet.');
+                  return;
+                }
                 if (!locked) {
                   shortcuts.reset();
                   void draft.add(e.clipboardData);
@@ -1356,7 +1745,7 @@ export function ChatView({
                 }
               }} />
             <div className="flex items-center gap-1.5">
-              <AttachButton draft={draft} disabled={locked} allowLargeText={largeUploadsSupported} />
+              {!isGemini && <AttachButton draft={draft} disabled={locked} allowLargeText={largeUploadsSupported} />}
               {!id ? <ModelPicker triggerRef={modelTrigger} agent={agent} models={models} value={activeChoice} change={setChoice} disabled={modelDisabled}
                 available={available} missing={kind => kind !== 'claude-code' && !installed ? '(restart required)' : '(not installed)'}
                 selectAgent={kind => {
@@ -1369,7 +1758,7 @@ export function ChatView({
                   setLimits(undefined);
                   setSelected(kind);
                   setTools(undefined);
-                  setMode(switchedPermission(cwd, kind, override));
+                  setMode(switchedPermission(repoRoot ?? activeCwd, kind, override));
                   setChoice({ model: '', effort: '', fast: false });
                   setError('');
                 }}
@@ -1420,24 +1809,39 @@ export function ChatView({
             </div>
           </div>
           <div className="mt-1.5 flex flex-wrap items-center justify-between gap-1">
-            <CheckoutPicker cwd={chat?.cwd ?? cwd.trim()} change={id || origin ? undefined : setCwd} browse={() => void pick()} disabled={locked} />
+            <CheckoutPicker cwd={activeCwd} checkouts={checkouts} change={id || origin ? undefined : setCwd} browse={() => void pick()} disabled={locked} />
             <div className="ml-auto flex shrink-0 items-center">
-              <ChatTools ref={toolsSelect} agent={agent} value={toolProfile} readOnly={permission === 'deny-edits'}
-                change={value => setTools({ turnId: chat?.turnId, key: project.key, value })}
+              {agent === 'codex' && (
+                <SecondOpinionControl
+                  mode={effectiveReviewMode}
+                  model={effectiveReviewModel}
+                  available={reviewAvailable}
+                  unavailableReason={reviewUnavailableReason}
+                  claudeModels={claudeReviewModels}
+                  disabled={locked || reviewBusy || (!!id && !online)}
+                  onOpen={() => { if (id) void refreshReviews(id); }}
+                  onSelectMode={m => void handleSelectReviewMode(m)}
+                  onSelectModel={m => void handleSelectReviewModel(m)}
+                />
+              )}
+              {!isGemini && <ChatTools ref={toolsSelect} agent={agent} value={toolProfile} readOnly={permission === 'deny-edits'}
+                change={value => setTools({ turnId: chat?.turnId, key: permissionKey, value })}
+                disabled={locked || !!waiting} />}
+              <PermissionPicker ref={permissionSelect} supervisedCapable={supervisedCapable} planCapable={agent === 'claude-code'} readOnlyOnly={isGemini} value={permission} change={value => setMode({ turnId: chat?.turnId, value, key: permissionKey })}
                 disabled={locked || !!waiting} />
-              <PermissionPicker ref={permissionSelect} supervisedCapable={supervisedCapable} planCapable={agent === 'claude-code'} value={permission} change={value => setMode({ turnId: chat?.turnId, value, key: project.key })}
-                disabled={locked || !!waiting} />
-              <ProjectPermissions key={project.key} project={project} disabled={locked || (!!id && !online)} />
+              {!isGemini && <ProjectPermissions key={project.key} project={project} disabled={locked || (!!id && !online)} />}
             </div>
           </div>
           <p className="mt-1 px-2 text-[11px] text-muted">
-            {restriction ? 'Phone · With Allow Continue, use “Continue with safe permissions” after this turn to switch to ' +
-              (agent === 'codex' ? 'Local' : 'Files') + ' tools and Ask before edits.'
-              : 'Phone · Replies supported with folder sharing and Allow Continue.'}
+            {isGemini
+              ? 'Desktop and web · Read-only text chat. Mobile control and attachments are not enabled for Gemini yet.'
+              : restriction ? 'Phone · With Allow Continue, use “Continue with safe permissions” after this turn to switch to ' +
+                (agent === 'codex' ? 'Local' : 'Files') + ' tools and Ask before edits.'
+                : 'Phone · Replies supported with folder sharing and Allow Continue.'}
           </p>
           {!id && project.error && !override && <p role="alert" className="px-2 text-xs text-error">{project.error}
             <button className="ml-2 underline" onClick={() => void project.update()}>Retry</button></p>}
-          {!id && project.data?.mode && !override && <p className="px-2 text-xs text-muted">Using the project default for {label}</p>}
+          {!id && ((project.data?.mode && !override) || (project.data?.toolProfile && !selectedTools && permission !== 'deny-edits')) && <p className="px-2 text-xs text-muted">Using the project default for {label}</p>}
           {chat && !running && codexAgentsEnabled(codexProfile) && !codexAgentsEnabled(chat.codexProfile) &&
             <p className="mt-1 px-2 text-xs text-attention">Enabling subagents starts a new Codex thread in this chat. It receives excerpts from the first and last five turns. Reattach any files you still need.</p>}
           {fork && codexAgentsEnabled(codexProfile) && <p className="mt-1 px-2 text-xs text-attention">

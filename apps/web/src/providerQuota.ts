@@ -242,7 +242,10 @@ export function normalizeProviderLimits(
       continue;
     }
     if (w.resetsAt <= now) continue;
+    // A label marks a limit that covers one model only, such as Claude's weekly Fable limit.
+    const group = typeof w.label === 'string' ? w.label.trim().slice(0, 40) : '';
     limits.push({
+      ...(group ? { group } : {}),
       minutes: w.minutes,
       remainingPct: round6(100 - w.used),
       resetsAt: w.resetsAt,
@@ -272,6 +275,8 @@ function isGeminiGroup(limit: QuotaLimit): boolean {
  * For Antigravity, prefers Gemini model group limits when present so third-party
  * Claude/GPT pool limits do not override Antigravity's native Gemini quota on the ring,
  * while still returning all active limits for the expanded breakdown.
+ * For Claude, account-wide windows come first for the same reason. A model-scoped
+ * limit (such as Fable) only drives the arc when no account-wide window is active.
  */
 export function selectLimitingQuota(
   limits: readonly QuotaLimit[],
@@ -285,6 +290,11 @@ export function selectLimitingQuota(
         const aGemini = isGeminiGroup(a);
         const bGemini = isGeminiGroup(b);
         if (aGemini !== bGemini) return aGemini ? -1 : 1;
+      }
+      if (agent === 'claude-code') {
+        const aScoped = a.group !== undefined;
+        const bScoped = b.group !== undefined;
+        if (aScoped !== bScoped) return aScoped ? 1 : -1;
       }
       return compareLimits(a, b);
     });

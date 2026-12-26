@@ -49,8 +49,16 @@ export function retainPhoneDrafts(chats: PhoneChat[]) {
   }
 }
 
+// New task/chat forms own their contents. Only register their lifetime with the native bridge.
+const dirtyForms = new Set<symbol>();
+export function registerUnsavedForm() {
+  const token = Symbol();
+  dirtyForms.add(token);
+  return () => { dirtyForms.delete(token); };
+}
+
 export function countUnsavedDrafts(): number {
-  let count = 0;
+  let count = dirtyForms.size;
   for (const draft of drafts.values()) {
     if (draft.text.trim().length > 0 || draft.files.length > 0 || (draft.uploads?.length ?? 0) > 0) count += 1;
   }

@@ -602,6 +602,7 @@ export function claudeChat(bin: string): ChatProvider {
       if (/^(AGENTVAN_|CLAUDECODE$|CLAUDE_CODE_SESSION_ID|ANTHROPIC_)/.test(key)) delete env[key];
     }
     env.AGENTVAN_MANAGED = '1';
+    if (options?.outputDir) env.AGENTVAN_TURN_OUTPUT_DIR = options.outputDir;
     const child = spawn(bin, claudeChatArgs(chat, resume, text, addDir), { env, cwd: chat.cwd, stdio: ['pipe', 'pipe', 'pipe'] });
     let closed = false;
     let settled = false;

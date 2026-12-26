@@ -5,9 +5,10 @@ import type { HandoffGit } from '@agentvan/shared';
 import { PassThrough } from 'node:stream';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import type { TaskDeps } from './tasks.ts';
-import { MODEL_CHOICES, phoneChatText, type ChatAttachment, type ChatRequest, type ChatSummary, type ChatTurn, type PhoneChat,
-  type ChatAnswer, type PhoneChatRequest, type PhoneChatOptions, type PhoneChatPage } from '@agentvan/shared';
+import { isHandoffMode, MODEL_CHOICES, parseReplyImageLinks, phoneChatText, type ChatAttachment, type ChatRequest, type ChatSummary, type ChatTurn, type PhoneChat,
+  type ChatAnswer, type PhoneChatRequest, type PhoneChatOptions, type PhoneChatPage, type ReplyImageRef } from '@agentvan/shared';
 import { ChatError, type ChatService } from '../chat/service.ts';
+import { ReplyImageError, type ReplyImageService } from '../chat/replyImages.ts';
 import { AttachmentError, prepareAttachments } from '../chat/attachments.ts';
 import { available, projectNames, type Devices } from './devices.ts';
 
@@ -29,9 +30,50 @@ function inProject(cwd: string, request: ChatRequest): request is PhoneChatReque
   return filesInProject(cwd, request);
 }
 
+// Keep Markdown destinations and image metadata in sync without sending host
+// paths. A link is only a lookup key in the message, never a download URL.
+function escapeLinkLabel(raw: string): string {
+  return raw.replace(/([[\]\\])/g, '\\$1');
+}
+
+function sharedReply(text: string, refs?: ReplyImageRef[]) {
+  const images: ReplyImageRef[] = [];
+  const byHref = new Map(refs?.map(ref => [ref.href, ref]));
+  const assignedHrefs = new Map<string, string>();
+  let visible = '';
+  let cursor = 0;
+  let visibleEnd = text.length;
+  const links = parseReplyImageLinks(text, Number.POSITIVE_INFINITY, start => { visibleEnd = start; });
+  for (const link of links) {
+    const ref = byHref.get(link.href);
+    const replacedPathCaption = link.caption === link.href || link.caption === link.path;
+    const plainLabel = replacedPathCaption ? link.filename : link.caption;
+    visible += text.slice(cursor, link.start);
+    if (ref) {
+      let href = assignedHrefs.get(link.href);
+      const mdLabel = replacedPathCaption ? escapeLinkLabel(link.filename) : link.caption;
+      if (!href) {
+        const ext = (link.filename.split('.').at(-1) ?? 'png').toLowerCase();
+        href = assignedHrefs.size.toString(36) + '.' + ext;
+        assignedHrefs.set(link.href, href);
+        images.push({ ...ref, href, caption: plainLabel });
+      }
+      visible += (link.syntax === 'image' ? '!' : '') + '[' + mdLabel + '](' + href + ')';
+    } else {
+      visible += plainLabel || link.filename;
+    }
+    cursor = link.end;
+  }
+  return { text: visible + text.slice(cursor, visibleEnd), images };
+}
+
 // Keep tool details on desktop. A phone sees answer history only for its own current grant.
 const toolNames = new Set(['Read', 'Grep', 'Glob', 'Command', 'Bash', 'Edit', 'Write', 'Patch', 'Patch failed', 'Denied']);
-function messagesFor(turn: ChatTurn, grant: string): PhoneChatPage['messages'] {
+function messagesFor(
+  turn: ChatTurn,
+  grant: string,
+  imagesByItem?: Record<string, ReplyImageRef[]>,
+): PhoneChatPage['messages'] {
   const messages: PhoneChatPage['messages'] = [];
   const activity: string[] = [];
   for (const item of turn.items) {
@@ -50,7 +92,18 @@ function messagesFor(turn: ChatTurn, grant: string): PhoneChatPage['messages'] {
       } else if (/^(Edit|Write|Patch) · (Allowed once|Denied|Denied by user|Blocked by permissions)$/.test(item.label))
         activity.push(item.label);
       else if (item.label.startsWith('AskUserQuestion · ')) activity.push('Question resolved');
-    } else messages.push({ kind: item.kind, text: item.text.slice(0, 4000), truncated: item.text.length > 4000 });
+    } else {
+      const raw = item.text.slice(0, 4000);
+      const { text, images } = item.kind === 'assistant'
+        ? sharedReply(raw, imagesByItem?.[item.id])
+        : { text: raw, images: [] };
+      messages.push({
+        kind: item.kind,
+        text: text.slice(0, 4000),
+        truncated: item.text.length > 4000 || text.length > 4000,
+        ...(images.length ? { itemId: item.id, images } : {}),
+      });
+    }
   }
   if (messages[0]) {
     messages[0].turnStart = true;
@@ -67,14 +120,23 @@ function messagesFor(turn: ChatTurn, grant: string): PhoneChatPage['messages'] {
 }
 
 export function chatRoutes(api: FastifyInstance, chats: ChatService | undefined, devices: Devices,
-  identify: (req: FastifyRequest) => Device | undefined, adapters: TaskDeps['adapters']) {
+  identify: (req: FastifyRequest) => Device | undefined, adapters: TaskDeps['adapters'], replyImages?: ReplyImageService) {
   const streams = new Set<PassThrough>();
+  function sharedImages(chatId: string, root: string, turns: ChatTurn[]) {
+    try {
+      return replyImages?.listForChat(chatId, { requireRoot: root, turns });
+    } catch {
+      // A preview failure must not break message history or the live stream.
+      return undefined;
+    }
+  }
   const offIdle = chats?.onIdle(chat => {
+    if (chat.agent === 'gemini') return;
     devices.notifyChatResult(chat.id, chat.cwd, chat.status === 'error' ? 'failed' : chat.status === 'stopped' ? 'stopped' : 'done');
   });
   const desktopOnly = (chat: ChatSummary) => chats?.phoneControls(chat).restriction;
   const unsubscribe = chats?.onRequest((chat, request) => {
-    if (desktopOnly(chat)) return;
+    if (chat.agent === 'gemini' || desktopOnly(chat)) return;
     if (inProject(chat.cwd, request)) devices.notifyChat(chat.id, chat.cwd, request.tool === 'AskUserQuestion');
   });
   api.addHook('preClose', async () => {
@@ -83,7 +145,9 @@ export function chatRoutes(api: FastifyInstance, chats: ChatService | undefined,
     for (const stream of streams) stream.end();
   });
 
-  const forms = new Map<string, PhoneChatOptions & { expires: number; applied?: boolean }>();
+  const forms = new Map<string, PhoneChatOptions & {
+    expires: number; applied?: boolean; versions: Map<string, string | undefined>;
+  }>();
   // One receipt per device covers an ambiguous POST without retaining prompt text.
   const receipts = new Map<string, { ticket: string; hash: string; id: string; expires: number }>();
   const creatable = (device?: Device) =>
@@ -91,7 +155,8 @@ export function chatRoutes(api: FastifyInstance, chats: ChatService | undefined,
 
   api.get('/chats/options', async req => {
     const device = identify(req)!;
-    const enabled = creatable(device).length ? chats?.available() ?? [] : [];
+    // Mobile and remote control are deferred for Gemini Chat v1.
+    const enabled = creatable(device).length ? (chats?.available() ?? []).filter(agent => agent !== 'gemini') : [];
     const [claude, codex, antigravity] = await Promise.all([
       enabled.includes('claude-code') ? adapters?.get('claude-code')?.listModels?.().catch(() => []) : [],
       enabled.includes('codex') ? adapters?.get('codex')?.listModels?.().catch(() => []) : [],
@@ -107,7 +172,8 @@ export function chatRoutes(api: FastifyInstance, chats: ChatService | undefined,
     for (const [id, form] of forms) if (form.expires <= Date.now()) forms.delete(id);
     for (const [id, receipt] of receipts) if (receipt.expires <= Date.now()) receipts.delete(id);
     if (projects.length && agents.length)
-      forms.set(device.id, { ticket, agents, projects, expires: Date.now() + 30 * 60_000 });
+      forms.set(device.id, { ticket, agents, projects, expires: Date.now() + 30 * 60_000,
+        versions: new Map(grants.map(p => [p.id, p.accessVersion])) });
     return { projects, agents: projects.length ? agents : [], ticket, machineHandoff: true } satisfies PhoneChatOptions;
   });
 
@@ -125,7 +191,8 @@ export function chatRoutes(api: FastifyInstance, chats: ChatService | undefined,
       if (!grant) return reply.code(403).send({ error: 'Check Git handoff access.' });
       const form = forms.get(device.id);
       const authorized = () => !reply.raw.destroyed && forms.get(device.id) === form && !!form &&
-        form.expires > Date.now() && creatable(identify(req)).some(p => p.id === project && p.gitHandoff);
+        form.expires > Date.now() && creatable(identify(req)).some(p =>
+          p.id === project && p.gitHandoff && p.accessVersion === form.versions.get(project));
       if (!form || form.ticket !== ticket || form.applied || !form.projects.some(p => p.id === project && p.gitHandoff) || !authorized())
         return reply.code(409).send({ error: 'Prepare a new handoff.' });
       if (patch !== undefined) form.applied = true;
@@ -152,8 +219,10 @@ export function chatRoutes(api: FastifyInstance, chats: ChatService | undefined,
     const form = forms.get(device.id);
     if (!form || form.ticket !== ticket || form.expires <= Date.now() || !form.projects.some(p => p.id === project))
       return reply.code(409).send({ error: 'Form expired or already used. Check Chats before retrying.' });
+    if (form.versions.get(project) !== grant.accessVersion)
+      return reply.code(403).send({ error: 'Folder permissions changed. Reload the form.' });
     const choice = form.agents.find(a => a.agent === agent);
-    if (!choice || (model !== '' && !choice.models.some(m => m.value === model)) ||
+    if (agent === 'gemini' || !choice || (model !== '' && !choice.models.some(m => m.value === model)) ||
         Object.keys(req.body).some(key => !['ticket', 'project', 'agent', 'model', 'prompt', 'attachments', 'handoff'].includes(key)))
       return reply.code(400).send({ error: 'Choose an available agent and model.' });
     try {
@@ -164,7 +233,7 @@ export function chatRoutes(api: FastifyInstance, chats: ChatService | undefined,
         agent: choice.agent, model, text, attachments, permission: handoff ?? 'ask', portable: handoff ? true : undefined },
         // A submitted handoff can outlive the connection. Its receipt answers an identical retry.
         { grant: grant.id, authorized: () => (!!hash || !reply.raw.destroyed) &&
-          creatable(identify(req)).some(p => p.id === grant.id) });
+          creatable(identify(req)).some(p => p.id === grant.id && p.accessVersion === grant.accessVersion) });
       if (hash) receipts.set(device.id, { ticket, hash, id: chat.id, expires: form.expires });
       return { id: chat.id };
     } catch (err) {
@@ -174,7 +243,7 @@ export function chatRoutes(api: FastifyInstance, chats: ChatService | undefined,
   });
 
   function action(device: Device, chat: ChatSummary): PhoneChat['action'] {
-    if (!device.canContinue || !chats) return;
+    if (!device.canContinue || !chats || chat.agent === 'gemini') return;
     if (chat.status === 'approval') {
       if (desktopOnly(chat)) return;
       const pending = chats.pending(chat.id);
@@ -194,6 +263,7 @@ export function chatRoutes(api: FastifyInstance, chats: ChatService | undefined,
     if (!device || !chats || !device.chatProjects?.length) return;
     let chat: ChatSummary;
     try { chat = chats.get(id); } catch { return; }
+    if (chat.agent === 'gemini') return;
     const grant = device.chatProjects.find(g => g.path === chat.cwd && available(g));
     if (grant) return { device, chat, grant, control: action(device, chat) };
   }
@@ -215,7 +285,8 @@ export function chatRoutes(api: FastifyInstance, chats: ChatService | undefined,
     try {
       const data = await chats.machinePatch(current.chat.id);
       const latest = resolve(req, req.params.id);
-      if (!latest?.device.canContinue || latest.grant.id !== current.grant.id || !latest.grant.gitHandoff)
+      if (!latest?.device.canContinue || latest.grant.id !== current.grant.id || !latest.grant.gitHandoff ||
+          latest.grant.accessVersion !== current.grant.accessVersion)
         return reply.code(403).send({ error: 'Check Git handoff access.' });
       return { ...data, grant: latest.grant.id };
     } catch (err) {
@@ -224,14 +295,22 @@ export function chatRoutes(api: FastifyInstance, chats: ChatService | undefined,
     }
   });
 
-  api.get<{ Params: { id: string } }>('/chat/:id/handoff', async (req, reply) => {
+  api.get<{ Params: { id: string }; Querystring: { mode?: string } }>('/chat/:id/handoff', async (req, reply) => {
     const current = resolve(req, req.params.id);
     if (!current?.device.canContinue || !chats) return reply.code(403).send({ error: 'Check chat sharing on desktop.' });
+    const rawMode = req.query?.mode;
+    if (rawMode !== undefined && rawMode !== '' && !isHandoffMode(rawMode)) {
+      return reply.code(400).send({ error: 'Invalid handoff mode.' });
+    }
+    const mode = rawMode && isHandoffMode(rawMode) ? rawMode : 'smart';
     try {
       const grant = current.grant.id;
       // Apply the same visibility and truncation as history, excluding question answers and tools.
-      const draft = chats.machineHandoff(current.chat.id, turn =>
-        messagesFor({ ...turn, items: turn.items.filter(item => item.kind !== 'marker') }, grant));
+      const draft = chats.machineHandoff(
+        current.chat.id,
+        turn => messagesFor({ ...turn, items: turn.items.filter(item => item.kind !== 'marker') }, grant),
+        { mode },
+      );
       return { ...draft, grant };
     } catch (err) {
       if (err instanceof ChatError) return reply.code(409).send({ error: err.message });
@@ -247,13 +326,43 @@ export function chatRoutes(api: FastifyInstance, chats: ChatService | undefined,
     if (before !== undefined && (typeof before !== 'string' || !/^[1-9]\d*$/.test(before) || !Number.isSafeInteger(+before)))
       return reply.code(400).send({ error: 'Invalid cursor.' });
     const page = chats.page(chat.id, before ? +before : undefined);
-    const messages = page.turns.flatMap(turn => messagesFor(turn, current.grant.id));
+    const imagesByItem = sharedImages(chat.id, current.grant.path, page.turns);
+    const messages = page.turns.flatMap(turn => messagesFor(turn, current.grant.id, imagesByItem));
     const pending = !before && control === 'decide' ? chats.pending(chat.id) : undefined;
     const visible = pending && inProject(chat.cwd, pending) ? { ...pending } : undefined;
     if (visible) delete visible.projectRule;
     return { messages, before: page.before, turnId: chat.turnId,
       pending: visible } satisfies PhoneChatPage;
   });
+
+  // Recheck device authentication, pinned folder grant, and conversation ownership on every image read.
+  api.get<{ Params: { id: string; imageId: string }; Querystring: { variant?: string; download?: string } }>(
+    '/chat/:id/images/:imageId',
+    async (req, reply) => {
+      const current = resolve(req, req.params.id);
+      if (!current || !replyImages) return reply.code(404).send({ error: 'Image unavailable.' });
+      try {
+        const served = replyImages.readImage({
+          scope: 'chat',
+          conversationId: current.chat.id,
+          imageId: req.params.imageId,
+          requireRoot: current.grant.path,
+        });
+        reply
+          .header('content-type', served.mime)
+          .header('x-content-type-options', 'nosniff')
+          .header('content-security-policy', "default-src 'none'; sandbox")
+          .header('cache-control', 'private, no-store');
+        if (req.query.download === '1' || req.query.download === 'true') {
+          reply.header('content-disposition', `attachment; filename="${served.downloadName}"`);
+        }
+        return reply.send(served.bytes);
+      } catch (err) {
+        if (err instanceof ReplyImageError) return reply.code(err.status).send({ error: err.message });
+        throw err;
+      }
+    },
+  );
 
   // Only stream the visible turn. Recheck the cookie and pinned folder before every write.
   api.get<{ Params: { id: string }; Querystring: { turn: string } }>('/chat/:id/live', async (req, reply) => {
@@ -273,7 +382,8 @@ export function chatRoutes(api: FastifyInstance, chats: ChatService | undefined,
           return;
         }
         const done = latest.status !== 'working';
-        stream.write('data: ' + JSON.stringify({ messages: messagesFor(turn, grant.id), done }) + '\n\n');
+        const imagesByItem = sharedImages(chat.id, grant.path, [turn]);
+        stream.write('data: ' + JSON.stringify({ messages: messagesFor(turn, grant.id, imagesByItem), done }) + '\n\n');
         if (done) stream.end();
       };
       if (latest.status !== 'working') {
@@ -348,6 +458,7 @@ export function chatRoutes(api: FastifyInstance, chats: ChatService | undefined,
     if (!chats || !grants?.length) return [];
     const names = projectNames(grants);
     return chats.list().flatMap(chat => {
+      if (chat.agent === 'gemini') return [];
       const index = grants.findIndex(g => g.path === chat.cwd);
       if (index === -1) return [];
       const { id, title, updatedAt, status, agent, model, turnId } = chat;

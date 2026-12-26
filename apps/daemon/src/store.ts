@@ -1,4 +1,6 @@
 import { EventEmitter } from 'node:events';
+import fs from 'node:fs';
+import path from 'node:path';
 import type {
   AgentKind,
   Attention,
@@ -15,12 +17,14 @@ import type {
 import { LAUNCH_PROFILES } from '@agentvan/shared';
 import type { TranscriptSummary } from './adapters/types.ts';
 import type { DB } from './db.ts';
+import { resolveLinkedRepoRoot } from './git-project.ts';
 
 export interface SessionRow {
   turnStartedAt?: string;
   id: string;
   agentKind: AgentKind;
   projectCwd: string | null;
+  repoRoot?: string | null;
   cwd: string | null;
   terminalId: string | null;
   origin: 'panel' | 'external';
@@ -44,6 +48,7 @@ interface RawSession {
   id: string;
   agent_kind: string;
   project_cwd: string | null;
+  repo_root: string | null;
   cwd: string | null;
   terminal_id: string | null;
   origin: string;
@@ -96,6 +101,7 @@ function toRow(r: RawSession): SessionRow {
     id: r.id,
     agentKind: r.agent_kind,
     projectCwd: r.project_cwd,
+    repoRoot: r.repo_root,
     cwd: r.cwd,
     terminalId: r.terminal_id,
     origin: r.origin === 'panel' ? 'panel' : 'external',
@@ -117,12 +123,15 @@ function toRow(r: RawSession): SessionRow {
 export function toSessionDTO(row: SessionRow, externalHost?: string | null): SessionDTO {
   const s = row.summary;
   const liveExternal = row.origin === 'external' && !row.terminalId && row.status !== 'ended';
+  const projectCwd = row.summary?.cwd || row.projectCwd || row.cwd || null;
+  const repoRoot = row.repoRoot ?? resolveLinkedRepoRoot(projectCwd) ?? null;
   return {
     turnStartedAt: row.turnStartedAt,
     dailyUsage: s?.dailyUsage,
     id: row.id,
     agentKind: row.agentKind,
-    projectCwd: row.summary?.cwd || row.projectCwd || row.cwd || null,
+    projectCwd,
+    ...(repoRoot ? { repoRoot } : {}),
     cwd: row.cwd ?? s?.cwd ?? null,
     terminalId: row.terminalId,
     origin: row.origin,
@@ -223,28 +232,61 @@ export class Store extends EventEmitter<{ change: [ServerMessage] }> {
   }
 
   ownsChat(id: string): boolean {
-    return Boolean(this.db.prepare("SELECT 1 FROM chats WHERE id = ? OR json_extract(summary, '$.sessionId') = ?").get(id, id));
+    return Boolean(this.db.prepare(`SELECT 1 FROM chat_previous_sessions WHERE session_id = ?
+      UNION ALL SELECT 1 FROM chats WHERE id = ? OR json_extract(summary, '$.sessionId') = ? LIMIT 1`).get(id, id, id));
   }
 
   listRemovedHistory(): string[] {
     return this.db.prepare<[], string>('SELECT session_id FROM removed_history').pluck().all();
   }
 
-  /** Removes this project's past sessions from History without touching their source transcripts. */
+  /** Removes this project's past sessions (including linked worktrees) from History without touching their source transcripts. */
   removeProjectHistory(cwd: string): string[] {
-    const sessionIds = this.db
-      .prepare<[string], string>(
-        `INSERT OR IGNORE INTO removed_history (session_id)
-         SELECT id FROM sessions
-         WHERE COALESCE(NULLIF(json_extract(summary, '$.cwd'), ''), project_cwd, cwd, '') = ?
-           AND json_extract(summary, '$.messageCount') > 0
+    const candidates = this.db
+      .prepare<[], { id: string; base: string; repo_root: string | null }>(
+        `SELECT id,
+                COALESCE(NULLIF(json_extract(summary, '$.cwd'), ''), project_cwd, cwd, '') AS base,
+                repo_root
+         FROM sessions
+         WHERE json_extract(summary, '$.messageCount') > 0
+           AND id NOT IN (SELECT session_id FROM removed_history)
            AND NOT EXISTS (
              SELECT 1 FROM terminals WHERE closed_at IS NULL AND current_session_id = sessions.id
-           )
-         RETURNING session_id`,
+           )`,
       )
-      .pluck()
-      .all(cwd);
+      .all();
+
+    const canonicalizePath = (p: string): string => {
+      if (!p || !path.isAbsolute(p)) return p;
+      const normalized = path.resolve(p);
+      try {
+        return fs.realpathSync(normalized);
+      } catch {
+        return normalized;
+      }
+    };
+    const canonicalTarget = canonicalizePath(cwd);
+    const matchedIds: string[] = [];
+    for (const c of candidates) {
+      const grouping = c.repo_root || (c.base ? resolveLinkedRepoRoot(c.base) : null) || c.base;
+      if (
+        grouping === cwd ||
+        c.base === cwd ||
+        (canonicalTarget && path.isAbsolute(canonicalTarget) &&
+          (canonicalizePath(grouping) === canonicalTarget || canonicalizePath(c.base) === canonicalTarget))
+      ) {
+        matchedIds.push(c.id);
+      }
+    }
+    if (!matchedIds.length) return [];
+
+    const insert = this.db.prepare('INSERT OR IGNORE INTO removed_history (session_id) VALUES (?)');
+    const sessionIds: string[] = [];
+    this.db.transaction(() => {
+      for (const id of matchedIds) {
+        if (insert.run(id).changes > 0) sessionIds.push(id);
+      }
+    })();
     if (sessionIds.length) this.emit('change', { type: 'history-removed', sessionIds });
     return sessionIds;
   }
@@ -256,47 +298,53 @@ export class Store extends EventEmitter<{ change: [ServerMessage] }> {
 
   /** Writes the row and broadcasts the change. `silent` suppresses the broadcast during bulk indexing. */
   saveSession(row: SessionRow, opts: { silent?: boolean } = {}): void {
+    const baseCwd = row.summary?.cwd || row.projectCwd || row.cwd || null;
+    const repoRoot = row.repoRoot ?? resolveLinkedRepoRoot(baseCwd) ?? null;
+    const savedRow = repoRoot !== (row.repoRoot ?? null) ? { ...row, repoRoot } : row;
     this.db
       .prepare(
-        `INSERT INTO sessions (id, agent_kind, project_cwd, cwd, terminal_id, origin, status, unread, attention, hook_seen,
+        `INSERT INTO sessions (id, agent_kind, project_cwd, repo_root, cwd, terminal_id, origin, status, unread, attention, hook_seen,
                                last_event_at, ended_at, transcript_path, transcript_offset, summary, last_error,
                                last_activity_at, created_at, turn_started_at)
-         VALUES (@id, @agent_kind, @project_cwd, @cwd, @terminal_id, @origin, @status, @unread, @attention, @hook_seen,
+         VALUES (@id, @agent_kind, @project_cwd, @repo_root, @cwd, @terminal_id, @origin, @status, @unread, @attention, @hook_seen,
                  @last_event_at, @ended_at, @transcript_path, @transcript_offset, @summary, @last_error,
                  @last_activity_at, @created_at, @turn_started_at)
          ON CONFLICT(id) DO UPDATE SET
            turn_started_at = excluded.turn_started_at,
-           project_cwd = excluded.project_cwd, cwd = excluded.cwd, terminal_id = excluded.terminal_id, origin = excluded.origin,
+           project_cwd = excluded.project_cwd,
+           repo_root = excluded.repo_root,
+           cwd = excluded.cwd, terminal_id = excluded.terminal_id, origin = excluded.origin,
            status = excluded.status, unread = excluded.unread, attention = excluded.attention,
            hook_seen = excluded.hook_seen, last_event_at = excluded.last_event_at, ended_at = excluded.ended_at,
            transcript_path = excluded.transcript_path, transcript_offset = excluded.transcript_offset,
            summary = excluded.summary, last_error = excluded.last_error, last_activity_at = excluded.last_activity_at`,
       )
       .run({
-        id: row.id,
-        turn_started_at: row.turnStartedAt ?? null,
-        agent_kind: row.agentKind,
-        project_cwd: row.projectCwd,
-        cwd: row.cwd,
-        terminal_id: row.terminalId,
-        origin: row.origin,
-        status: row.status,
-        unread: row.unread ? 1 : 0,
-        attention: row.attention ? JSON.stringify(row.attention) : null,
-        hook_seen: row.hookSeen ? 1 : 0,
-        last_event_at: row.lastEventAt,
-        ended_at: row.endedAt,
-        transcript_path: row.transcriptPath,
-        transcript_offset: row.transcriptOffset,
-        summary: row.summary ? JSON.stringify(row.summary) : null,
-        last_error: row.lastError ? JSON.stringify(row.lastError) : null,
-        last_activity_at: row.lastActivityAt,
-        created_at: row.createdAt,
+        id: savedRow.id,
+        turn_started_at: savedRow.turnStartedAt ?? null,
+        agent_kind: savedRow.agentKind,
+        project_cwd: savedRow.projectCwd,
+        repo_root: repoRoot,
+        cwd: savedRow.cwd,
+        terminal_id: savedRow.terminalId,
+        origin: savedRow.origin,
+        status: savedRow.status,
+        unread: savedRow.unread ? 1 : 0,
+        attention: savedRow.attention ? JSON.stringify(savedRow.attention) : null,
+        hook_seen: savedRow.hookSeen ? 1 : 0,
+        last_event_at: savedRow.lastEventAt,
+        ended_at: savedRow.endedAt,
+        transcript_path: savedRow.transcriptPath,
+        transcript_offset: savedRow.transcriptOffset,
+        summary: savedRow.summary ? JSON.stringify(savedRow.summary) : null,
+        last_error: savedRow.lastError ? JSON.stringify(savedRow.lastError) : null,
+        last_activity_at: savedRow.lastActivityAt,
+        created_at: savedRow.createdAt,
       });
-    if (row.status === 'ended' || row.origin !== 'external' || row.terminalId) {
-      this.externalHosts.delete(row.id);
+    if (savedRow.status === 'ended' || savedRow.origin !== 'external' || savedRow.terminalId) {
+      this.externalHosts.delete(savedRow.id);
     }
-    if (!opts.silent) this.emit('change', { type: 'session', session: this.toDTO(row) });
+    if (!opts.silent) this.emit('change', { type: 'session', session: this.toDTO(savedRow) });
   }
 
   // --- terminals ---

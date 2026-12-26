@@ -14,8 +14,47 @@ import {
 import { openDb } from '../db.ts';
 import { buildServer, type ServerDeps } from '../server.ts';
 import { prepareAttachments } from './attachments.ts';
+import { ReplyImageService } from './replyImages.ts';
 import { ChatError, ChatService, type ChatProvider } from './service.ts';
 import { ChatUploads, UploadError } from './uploads.ts';
+
+test('upgrades main and early upload databases while preserving receipts and session history', t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'chat-upload-upgrade-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  for (const version of [21, 25]) {
+    const file = path.join(dir, version + '.db');
+    const db = openDb(file);
+    db.exec(`INSERT INTO chats VALUES ('chat', '{"sessionId":"old"}');
+      INSERT INTO chat_turns VALUES ('turn', 'chat', '{}');`);
+    if (version === 21) {
+      db.exec(`DROP TRIGGER remember_chat_session;
+        DROP TABLE chat_previous_sessions;
+        ALTER TABLE sessions DROP COLUMN repo_root;
+        ALTER TABLE chat_defaults DROP COLUMN tool_profile;
+        DROP TABLE chat_reviews;
+        DROP TABLE chat_review_preferences;
+        DROP TABLE reply_images;
+        DROP TABLE reply_image_blobs;
+        INSERT INTO chat_upload_receipts VALUES ('turn', 'digest');`);
+    } else {
+      db.exec('DROP TABLE chat_upload_receipts');
+    }
+    db.pragma('user_version = ' + version);
+    db.close();
+
+    const upgraded = openDb(file);
+    try {
+      if (version === 25) upgraded.exec("INSERT INTO chat_upload_receipts VALUES ('turn', 'digest')");
+      assert.equal(upgraded.prepare('SELECT digest FROM chat_upload_receipts').pluck().get(), 'digest');
+      upgraded.exec(`UPDATE chats SET summary = '{"sessionId":"new"}'`);
+      assert.equal(upgraded.prepare('SELECT session_id FROM chat_previous_sessions').pluck().get(), 'old');
+      assert.equal(upgraded.prepare('SELECT COUNT(*) FROM reply_images').pluck().get(), 0);
+      assert.equal(upgraded.prepare('SELECT COUNT(*) FROM chat_reviews').pluck().get(), 0);
+    } finally {
+      upgraded.close();
+    }
+  }
+});
 
 test('isolates uploads from overlapping projects in either launch order', async t => {
   const { home, project, uploadsRoot, service } = makeFixture(t);
@@ -322,7 +361,7 @@ test('supports duplicate display names in the same turn and enforces target bind
   fs.rmSync(outside, { recursive: true, force: true });
 });
 
-test('HTTP upload route enforces auth, Host/Origin, bounds, keeps 8 MiB JSON limit, and Phase 1 keeps send closed', async t => {
+test('HTTP uploads enforce auth, Host/Origin and limits, then support local Claude sends and retries', async t => {
   const { home, project, service, uploadsRoot } = makeFixture(t, { maxConcurrent: 1, maxPendingFiles: 2 });
   const host = '127.0.0.1:4777';
   const origin = 'http://' + host;
@@ -413,18 +452,23 @@ test('HTTP upload route enforces auth, Host/Origin, bounds, keeps 8 MiB JSON lim
   });
   assert.equal(third.statusCode, 429);
 
-  // Phase 2 opens local Claude Chat create/send with uploaded files, while rejecting unsupported agents.
-  const created = service.command({
-    action: 'create',
-    agent: 'claude-code',
-    cwd: project,
-    model: '',
-    text: 'analyze',
-    turnId,
-    uploads: [uploaded.id],
+  // Submit the staged reference through the same HTTP endpoint as the composer.
+  const send = () => app.inject({
+    method: 'POST',
+    url: '/api/chats',
+    headers: { host, origin, cookie: validHeaders.cookie, 'content-type': 'application/json' },
+    payload: {
+      action: 'create', agent: 'claude-code', cwd: project, model: '', text: 'analyze',
+      turnId, uploads: [uploaded.id],
+    },
   });
-  assert.equal(created.agent, 'claude-code');
-  assert.equal(fs.readdirSync(uploadsRoot).length, 2); // `second` staged + `turn-*` active until noopProvider ends
+  const created = await send();
+  assert.equal(created.statusCode, 200);
+  assert.equal(created.json().agent, 'claude-code');
+  assert.equal(fs.readdirSync(uploadsRoot).length, 1); // Only the second staged file survives completion.
+  const retry = await send();
+  assert.equal(retry.statusCode, 200);
+  assert.equal(retry.json().id, created.json().id);
 
   // Cancel the remaining staged upload via DELETE route.
   const secondData = second.json() as ChatUploadResponse;
@@ -448,6 +492,7 @@ test('ChatService turn lifecycle claims uploads after validation, passes per-tur
     resume: boolean;
     text: string;
     addDir?: string;
+    outputDir?: string;
     emit: Parameters<ChatProvider>[3];
     closed: boolean;
     interrupted: boolean;
@@ -455,7 +500,7 @@ test('ChatService turn lifecycle claims uploads after validation, passes per-tur
   let shouldThrow = false;
   const provider: ChatProvider = (chat, resume, text, emit, _images, options) => {
     if (shouldThrow) throw new Error('spawn failed');
-    const call = { chatId: chat.id, resume, text, addDir: options?.addDir, emit, closed: false, interrupted: false };
+    const call = { chatId: chat.id, resume, text, ...options, emit, closed: false, interrupted: false };
     calls.push(call);
     return {
       interrupt() { call.interrupted = true; },
@@ -471,6 +516,8 @@ test('ChatService turn lifecycle claims uploads after validation, passes per-tur
     undefined,
     undefined,
     uploads,
+    undefined,
+    new ReplyImageService({ db, home }),
   );
   t.after(() => {
     service.close();
@@ -598,14 +645,19 @@ test('ChatService turn lifecycle claims uploads after validation, passes per-tur
   service.command({ action: 'send', id: chat.id, previous: t2, turnId: t3, text: 'inspect log', uploads: [staged3.id] });
   assert.equal(calls.length, 3);
   const dir3 = calls[2]!.addDir!;
+  const outputDir = calls[2]!.outputDir!;
+  assert.ok(outputDir && fs.existsSync(outputDir));
+  assert.notEqual(outputDir, dir3);
   assert.ok(dir3 && fs.existsSync(dir3));
   calls[2]!.emit({ type: 'end', error: 'missing', sessionMissing: true });
   assert.equal(calls.length, 4);
   assert.equal(calls[3]!.resume, false);
   assert.equal(calls[3]!.addDir, dir3);
+  assert.equal(calls[3]!.outputDir, outputDir);
   assert.equal(fs.existsSync(dir3), true);
   calls[3]!.emit({ type: 'end' });
   assert.equal(fs.existsSync(dir3), false);
+  assert.equal(fs.existsSync(outputDir), false);
 
   // 7. Stop releases staged copy.
   const t4 = randomUUID();

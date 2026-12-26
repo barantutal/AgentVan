@@ -247,12 +247,12 @@ export function collectLiveRoutes(input: RouteSnapshotInput): {
 
   // Collect all project keys for disambiguated short labels.
   const allProjectPaths: string[] = [];
-  for (const c of chats) allProjectPaths.push(normalizeProjectKey(c.checkoutRoot ?? c.cwd));
+  for (const c of chats) allProjectPaths.push(normalizeProjectKey(c.repoRoot ?? c.checkoutRoot ?? c.cwd));
   for (const t of openTerminals) {
     const s = t.currentSessionId ? input.sessions[t.currentSessionId] : undefined;
-    allProjectPaths.push(normalizeProjectKey(s?.projectCwd ?? t.cwd));
+    allProjectPaths.push(normalizeProjectKey(s?.repoRoot ?? s?.projectCwd ?? t.cwd));
   }
-  for (const s of externalSessions) allProjectPaths.push(normalizeProjectKey(s.projectCwd ?? s.cwd));
+  for (const s of externalSessions) allProjectPaths.push(normalizeProjectKey(s.repoRoot ?? s.projectCwd ?? s.cwd));
   for (const r of activeRuns) allProjectPaths.push(normalizeProjectKey(r.cwd));
 
   const labels = projectLabels(allProjectPaths.filter(Boolean));
@@ -269,7 +269,7 @@ export function collectLiveRoutes(input: RouteSnapshotInput): {
   const routes: RouteItem[] = [];
 
   for (const chat of chats) {
-    const projectKey = normalizeProjectKey(chat.checkoutRoot ?? chat.cwd);
+    const projectKey = normalizeProjectKey(chat.repoRoot ?? chat.checkoutRoot ?? chat.cwd);
     const session = chat.sessionId ? input.sessions[chat.sessionId] : undefined;
     const { status, label } = chatRouteStatus(chat);
     const pending = status === 'approval';
@@ -321,7 +321,7 @@ export function collectLiveRoutes(input: RouteSnapshotInput): {
   for (const terminal of openTerminals) {
     if (terminal.currentSessionId && chatSessionIds.has(terminal.currentSessionId)) continue;
     const session = terminal.currentSessionId ? (input.sessions[terminal.currentSessionId] ?? null) : null;
-    const projectKey = normalizeProjectKey(session?.projectCwd ?? terminal.cwd);
+    const projectKey = normalizeProjectKey(session?.repoRoot ?? session?.projectCwd ?? terminal.cwd);
     const { status, label, pending } = sessionRouteStatus(session);
     const agent = toLaunchAgent(terminal.agentKind);
     const updatedAt = session?.lastActivityAt ?? terminal.createdAt;
@@ -365,7 +365,7 @@ export function collectLiveRoutes(input: RouteSnapshotInput): {
   }
 
   for (const session of externalSessions) {
-    const projectKey = normalizeProjectKey(session.projectCwd ?? session.cwd);
+    const projectKey = normalizeProjectKey(session.repoRoot ?? session.projectCwd ?? session.cwd);
     const { status, label, pending } = sessionRouteStatus(session);
     const agent = toLaunchAgent(session.agentKind);
     const updatedAt = session.lastActivityAt ?? session.startedAt ?? '';

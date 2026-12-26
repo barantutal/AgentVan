@@ -395,11 +395,42 @@ export function codexProtocol(chat: ChatSummary, text: string, send: Send, emit:
           ? 'Failed' : item.status === 'completed' ? 'Completed' : 'Stopped';
         emit({ type: 'result', key: item.id, status });
       } else if (method === 'item/completed' && item.type === 'fileChange') {
-        const files = accepted.get(item.id) ?? ((full || auto) ? patch(item.changes) ?? changes.get(item.id) : undefined);
-        emit({ type: 'result', key: item.id, files: (files ?? changes.get(item.id))?.map(f => f.path),
+        const itemId = typeof item.id === 'string' && item.id ? item.id : undefined;
+        const acceptedFiles = itemId ? accepted.get(itemId) : undefined;
+        const trackedFiles = itemId ? changes.get(itemId) : undefined;
+        const hasCompletedChanges = item.changes !== undefined;
+        const completedFiles = hasCompletedChanges ? patch(item.changes) : undefined;
+        const files = acceptedFiles ?? ((full || auto) ? (completedFiles ?? trackedFiles) : undefined);
+        emit({ type: 'result', key: item.id, files: (files ?? trackedFiles)?.map(f => f.path),
           status: item.status === 'completed' ? 'Applied' : item.status === 'failed' ? 'Failed' : 'Blocked' });
-        if (files && item.status === 'completed') {
-          emit({ type: 'edited', paths: files.flatMap(f => f.moveTo ? [f.path, f.moveTo] : [f.path]) });
+        if (item.status === 'completed') {
+          let evidence: ChatFileChange[] | undefined;
+          let invalidEvidence = false;
+          if (acceptedFiles) {
+            if (hasCompletedChanges && (!completedFiles || JSON.stringify(completedFiles) !== JSON.stringify(acceptedFiles))) {
+              invalidEvidence = true;
+            } else {
+              evidence = acceptedFiles;
+            }
+          } else if (full || auto) {
+            if (hasCompletedChanges && !completedFiles) {
+              invalidEvidence = true;
+            } else if (completedFiles && trackedFiles && JSON.stringify(completedFiles) !== JSON.stringify(trackedFiles)) {
+              invalidEvidence = true;
+            } else if (files) {
+              evidence = files;
+            }
+          }
+          if (files || invalidEvidence) {
+            const paths = (files ?? trackedFiles ?? []).flatMap(f => f.moveTo ? [f.path, f.moveTo] : [f.path]);
+            emit({
+              type: 'edited',
+              paths,
+              ...(itemId ? { itemId } : {}),
+              ...(evidence ? { changes: evidence.map(c => ({ ...c })) } : {}),
+              ...(invalidEvidence ? { invalidEvidence: true } : {}),
+            });
+          }
         }
         accepted.delete(item.id);
         changes.delete(item.id);
@@ -410,7 +441,7 @@ export function codexProtocol(chat: ChatSummary, text: string, send: Send, emit:
     start() {
       if (started) return;
       started = true;
-      call('init', 'initialize', { clientInfo: { name: 'agentvan', version: '1.7.1' } });
+      call('init', 'initialize', { clientInfo: { name: 'agentvan', version: '1.7.2' } });
     },
     receive,
     steer(messageId: string, text: string) {
@@ -440,12 +471,13 @@ export function codexProtocol(chat: ChatSummary, text: string, send: Send, emit:
 }
 
 export function codexChat(bin: string): ChatProvider {
-  return (chat, _resume, text, emit, images) => {
+  return (chat, _resume, text, emit, images, options) => {
     const env = { ...process.env };
     for (const key of Object.keys(env)) {
       if (/^(AGENTVAN_|CODEX_(THREAD|SESSION|TOOL_CALL)_ID|OPENAI_API_KEY)/.test(key)) delete env[key];
     }
     env.AGENTVAN_MANAGED = '1';
+    if (options?.outputDir) env.AGENTVAN_TURN_OUTPUT_DIR = options.outputDir;
     const child = spawn(bin, codexChatArgs(chat), { cwd: chat.cwd, env, stdio: ['pipe', 'pipe', 'ignore'] });
     let closed = false;
     const lost = () => {

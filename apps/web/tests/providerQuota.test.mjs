@@ -297,3 +297,48 @@ test('buildQuotaSnapshot handles all-gray states, partial results, stale expiry 
   assert.equal(geminiSnap.slots[1].detailText, 'Gemini Models · Weekly');
   assert.equal(geminiSnap.slots[1].limits.length, 3);
 });
+
+test('Claude model-scoped limits such as Fable are listed but do not drive the arc over account windows', () => {
+  const { limits, partial } = normalizeProviderLimits(
+    'claude-code',
+    {
+      windows: [
+        { minutes: 300, used: 26, resetsAt: IN_1H },
+        { minutes: 10080, used: 21, resetsAt: IN_2D },
+        { minutes: 10080, used: 96, resetsAt: IN_2D, label: ' Fable ' },
+      ],
+    },
+    NOW,
+  );
+  assert.equal(partial, false);
+  assert.deepEqual(limits, [
+    { minutes: 300, remainingPct: 74, resetsAt: IN_1H },
+    { minutes: 10080, remainingPct: 79, resetsAt: IN_2D },
+    { group: 'Fable', minutes: 10080, remainingPct: 4, resetsAt: IN_2D },
+  ]);
+
+  const { limiting, active } = selectLimitingQuota(limits, NOW, 'claude-code');
+  assert.deepEqual(limiting, { minutes: 300, remainingPct: 74, resetsAt: IN_1H });
+  assert.deepEqual(active.map((l) => l.group), [undefined, undefined, 'Fable']);
+
+  // With no account-wide window left, the scoped limit is the only reading available.
+  const onlyScoped = selectLimitingQuota(limits.slice(2), NOW, 'claude-code');
+  assert.equal(onlyScoped.limiting?.group, 'Fable');
+
+  const state = emptyProviderQuotaState();
+  state.codex.installed = false;
+  state.antigravity.installed = false;
+  state['claude-code'] = {
+    installed: true,
+    loading: false,
+    observation: { limits, partial, fetchedAt: NOW - 1_000, cycleId: 1 },
+    error: null,
+    lastAttemptAt: NOW - 1_000,
+  };
+  const slot = buildQuotaSnapshot(state, { connected: true, discoveryReady: true, now: NOW }).slots[2];
+  assert.equal(slot.tone, 'available');
+  assert.equal(slot.percentText, '74% left');
+  assert.equal(slot.detailText, '5h');
+  assert.equal(slot.limits.length, 3);
+  assert.equal(slot.limits[2].group, 'Fable');
+});

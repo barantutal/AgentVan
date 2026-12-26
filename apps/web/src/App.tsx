@@ -432,11 +432,14 @@ function Workspace() {
 
   const currentProjectKey = useMemo(() => {
     if ((mode === 'routes' || active?.kind === 'routes') && routesProject) return routesProject;
-    if (activeTerminal) return normalizeProjectKey(activeTerminal.cwd);
+    if (activeTerminal) {
+      const termSession = currentSession(activeTerminal, sessions);
+      return normalizeProjectKey(termSession?.repoRoot ?? termSession?.projectCwd ?? activeTerminal.cwd);
+    }
     if (active?.kind === 'routes' && active.project) return normalizeProjectKey(active.project);
     if (routesProject) return routesProject;
     return undefined;
-  }, [mode, activeTerminal, active, routesProject]);
+  }, [mode, activeTerminal, sessions, active, routesProject]);
 
   const routesAttentionCount = useMemo(() => {
     let count = 0;
@@ -583,8 +586,10 @@ function Workspace() {
 
   const openRouteTerminal = useCallback(
     (terminalId: string) => {
-      const target = useStore.getState().terminals[terminalId];
-      setMode('tabs', target?.cwd);
+      const state = useStore.getState();
+      const target = state.terminals[terminalId];
+      const session = target?.currentSessionId ? state.sessions[target.currentSessionId] : undefined;
+      setMode('tabs', session?.repoRoot ?? session?.projectCwd ?? target?.cwd);
       activate({ kind: 'terminal', id: terminalId });
     },
     [setMode, activate],
@@ -1006,7 +1011,7 @@ export function App() {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (!(e.metaKey || e.ctrlKey) || e.altKey) return;
-      if (document.querySelector('dialog[data-session-switcher][open]')) return;
+      if (document.querySelector('dialog[data-session-switcher][open]') || document.querySelector('[data-reply-image-lightbox]')) return;
       const key = e.key.toLowerCase();
       if (key === 'k' && !e.shiftKey) {
         e.preventDefault();

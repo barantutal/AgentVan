@@ -406,7 +406,10 @@ export class SessionService {
     if (activity && next.lastActivityAt && next.lastActivityAt > row.lastActivityAt) row.lastActivityAt = next.lastActivityAt;
     row.summary = next;
     // Transcript metadata is authoritative, including for sessions discovered mid-turn.
-    if (o.summary.cwd) row.projectCwd = o.summary.cwd;
+    if (o.summary.cwd && o.summary.cwd !== row.projectCwd) {
+      row.projectCwd = o.summary.cwd;
+      row.repoRoot = null;
+    }
     row.cwd ??= o.summary.cwd;
 
     if (!row.hookSeen && row.origin === 'external') {

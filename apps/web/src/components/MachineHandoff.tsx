@@ -1,9 +1,11 @@
 import { useEffect, useRef, useState } from 'react';
-import { phoneChatText, type ChatAgent, type ChatSummary, type MachineDraft, type PhoneChatOptions, type HandoffGit } from '@agentvan/shared';
+import { phoneChatText, type ChatAgent, type ChatSummary, type HandoffMode, type MachineDraft, type PhoneChatOptions, type HandoffGit } from '@agentvan/shared';
 import { api } from '../api.ts';
 import { chatAgentLabel, defaultModelChoice, splitModelChoices, useAgentModels } from '../chatModels.ts';
+import type { GeneratedDraftPayload } from '../handoffDraft.ts';
 import { machineCall, machineLabel, problem, type Machine, type Snapshot } from '../machines.ts';
 import { useStore } from '../store.ts';
+import { HandoffDraftEditor } from './HandoffDraftEditor.tsx';
 import { Icon } from './Icon.tsx';
 import { ChatDiff } from './ChatDiff.tsx';
 
@@ -18,8 +20,8 @@ const field = 'min-w-0 w-full rounded-lg border border-border bg-panel p-2 text-
 const secondary = 'rounded-lg border border-border bg-panel px-3 py-2 text-sm hover:bg-raised disabled:opacity-50';
 const label = (machine: Machine) => machine.id === 'local' ? 'This computer' : machineLabel(machine.origin);
 
-async function readSource({ host, chat, grant }: Origin) {
-  const draft = host === 'local' ? await api.machineHandoff(chat.id) :
+async function readSource({ host, chat, grant }: Origin, mode?: HandoffMode) {
+  const draft = host === 'local' ? await api.machineHandoff(chat.id, mode ? { mode } : undefined) :
     await machineCall<MachineDraft & { grant: string }>({ op: 'handoff', id: host, chat: chat.id });
   if (draft.turnId !== chat.turnId || (host !== 'local' && (!('grant' in draft) || draft.grant !== grant)))
     throw new Error('The source changed. Open the current chat and prepare a new handoff.');
@@ -46,10 +48,18 @@ export function MachineHandoff({ source, machines, states, cancel, opened }: Pro
   const dialog = useRef<HTMLDialogElement>(null);
   const [draft, setDraft] = useState<MachineDraft>();
   const [prompt, edit] = useState('');
+  const [generatedPrompt, setGeneratedPrompt] = useState('');
+  const [pending, setPending] = useState<GeneratedDraftPayload | null>(null);
+  const [mode, setMode] = useState<HandoffMode>('smart');
+  const reqSeq = useRef(0);
+  const promptRef = useRef(prompt);
+  const generatedRef = useRef(generatedPrompt);
+  promptRef.current = prompt;
+  generatedRef.current = generatedPrompt;
   const [target, choose] = useState('');
   const [options, setOptions] = useState<PhoneChatOptions>();
   const [project, setProject] = useState('');
-  const [agent, select] = useState<ChatAgent>(source.chat.agent);
+  const [agent, select] = useState<ChatAgent>(source.chat.agent === 'gemini' ? 'claude-code' : source.chat.agent);
   const [model, setModel] = useState('');
   const [localProject, pin] = useState<{ path: string; id: string }>();
   const [busy, setBusy] = useState(false);
@@ -61,7 +71,7 @@ export function MachineHandoff({ source, machines, states, cancel, opened }: Pro
   const [error, setError] = useState('');
   const [attempt, retry] = useState(0);
   const [turnId] = useState(() => crypto.randomUUID());
-  const localAgents = useStore(s => s.chatAgents);
+  const localAgents: ChatAgent[] | undefined = useStore(s => s.chatAgents)?.filter((a): a is ChatAgent => a !== 'gemini');
   const connected = useStore(s => s.connected);
   const localChat = useStore(s => s.chats[source.chat.id]);
   const local = target === 'local';
@@ -89,12 +99,33 @@ export function MachineHandoff({ source, machines, states, cancel, opened }: Pro
 
   useEffect(() => {
     dialog.current?.showModal();
-    let live = true;
-    readSource(source).then(value => {
-      if (live) { setDraft(value); edit(value.prompt); }
-    }, e => { if (live) setError(problem(e)); });
-    return () => { live = false; };
+    const seq = ++reqSeq.current;
+    readSource(source, 'smart').then(value => {
+      if (reqSeq.current !== seq) return;
+      setDraft(value);
+      setGeneratedPrompt(value.prompt);
+      edit(value.prompt);
+      setPending(null);
+    }, e => { if (reqSeq.current === seq) setError(problem(e)); });
   }, [source]);
+
+  function switchMode(nextMode: HandoffMode) {
+    if (source.host !== 'local' || frozen) return;
+    setMode(nextMode);
+    const seq = ++reqSeq.current;
+    setError('');
+    readSource(source, nextMode).then(value => {
+      if (reqSeq.current !== seq) return;
+      setDraft(value);
+      if (promptRef.current !== generatedRef.current) {
+        setPending({ prompt: value.prompt, mode: nextMode, destination: 'machine' });
+      } else {
+        setGeneratedPrompt(value.prompt);
+        edit(value.prompt);
+        setPending(null);
+      }
+    }, e => { if (reqSeq.current === seq) setError(problem(e)); });
+  }
 
   useEffect(() => {
     if (!target || local) return;
@@ -142,7 +173,9 @@ export function MachineHandoff({ source, machines, states, cancel, opened }: Pro
     clearDiff();
     setProject('');
     pin(undefined);
-    select(localAgents?.includes(source.chat.agent) ? source.chat.agent : localAgents?.[0] ?? source.chat.agent);
+    select(source.chat.agent !== 'gemini' && localAgents?.includes(source.chat.agent)
+      ? source.chat.agent
+      : localAgents?.[0] ?? 'claude-code');
     setModel('');
     choose(id);
   }
@@ -167,7 +200,7 @@ export function MachineHandoff({ source, machines, states, cancel, opened }: Pro
     let submitting = false;
     let applying = false;
     try {
-      const latest = await readSource(source);
+      const latest = await readSource(source, source.host === 'local' ? mode : undefined);
       if (latest.prompt !== draft.prompt || latest.readOnly !== draft.readOnly)
         throw new Error('Source changed. Prepare a fresh handoff.');
       const permission = draft.readOnly ? 'deny-edits' : 'ask';
@@ -199,7 +232,7 @@ export function MachineHandoff({ source, machines, states, cancel, opened }: Pro
     } finally { setBusy(false); }
   }
 
-  const choices = local ? localAgents ?? [] : options?.agents.map(a => a.agent) ?? [];
+  const choices = local ? localAgents ?? [] : (options?.agents.map(a => a.agent) ?? []).filter(a => a !== 'gemini');
   const modelChoices = local ? models : options?.agents.find(a => a.agent === agent)?.models ?? [];
   const localSplit = local ? splitModelChoices(models) : undefined;
   const localDefault = local ? defaultModelChoice(models) : undefined;
@@ -251,13 +284,32 @@ export function MachineHandoff({ source, machines, states, cancel, opened }: Pro
             {options?.projects.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
           </select>}
       </>}
-      <label className="block">Review the handoff <span className="float-right text-xs text-muted">{prompt.length} / 4000</span>
-        <textarea aria-label="Machine handoff message" className={field + ' mt-1 min-h-36 font-mono text-xs'} value={prompt}
-          maxLength={4000} readOnly={frozen} rows={9} onChange={e => edit(e.target.value)} />
-      </label>
+      <HandoffDraftEditor
+        label="Machine handoff message"
+        text={prompt}
+        generatedText={generatedPrompt}
+        destination="machine"
+        mode={source.host === 'local' ? mode : undefined}
+        onModeChange={source.host === 'local' ? switchMode : undefined}
+        onChange={edit}
+        pending={pending}
+        onAcceptPending={() => {
+          if (!pending) return;
+          setGeneratedPrompt(pending.prompt);
+          edit(pending.prompt);
+          setPending(null);
+        }}
+        onDismissPending={() => setPending(null)}
+        onResetToGenerated={() => {
+          edit(generatedPrompt);
+          setPending(null);
+        }}
+        readOnly={frozen}
+        rows={9}
+        textareaClassName={field + ' mt-1 min-h-36 font-mono text-xs'}
+      />
       <p className="text-xs text-muted">Remove sensitive details. Only selected conversation excerpts are included.
         {draft.readOnly ? ' The new chat stays read only.' : ' The new chat asks before edits.'}</p>
-      {prompt.trim() && !text && <p className="text-error">Enter plain text without CLI commands.</p>}
       {folder && !draft.readOnly && <section className="space-y-2 rounded-lg border border-border bg-panel p-3">
         <div className="flex items-center justify-between gap-2">
           <h3 className="font-medium">Git changes {diff && <code className="text-xs text-muted">· {diff.base.slice(0, 10)}</code>}</h3>

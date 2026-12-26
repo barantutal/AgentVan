@@ -1,10 +1,12 @@
-import type { SessionChatPreview, ChatPreferences, ChatPreferenceRequest, ChatCheckout, ChatChanges, ChatCommand, ChatSlashCommand, ChatSubagentTranscript, ChatSummary, ChatUploadResponse } from '@agentvan/shared';
+import type { SessionChatPreview, ChatPreferences, ChatPreferenceRequest, ChatCheckout, ChatChanges, ChatCommand, ChatReviewPreference, ChatReviewPreferenceMode, ChatReviewRecord, ChatReviewsResponse, ChatSlashCommand, ChatSubagentTranscript, ChatSummary, ChatUploadResponse } from '@agentvan/shared';
 import type { ReviewAction, MemoryReview, ReviewSummary, ReviewRequest } from '@agentvan/shared';
 import type {
   AntigravityUsageReport,
   ChatArchiveRequest,
   MachineDraft,
+  HandoffDestination,
   HandoffGit,
+  HandoffMode,
   HandoffPackage,
   HostResources,
   ChatAgent,
@@ -49,6 +51,8 @@ import type {
   MemoryResponse,
   MemoryImportRequest,
   ProjectDTO,
+  ReplyImageMapResponse,
+  ReplyImageRef,
   SearchResponse,
   SettingsDTO,
   SettingsUpdateRequest,
@@ -100,6 +104,24 @@ export const api = {
     request<AntigravityUsageReport>('/api/chat-provider-info', { method: 'POST', body: { action: 'usage', agent: 'antigravity' }, signal }),
   chatSubagent: (id: string, childId: string) => request<ChatSubagentTranscript>(
     '/api/chats/' + encodeURIComponent(id) + '/subagent/' + encodeURIComponent(childId)),
+  chatImages: (id: string) => request<ReplyImageMapResponse>(
+    '/api/chats/' + encodeURIComponent(id) + '/images'),
+  async importChatImage(chatId: string, imageId: string, bytes: ArrayBuffer): Promise<ReplyImageRef> {
+    const response = await fetch(
+      `/api/chats/${encodeURIComponent(chatId)}/images/${encodeURIComponent(imageId)}/import`,
+      {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { 'content-type': 'application/octet-stream' },
+        body: bytes,
+      },
+    );
+    if (!response.ok) {
+      const detail = (await response.json().catch(() => null)) as { error?: string } | null;
+      throw new ApiError(response.status, detail?.error ?? `Import failed (${response.status})`);
+    }
+    return (await response.json()) as ReplyImageRef;
+  },
   chat: (body: ChatCommand) => request<ChatSummary>('/api/chats', { method: 'POST', body }),
   uploadChatFile: (params: {
     file: File;
@@ -179,19 +201,40 @@ export const api = {
   },
   cancelChatUpload: (id: string) =>
     request<{ ok: true; cancelled: boolean }>('/api/chat-uploads/' + encodeURIComponent(id), { method: 'DELETE' }),
+  chatReviewConfig: () => request<{ reviewer: ChatAgent; available: boolean; unavailableReason?: string; defaultModel: string }>('/api/chat-review-config'),
+  chatReviews: (id: string) => request<ChatReviewsResponse>('/api/chats/' + encodeURIComponent(id) + '/reviews'),
+  setChatReviewPreference: (id: string, body: { mode: ChatReviewPreferenceMode; model?: string; reviewer?: ChatAgent } | { mode: 'update-model'; model: string }) =>
+    request<ChatReviewPreference>('/api/chats/' + encodeURIComponent(id) + '/review-preference', { method: 'POST', body }),
+  cancelChatReview: (id: string, reviewId: string, turnId: string) =>
+    request<ChatReviewRecord>('/api/chats/' + encodeURIComponent(id) + '/reviews/' + encodeURIComponent(reviewId) + '/cancel', { method: 'POST', body: { turnId } }),
+  dismissChatReviewFinding: (id: string, reviewId: string, turnId: string, findingId: string, dismissed = true) =>
+    request<ChatReviewRecord>('/api/chats/' + encodeURIComponent(id) + '/reviews/' + encodeURIComponent(reviewId) + '/dismiss', { method: 'POST', body: { turnId, findingId, dismissed } }),
   archiveChats: (body: ChatArchiveRequest) => request<{ ok: true }>('/api/chats/archive', { method: 'POST', body }),
   chatChanges: (id: string, file?: string) => request<ChatChanges>(
     '/api/chats/' + encodeURIComponent(id) + '/changes' + (file ? '?file=' + encodeURIComponent(file) : '')),
-  chatHandoff: (id: string) =>
-    request<{ turnId: string; prompt: string; package?: HandoffPackage; canSummarize?: boolean }>(
-      '/api/chats/' + encodeURIComponent(id) + '/handoff',
-    ),
-  summarizeChatHandoff: (id: string, targetAgent?: LaunchAgent) =>
-    request<{ turnId: string; prompt: string; package: HandoffPackage; canSummarize: boolean }>(
+  chatHandoff: (id: string, opts?: { destination?: HandoffDestination; mode?: HandoffMode }) => {
+    const params = new URLSearchParams();
+    if (opts?.destination) params.set('destination', opts.destination);
+    if (opts?.mode) params.set('mode', opts.mode);
+    const qs = params.toString();
+    return request<{ turnId: string; prompt: string; package?: HandoffPackage; canSummarize?: boolean }>(
+      '/api/chats/' + encodeURIComponent(id) + '/handoff' + (qs ? '?' + qs : ''),
+    );
+  },
+  summarizeChatHandoff: (
+    id: string,
+    opts?: LaunchAgent | { targetAgent?: LaunchAgent; destination?: HandoffDestination; mode?: HandoffMode; turnId?: string },
+  ) => {
+    const body = typeof opts === 'string' ? { targetAgent: opts } : (opts ?? {});
+    return request<{ turnId: string; prompt: string; package: HandoffPackage; canSummarize: boolean }>(
       '/api/chats/' + encodeURIComponent(id) + '/handoff/summarize',
-      { method: 'POST', body: targetAgent ? { targetAgent } : {} },
+      { method: 'POST', body },
+    );
+  },
+  machineHandoff: (id: string, opts?: { mode?: HandoffMode }) =>
+    request<MachineDraft>(
+      '/api/chats/' + encodeURIComponent(id) + '/machine-handoff' + (opts?.mode ? '?mode=' + encodeURIComponent(opts.mode) : ''),
     ),
-  machineHandoff: (id: string) => request<MachineDraft>('/api/chats/' + encodeURIComponent(id) + '/machine-handoff'),
   machinePatch: (id: string) => request<HandoffGit & { turnId: string }>('/api/chats/' + encodeURIComponent(id) + '/machine-patch'),
   receiveGit: (body: HandoffGit & { cwd: string; agent: ChatAgent; projectId: string }) =>
     request<{ applied: boolean }>('/api/handoff-git', { method: 'POST', body }),
@@ -245,22 +288,58 @@ export const api = {
     return ((await response.json()) as { path: string }).path;
   },
   markSeen: (sessionId: string) => request<{ ok: true }>(`/api/sessions/${sessionId}/seen`, { method: 'POST', body: {} }),
-  sessionChat: (id: string) => request<SessionChatPreview>('/api/sessions/' + encodeURIComponent(id) + '/chat'),
-  handoff: (id: string) =>
-    request<{ cwd: string; prompt: string; package?: HandoffPackage; canSummarize?: boolean }>(
-      `/api/sessions/${encodeURIComponent(id)}/handoff`,
+  sessionChat: (id: string, opts?: { mode?: HandoffMode }) =>
+    request<SessionChatPreview>(
+      '/api/sessions/' + encodeURIComponent(id) + '/chat' + (opts?.mode ? '?mode=' + encodeURIComponent(opts.mode) : ''),
     ),
-  summarizeSessionHandoff: (id: string, targetAgent?: LaunchAgent) =>
-    request<{ cwd: string; prompt: string; package: HandoffPackage; canSummarize: boolean }>(
+  handoff: (id: string, opts?: { destination?: HandoffDestination; mode?: HandoffMode }) => {
+    const params = new URLSearchParams();
+    if (opts?.destination) params.set('destination', opts.destination);
+    if (opts?.mode) params.set('mode', opts.mode);
+    const qs = params.toString();
+    return request<{ cwd: string; revision?: string; prompt: string; package?: HandoffPackage; canSummarize?: boolean }>(
+      `/api/sessions/${encodeURIComponent(id)}/handoff${qs ? '?' + qs : ''}`,
+    );
+  },
+  summarizeSessionHandoff: (
+    id: string,
+    opts?: LaunchAgent | { targetAgent?: LaunchAgent; destination?: HandoffDestination; mode?: HandoffMode; revision?: string },
+  ) => {
+    const body = typeof opts === 'string' ? { targetAgent: opts } : (opts ?? {});
+    return request<{ cwd: string; revision?: string; prompt: string; package: HandoffPackage; canSummarize: boolean }>(
       `/api/sessions/${encodeURIComponent(id)}/handoff/summarize`,
-      { method: 'POST', body: targetAgent ? { targetAgent } : {} },
-    ),
+      { method: 'POST', body },
+    );
+  },
   transcript: (sessionId: string, opts?: { around?: string; limit?: number }) => {
     const limit = opts?.limit ?? 400;
     const around = opts?.around;
     return request<TranscriptResponse>(
       `/api/sessions/${sessionId}/transcript?limit=${limit}${around ? `&around=${encodeURIComponent(around)}` : ''}`,
     );
+  },
+  sessionImages: (sessionId: string, opts?: { around?: string; limit?: number }) => {
+    const limit = opts?.limit ?? 400;
+    const around = opts?.around;
+    return request<ReplyImageMapResponse>(
+      `/api/sessions/${encodeURIComponent(sessionId)}/images?limit=${limit}${around ? `&around=${encodeURIComponent(around)}` : ''}`,
+    );
+  },
+  async importSessionImage(sessionId: string, imageId: string, bytes: ArrayBuffer): Promise<ReplyImageRef> {
+    const response = await fetch(
+      `/api/sessions/${encodeURIComponent(sessionId)}/images/${encodeURIComponent(imageId)}/import`,
+      {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { 'content-type': 'application/octet-stream' },
+        body: bytes,
+      },
+    );
+    if (!response.ok) {
+      const detail = (await response.json().catch(() => null)) as { error?: string } | null;
+      throw new ApiError(response.status, detail?.error ?? `Import failed (${response.status})`);
+    }
+    return (await response.json()) as ReplyImageRef;
   },
   episode: (sessionId: string) => request<EpisodeResponse>(`/api/sessions/${sessionId}/episode`),
   /** If `model` is given, the summary is written with that model (from scratch if needed) at the given effort */

@@ -11,6 +11,7 @@ import {
   DEFAULT_LAUNCH_PROFILE,
   EFFORT_CHOICES,
   GEMINI_MODEL_CHOICES,
+  type HandoffMode,
   type HandoffPackage,
   type LaunchAgent,
   type LaunchOptionsDTO,
@@ -20,9 +21,21 @@ import {
   type PermissionMode,
   profileSelection,
   type SettingsDTO,
+  validateHandoffDraft,
 } from '@agentvan/shared';
 import { type FormEvent, type KeyboardEvent, type ReactNode, useEffect, useRef, useState } from 'react';
 import { api } from '../api.ts';
+import {
+  acceptPendingDraft,
+  applyGeneratedDraft,
+  createHandoffDraftState,
+  dismissPendingDraft,
+  editDraftText,
+  isDraftEdited,
+  resetDraftToGenerated,
+  type HandoffDraftState,
+} from '../handoffDraft.ts';
+import { HandoffDraftEditor } from './HandoffDraftEditor.tsx';
 import {
   cachedAgentModels,
   chatEffort,
@@ -194,45 +207,89 @@ export function Launcher({ preset }: { preset: LauncherPreset }) {
   const dialogRef = useRef<HTMLDialogElement>(null);
   const [initialCwd] = useState(cwd);
   const [draft, setDraft] = useState<'loading' | 'ready' | 'empty' | 'failed'>(handoff ? 'loading' : 'ready');
-  const [handoffPkg, setHandoffPkg] = useState<HandoffPackage | null>(null);
-  const [canSummarizeHandoff, setCanSummarizeHandoff] = useState(false);
+  const [handoffState, setHandoffState] = useState<HandoffDraftState>(() =>
+    createHandoffDraftState('terminal', 'smart', preset.prompt ?? ''),
+  );
   const [summarizingHandoff, setSummarizingHandoff] = useState(false);
+  const handoffReqSeq = useRef(0);
 
-  useEffect(() => {
+  const loadSessionHandoff = (nextMode: HandoffMode, force = false) => {
     if (!handoff) return;
-    let cancelled = false;
-    api.handoff(handoff.id).then(result => {
-      if (cancelled) return;
+    const seq = ++handoffReqSeq.current;
+    setError(null);
+    if (force) setDraft('loading');
+    api.handoff(handoff.id, { destination: 'terminal', mode: nextMode }).then(result => {
+      if (handoffReqSeq.current !== seq) return;
       if (result.cwd !== initialCwd) throw new Error('Project directory changed. Reopen Switch Agent to refresh.');
-      setPrompt(result.prompt);
-      setHandoffPkg(result.package ?? null);
-      setCanSummarizeHandoff(Boolean(result.canSummarize));
+      setHandoffState(prev => {
+        const next = applyGeneratedDraft(
+          prev,
+          {
+            prompt: result.prompt,
+            pkg: result.package ?? null,
+            revision: result.revision,
+            canSummarize: Boolean(result.canSummarize),
+            mode: nextMode,
+            destination: 'terminal',
+          },
+          { force },
+        );
+        setPrompt(next.text);
+        return next;
+      });
       setDraft(result.prompt ? 'ready' : 'empty');
     }).catch(err => {
-      if (cancelled) return;
+      if (handoffReqSeq.current !== seq) return;
       setDraft('failed');
       setError(err instanceof Error ? err.message : 'Could not prepare the handoff.');
     });
-    return () => { cancelled = true; };
+  };
+
+  useEffect(() => {
+    if (!handoff) return;
+    loadSessionHandoff('smart', true);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [handoff, initialCwd]);
 
   const summarizeHandoff = async () => {
     if (!handoff || summarizingHandoff || busy) return;
+    const seq = ++handoffReqSeq.current;
     setSummarizingHandoff(true);
     setError(null);
     try {
-      const result = await api.summarizeSessionHandoff(handoff.id, agent);
+      const result = await api.summarizeSessionHandoff(handoff.id, {
+        targetAgent: agent,
+        destination: 'terminal',
+        mode: handoffState.mode,
+        revision: handoffState.revision,
+      });
+      if (handoffReqSeq.current !== seq) return;
       if (result.cwd !== initialCwd) throw new Error('Project directory changed. Reopen Switch Agent to refresh.');
-      setPrompt(result.prompt);
-      setHandoffPkg(result.package);
-      setCanSummarizeHandoff(result.canSummarize);
+      setHandoffState(prev => {
+        const next = applyGeneratedDraft(prev, {
+          prompt: result.prompt,
+          pkg: result.package,
+          revision: result.revision,
+          canSummarize: result.canSummarize,
+          mode: prev.mode,
+          destination: 'terminal',
+        });
+        setPrompt(next.text);
+        return next;
+      });
       setDraft(result.prompt ? 'ready' : 'empty');
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Could not generate AI handoff summary.');
+      if (handoffReqSeq.current === seq) {
+        setError(err instanceof Error ? err.message : 'Could not generate AI handoff summary.');
+      }
     } finally {
-      setSummarizingHandoff(false);
+      if (handoffReqSeq.current === seq) setSummarizingHandoff(false);
     }
   };
+
+  const handoffPkg: HandoffPackage | null = handoffState.pkg;
+  const isReviewPrompt = Boolean(handoff || preset.prompt);
+  const terminalValidation = prompt.trim() ? validateHandoffDraft(prompt, 'terminal') : { valid: true, chars: 0, maxChars: 20_000 };
 
   useEffect(() => {
     if (!claude) return;
@@ -401,6 +458,7 @@ export function Launcher({ preset }: { preset: LauncherPreset }) {
   };
 
   const canStart = !busy && !picking && !summarizingHandoff && Boolean(cwd.trim()) &&
+    terminalValidation.valid &&
     (!handoff || (draft !== 'loading' && draft !== 'failed' && !selectedAgentMissing && Boolean(prompt.trim())));
 
   const submit = async (event?: FormEvent, text = prompt) => {
@@ -499,45 +557,70 @@ export function Launcher({ preset }: { preset: LauncherPreset }) {
 
         {handoff && handoffPkg && (
           <div className="space-y-2 rounded-lg border border-border bg-raised/60 p-3 text-xs">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <span className="font-medium text-text">
-                {handoffPkg.aiSummarized ? 'AI handoff summary' : 'Handoff context'}
-              </span>
-              {canSummarizeHandoff && (
-                <button
-                  type="button"
-                  disabled={busy || summarizingHandoff}
-                  onClick={() => void summarizeHandoff()}
-                  className="font-medium text-accent hover:underline disabled:opacity-50"
-                >
-                  {summarizingHandoff ? 'Summarizing…' : handoffPkg.aiSummarized ? 'Refresh AI summary' : 'Generate AI summary'}
-                </button>
-              )}
-            </div>
-            <HandoffChecklist pkg={handoffPkg} compact />
-            {handoffPkg.aiSummarized && handoffPkg.summaryProvider && (
-              <p className="text-[11px] text-faint">Summarized with {handoffPkg.summaryProvider}</p>
-            )}
+            <HandoffChecklist pkg={handoffPkg} compact edited={isDraftEdited(handoffState)} />
           </div>
         )}
 
         {/* ② Prompt and ③ configuration toolbar */}
         {!shell && (
           <div className="rounded-lg border border-border bg-bg focus-within:border-accent/60">
-            {!resuming && (
+            {!resuming && (isReviewPrompt ? (
+              <div className="p-3">
+                <HandoffDraftEditor
+                  label="First prompt"
+                  text={prompt}
+                  generatedText={handoffState.generatedText}
+                  destination="terminal"
+                  mode={handoff ? handoffState.mode : undefined}
+                  onModeChange={handoff ? (nextMode => {
+                    setHandoffState(prev => ({ ...prev, mode: nextMode }));
+                    loadSessionHandoff(nextMode, false);
+                  }) : undefined}
+                  onChange={nextText => {
+                    setPrompt(nextText);
+                    setHandoffState(prev => editDraftText(prev, nextText));
+                  }}
+                  pkg={handoffPkg}
+                  pending={handoffState.pending}
+                  onAcceptPending={() => {
+                    setHandoffState(prev => {
+                      const next = acceptPendingDraft(prev);
+                      setPrompt(next.text);
+                      return next;
+                    });
+                  }}
+                  onDismissPending={() => setHandoffState(dismissPendingDraft)}
+                  onResetToGenerated={() => {
+                    setHandoffState(prev => {
+                      const next = resetDraftToGenerated(prev);
+                      setPrompt(next.text);
+                      return next;
+                    });
+                  }}
+                  onRefresh={handoff ? () => loadSessionHandoff(handoffState.mode, false) : undefined}
+                  canSummarize={Boolean(handoff && handoffState.canSummarize)}
+                  summarizing={summarizingHandoff}
+                  onSummarize={() => void summarizeHandoff()}
+                  readOnly={draft === 'loading' || draft === 'failed' || summarizingHandoff}
+                  disabled={busy}
+                  rows={12}
+                  placeholder={handoff
+                    ? draft === 'loading' ? 'Preparing local handoff…' : 'Describe the work to continue…'
+                    : 'Review the handoff prompt before starting…'}
+                  allowShortenToFit
+                />
+              </div>
+            ) : (
               <textarea
                 aria-label="First prompt"
                 value={prompt}
                 onChange={(e) => setPrompt(e.target.value)}
-                rows={preset.prompt || handoff ? 12 : 5}
-                readOnly={draft === 'loading' || draft === 'failed' || summarizingHandoff}
+                rows={5}
                 data-autofocus={Boolean(initialCwd) || undefined}
-                placeholder={handoff
-                  ? draft === 'loading' ? 'Preparing local handoff…' : 'Describe the work to continue…'
-                  : 'What should the agent work on? Optional — leave empty to start and type in the session.'}
+                placeholder="What should the agent work on? Optional — leave empty to start and type in the session."
                 className="block max-h-[50vh] w-full resize-none bg-transparent px-3.5 pt-3 pb-2 text-[14px] leading-relaxed text-text placeholder:text-faint focus:outline-none"
               />
-            )}
+            ))}
             <div
               role="toolbar"
               aria-label="Session settings"

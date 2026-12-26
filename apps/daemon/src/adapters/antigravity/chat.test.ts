@@ -152,6 +152,7 @@ test('ACP v2 handshake sets model, thought_level, auto mode and streams text', (
 
   assert.deepEqual(events, [
     { type: 'session', id: sessionId },
+    { type: 'steeringReady' },
     { type: 'text', text: 'Done!' },
     { type: 'end', error: undefined },
   ]);
@@ -498,6 +499,20 @@ test('routes both elicitation ask_question forms and interaction_* permission qu
   assert.equal(intEvent.request.tool, 'AskUserQuestion');
   intEvent.answer(true, [['Continue']]);
   assert.deepEqual(sent.at(-1), { jsonrpc: '2.0', id: 'perm-int', result: { outcome: { outcome: 'selected', optionId: 'go' } } });
+});
+
+test('steering requires a compatible active prompt and propagates failed writes', async () => {
+  for (const version of ['1.4.9', '1.5.0']) {
+    const rpc = antigravityProtocol(baseChat({ model: '', effort: undefined }), 'hello', (_, flush) => {
+      if (flush) return Promise.reject(new Error('write failed'));
+    }, () => {});
+    rpc.start();
+    rpc.receive({ id: 'init', result: { protocolVersion: 2, agentInfo: { version }, agentCapabilities: { loadSession: true } } });
+    assert.equal(rpc.canSteer(), false);
+    rpc.receive({ id: 'session', result: { sessionId: randomUUID(), modes: { currentModeId: 'default' } } });
+    assert.equal(rpc.canSteer(), version === '1.5.0');
+    await assert.rejects(rpc.steer(randomUUID(), 'test'), version === '1.5.0' ? /write failed/ : /unavailable/);
+  }
 });
 
 test('supports mid-turn steering (agy >= 1.5), filters forwarded child tool calls and formats update_steps', async () => {

@@ -169,7 +169,7 @@ test('Codex profiles stay on desktop, survive queueing and never imply Full acce
 });
 
 test('enabling Codex subagents starts a fresh thread with excerpts, retaining the chat and old thread on failure', t => {
-  const { calls, service, create, subscribe } = fixture(t);
+  const { db, calls, service, create, subscribe } = fixture(t);
   const { id, turnId } = service.command({ ...create, agent: 'codex' });
   const original = randomUUID();
   calls[0]!.emit({ type: 'session', id: original });
@@ -191,6 +191,7 @@ test('enabling Codex subagents starts a fresh thread with excerpts, retaining th
   calls[2]!.emit({ type: 'session', id: fresh });
   calls[2]!.emit({ type: 'end' });
   assert.equal(service.get(id).sessionId, fresh);
+  assert.ok(new Store(db).ownsChat(original));
   assert.equal(service.get(id).codexProfile, 'lean');
   const snapshot = subscribe(id).frames[0]!;
   assert.equal(snapshot.type, 'snapshot');
@@ -415,6 +416,34 @@ test('old preview chats resume with Claude and a missing Codex thread never star
   assert.equal(calls.length, 2);
 });
 
+test('Antigravity steering readiness gates live frames, snapshots, phone controls and dispatch', async t => {
+  const { db, create, subscribe } = fixture(t);
+  let ready = false;
+  let emit!: (event: ChatEvent) => void;
+  let writes = 0;
+  const service = new ChatService(db, { antigravity(_chat, _resume, _text, send) {
+    emit = send;
+    return { canSteer: () => ready, async steer() { writes++; }, interrupt() {}, close() {} };
+  } }, () => {});
+  const chat = service.command({ ...create, agent: 'antigravity' });
+  const { frames } = subscribe(chat.id, service);
+  const cmd = { action: 'steer', id: chat.id, turnId: chat.turnId, text: 'focus', messageId: randomUUID() } as const;
+  assert.equal(frames[0]?.canSteer, false);
+  assert.equal(service.phoneControls(chat).canSteer, false);
+  await assert.rejects(service.submit(cmd), /unavailable/);
+  assert.equal(writes, 0);
+  ready = true;
+  emit({ type: 'steeringReady' });
+  assert.equal(frames.at(-1)?.canSteer, true);
+  assert.equal(subscribe(chat.id, service).frames[0]?.canSteer, true);
+  assert.equal(service.phoneControls(chat).canSteer, true);
+  await service.submit(cmd);
+  assert.equal(writes, 1);
+  emit({ type: 'end' });
+  assert.equal(frames.at(-1)?.canSteer, false);
+  service.close();
+});
+
 test('Antigravity chats default to Supervised, enforce profiles and AntigravityTool desktop review', t => {
   const { calls, service, create, subscribe } = fixture(t);
   assert.deepEqual(service.available(), ['claude-code', 'codex', 'antigravity']);
@@ -541,6 +570,46 @@ test('handoff is a reviewed new thread tied to an idle source turn and the same 
   assert.equal(service.command(cmd).id, target.id);
   assert.equal(calls.length, 3);
   assert.equal(calls[2]?.resume, true);
+});
+
+test('local handoff respects explicit permission modes and validates provider rules', t => {
+  const { service, calls, create } = fixture(t);
+  const source = service.command({ ...create, agent: 'claude-code', permission: 'deny-edits' });
+  calls[0]!.emit({ type: 'end' });
+  const from = { id: source.id, turnId: source.turnId };
+
+  // Omitting permission still preserves a read-only source safely.
+  const inherited = service.command({ ...create, agent: 'codex', turnId: randomUUID(), from });
+  assert.equal(inherited.permission, 'deny-edits');
+  calls[1]!.emit({ type: 'end' });
+
+  // Explicit permission modes are honored when valid for the target agent.
+  const codexAuto = service.command({ ...create, agent: 'codex', turnId: randomUUID(), from, permission: 'auto' });
+  assert.equal(codexAuto.permission, 'auto');
+  calls[2]!.emit({ type: 'end' });
+
+  const codexAccept = service.command({ ...create, agent: 'codex', turnId: randomUUID(), from, permission: 'accept-edits' });
+  assert.equal(codexAccept.permission, 'accept-edits');
+  calls[3]!.emit({ type: 'end' });
+
+  // One-turn Full access still requires explicit confirmation and reverts after the turn.
+  assert.throws(() => service.command({ ...create, agent: 'codex', turnId: randomUUID(), from, permission: 'full' }), ChatError);
+  const fullCmd = { ...create, agent: 'codex', turnId: randomUUID(), from, permission: 'full', confirmFull: true } as const;
+  const codexFull = service.command(fullCmd);
+  assert.equal(codexFull.permission, 'full');
+  calls[4]!.emit({ type: 'end' });
+  assert.equal(service.get(codexFull.id).permission, 'supervised');
+  // Retry with the same turnId remains idempotent even after Full access reverted.
+  assert.equal(service.command(fullCmd).id, codexFull.id);
+
+  // Provider-specific restrictions still apply on handoff.
+  assert.throws(() => service.command({ ...create, agent: 'codex', turnId: randomUUID(), from, permission: 'plan' }), ChatError);
+  const claudeFrom = { id: codexAuto.id, turnId: codexAuto.turnId };
+  assert.throws(() => service.command({ ...create, agent: 'claude-code', turnId: randomUUID(), from: claudeFrom, permission: 'supervised' }), ChatError);
+  assert.throws(() => service.command({ ...create, agent: 'claude-code', turnId: randomUUID(), from: claudeFrom, permission: 'full', confirmFull: true }), ChatError);
+  const claudePlan = service.command({ ...create, agent: 'claude-code', turnId: randomUUID(), from: claudeFrom, permission: 'plan' });
+  assert.equal(claudePlan.permission, 'plan');
+  calls[5]!.emit({ type: 'end' });
 });
 
 test('Fable receives text and images once without storing attachment contents in chat turns', t => {
@@ -1384,6 +1453,7 @@ test('missing Claude session recovers proactively from disk check and reactively
   calls[4]!.emit({ type: 'end' });
   assert.equal(service.get(first.id).status, 'ready');
   assert.equal(service.get(first.id).sessionId, calls[4]!.sessionId);
+  assert.ok(new Store(db).ownsChat(currentSessionId));
 
   // 4. Reactive recovery never retries more than once per turn.
   const recoveredId = service.get(first.id).sessionId!;
@@ -1405,4 +1475,186 @@ test('missing Claude session recovers proactively from disk check and reactively
   calls[7]!.emit({ type: 'end', error: 'missing after edit', sessionMissing: true });
   assert.equal(calls.length, 8);
   assert.equal(service.get(first.id).status, 'error');
+});
+
+test('Gemini Chat enforces read-only text-only v1 rules, keeps sessions independent, and stays readable when disabled', t => {
+  const db = openDb(':memory:');
+  const calls: {
+    agent: string;
+    resume: boolean;
+    text: string;
+    sessionId?: string;
+    permission?: string;
+    emit: (event: ChatEvent) => void;
+    stopped: boolean;
+  }[] = [];
+  const makeProvider = (agent: string): ChatProvider => (chat, resume, text, emit) => {
+    const call = { agent, resume, text, sessionId: chat.sessionId, permission: chat.permission, emit, stopped: false };
+    calls.push(call);
+    return { interrupt() { call.stopped = true; }, close() {} };
+  };
+  const cwd = process.cwd();
+  const service = new ChatService(
+    db,
+    {
+      'claude-code': makeProvider('claude-code'),
+      codex: makeProvider('codex'),
+      antigravity: makeProvider('antigravity'),
+      gemini: makeProvider('gemini'),
+    },
+    () => {},
+  );
+  t.after(() => { service.close(); db.close(); });
+
+  assert.deepEqual(service.available(), ['claude-code', 'codex', 'antigravity', 'gemini']);
+
+  // Unsupported options on create are rejected before launch
+  const baseCreate = { action: 'create' as const, agent: 'gemini' as const, cwd, model: '', text: 'Hello', turnId: randomUUID() };
+  assert.throws(() => service.command({ ...baseCreate, permission: 'ask' }), ChatError);
+  for (const text of ['/init', '  /restore', '\n$extensions install', '$ init']) {
+    assert.throws(() => service.command({ ...baseCreate, text }), /cannot start a message/);
+  }
+  assert.throws(() => service.command({ ...baseCreate, permission: 'supervised' }), ChatError);
+  assert.throws(() => service.command({ ...baseCreate, permission: 'auto' }), ChatError);
+  assert.throws(() => service.command({ ...baseCreate, effort: 'high' }), ChatError);
+  assert.throws(() => service.command({ ...baseCreate, fast: true }), ChatError);
+  assert.throws(() => service.command({ ...baseCreate, attachments: [{ name: 'a.txt', data: Buffer.from('hi').toString('base64') }] }), ChatError);
+  assert.throws(() => service.command({ ...baseCreate, portable: true, permission: 'deny-edits' }), ChatError);
+  assert.throws(() => service.command({ ...baseCreate, source: { id: randomUUID(), mode: 'summary', revision: '1' } }), ChatError);
+  assert.equal(calls.length, 0);
+
+  // Two simultaneous Gemini chats in the same folder keep independent native sessions
+  const first = service.command({ ...baseCreate, turnId: randomUUID(), text: 'Remember juniper' });
+  const second = service.command({ ...baseCreate, turnId: randomUUID(), text: 'Remember cedar' });
+  assert.equal(first.permission, 'deny-edits');
+  assert.equal(second.permission, 'deny-edits');
+  assert.equal(calls.length, 2);
+
+  const sid1 = randomUUID();
+  const sid2 = randomUUID();
+  calls[0]!.emit({ type: 'session', id: sid1 });
+  calls[0]!.emit({ type: 'text', text: 'OK 1' });
+  calls[0]!.emit({ type: 'end' });
+  calls[1]!.emit({ type: 'session', id: sid2 });
+  calls[1]!.emit({ type: 'text', text: 'OK 2' });
+  calls[1]!.emit({ type: 'end' });
+
+  assert.equal(service.get(first.id).sessionId, sid1);
+  assert.equal(service.get(second.id).sessionId, sid2);
+  assert.throws(() => service.command({ action: 'send', id: first.id, previous: first.turnId,
+    turnId: randomUUID(), text: '\t/init' }), /cannot start a message/);
+  assert.notEqual(sid1, first.id);
+
+  // Follow-up rejects unsupported options and blocks handoff into Gemini from Claude
+  const claudeChat = service.command({ action: 'create', agent: 'claude-code', cwd, model: '', text: 'Hi Claude', turnId: randomUUID() });
+  calls[2]!.emit({ type: 'end' });
+  assert.throws(
+    () => service.command({ ...baseCreate, turnId: randomUUID(), from: { id: claudeChat.id, turnId: claudeChat.turnId } }),
+    ChatError,
+  );
+  assert.throws(
+    () => service.command({ action: 'send', id: first.id, previous: first.turnId, turnId: randomUUID(), text: 'Next', permission: 'ask' }),
+    ChatError,
+  );
+  assert.throws(
+    () => service.command({ action: 'send', id: first.id, previous: first.turnId, turnId: randomUUID(), text: 'Next', effort: 'low' }),
+    ChatError,
+  );
+  assert.throws(
+    () => service.command({
+      action: 'send',
+      id: first.id,
+      previous: first.turnId,
+      turnId: randomUUID(),
+      text: 'Next',
+      attachments: [{ name: 'b.txt', data: Buffer.from('x').toString('base64') }],
+    }),
+    ChatError,
+  );
+
+  // Preferences only allow deny-edits for Gemini
+  const prefs = service.preferences({ action: 'read', cwd, agent: 'gemini' });
+  assert.throws(() => service.preferences({ action: 'default', cwd, agent: 'gemini', projectId: prefs.projectId, mode: 'ask' }), ChatError);
+  assert.equal(service.preferences({ action: 'default', cwd, agent: 'gemini', projectId: prefs.projectId, mode: 'deny-edits' }).mode, 'deny-edits');
+
+  // Reopen after daemon restart with Gemini enabled -> follow-up resumes stored sessionId
+  const restarted = new ChatService(db, { gemini: makeProvider('gemini') }, () => {});
+  t.after(() => restarted.close());
+  const followUp = restarted.command({ action: 'send', id: first.id, previous: first.turnId, turnId: randomUUID(), text: 'Which word?' });
+  assert.equal(calls.at(-1)!.resume, true);
+  assert.equal(calls.at(-1)!.sessionId, sid1);
+  assert.equal(calls.at(-1)!.permission, 'deny-edits');
+  calls.at(-1)!.emit({ type: 'text', text: 'juniper' });
+  calls.at(-1)!.emit({ type: 'end' });
+  assert.equal(restarted.get(first.id).status, 'ready');
+
+  // When Gemini Chat is disabled, existing Gemini chats remain readable while new turns fail closed
+  const disabled = new ChatService(db, { 'claude-code': makeProvider('claude-code') }, () => {});
+  t.after(() => disabled.close());
+  assert.deepEqual(disabled.available(), ['claude-code']);
+  assert.equal(disabled.get(first.id).agent, 'gemini');
+  const frames: ChatFrame[] = [];
+  const off = disabled.subscribe(first.id, (f) => frames.push(structuredClone(f)));
+  off();
+  assert.equal(frames[0]?.type, 'snapshot');
+  assert.equal((frames[0] as Extract<ChatFrame, { type: 'snapshot' }>).turns.length, 2);
+  assert.throws(
+    () => disabled.command({ action: 'send', id: first.id, previous: followUp.turnId, turnId: randomUUID(), text: 'More' }),
+    ChatError,
+  );
+  assert.throws(
+    () => disabled.command({ ...baseCreate, turnId: randomUUID() }),
+    ChatError,
+  );
+});
+
+test('global chatDefaults act as fallback under project overrides and project toolProfile persists independently', t => {
+  const { db, service, create } = fixture(t);
+  const cwd = projectFolder(t);
+  const settings = new Settings(db);
+
+  settings.update({
+    chatDefaults: {
+      'claude-code': { mode: 'auto', toolProfile: 'full' },
+      codex: { mode: 'accept-edits', toolProfile: 'lean' },
+    },
+  });
+
+  // New chat without explicit permission or project override inherits global default
+  const claudeFromGlobal = service.command({ ...create, cwd, agent: 'claude-code', turnId: randomUUID() });
+  assert.equal(claudeFromGlobal.permission, 'auto');
+  const codexFromGlobal = service.command({ ...create, cwd, agent: 'codex', turnId: randomUUID() });
+  assert.equal(codexFromGlobal.permission, 'accept-edits');
+
+  // Project-level toolProfile can be stored independently of mode, and mode updates preserve toolProfile
+  const read = { action: 'read', cwd, agent: 'claude-code' } as const;
+  const { projectId } = service.preferences(read);
+  const toolsOnly = service.preferences({ ...read, action: 'default', projectId, mode: null, toolProfile: 'lean' });
+  assert.equal(toolsOnly.mode, undefined);
+  assert.equal(toolsOnly.toolProfile, 'lean');
+  // Still falls back to global permission mode when project mode is unset
+  assert.equal(service.command({ ...create, cwd, agent: 'claude-code', turnId: randomUUID() }).permission, 'auto');
+
+  // Setting only mode preserves existing project toolProfile
+  const withMode = service.preferences({ ...read, action: 'default', projectId, mode: 'plan' });
+  assert.equal(withMode.mode, 'plan');
+  assert.equal(withMode.toolProfile, 'lean');
+  assert.equal(service.command({ ...create, cwd, agent: 'claude-code', turnId: randomUUID() }).permission, 'plan');
+
+  // Clearing both mode and toolProfile returns to global defaults
+  const cleared = service.preferences({ ...read, action: 'default', projectId, mode: null, toolProfile: null });
+  assert.equal(cleared.mode, undefined);
+  assert.equal(cleared.toolProfile, undefined);
+  assert.equal(service.command({ ...create, cwd, agent: 'claude-code', turnId: randomUUID() }).permission, 'auto');
+
+  // Invalid toolProfile is rejected, including non-null toolProfile for Gemini
+  assert.throws(
+    () => service.preferences({ ...read, action: 'default', projectId, mode: null, toolProfile: 'custom' as never }),
+    ChatError,
+  );
+  const geminiPrefs = service.preferences({ action: 'read', cwd, agent: 'gemini' });
+  assert.throws(
+    () => service.preferences({ action: 'default', cwd, agent: 'gemini', projectId: geminiPrefs.projectId, mode: 'deny-edits', toolProfile: 'full' }),
+    ChatError,
+  );
 });

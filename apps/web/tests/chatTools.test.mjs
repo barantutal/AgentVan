@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { contextWeight } from '@agentvan/shared';
 import { tsImport } from 'tsx/esm/api';
-import { chatContextBanner, chatDrop, quoteText, matchesChat, mergeChatPage, fileMention, slashMention, messageKeys } from '../src/chatTools.ts';
+import { CHAT_COLLAPSED_FOLDERS_KEY, CHAT_GROUP_MORE, CHAT_GROUP_PAGE, chatContextBanner, chatDrop, chatGroupPage, loadCollapsedChatFolders, quoteText, matchesChat, mergeChatPage, fileMention, slashMention, messageKeys, toggleCollapsedChatFolder } from '../src/chatTools.ts';
 
 const folder = { kind: 'file', webkitGetAsEntry: () => ({ isDirectory: true }) };
 
@@ -55,6 +55,83 @@ test('chat search combines terms across project, title and agent', () => {
   assert.ok(matchesChat(' CODEX   fix ', 'Fix login', 'app', 'Codex'));
   assert.ok(matchesChat('izin', 'İzinler'));
   assert.ok(!matchesChat('fix api', 'Fix login', 'app', 'Codex'));
+});
+
+test('chatGroupPage slices folders initially to 5 and adds 20 per click', () => {
+  const chats = Array.from({ length: 35 }, (_, i) => `chat-${i + 1}`);
+
+  assert.equal(CHAT_GROUP_PAGE, 5);
+  assert.equal(CHAT_GROUP_MORE, 20);
+
+  // Small folder fits without a "show more" button.
+  const small = chatGroupPage(chats.slice(0, 5));
+  assert.equal(small.visible.length, 5);
+  assert.equal(small.hidden, 0);
+  assert.equal(small.moreLabel, null);
+
+  // Singular label when only one chat is hidden.
+  const singleHidden = chatGroupPage(chats.slice(0, 6));
+  assert.equal(singleHidden.visible.length, 5);
+  assert.equal(singleHidden.hidden, 1);
+  assert.equal(singleHidden.moreLabel, 'Show 1 more chat');
+
+  // Exact page increment omits "(N hidden)".
+  const exactBatch = chatGroupPage(chats.slice(0, 25));
+  assert.equal(exactBatch.visible.length, 5);
+  assert.equal(exactBatch.hidden, 20);
+  assert.equal(exactBatch.moreLabel, 'Show 20 more chats');
+
+  // Larger folders show 5 initially, then +20 with hidden count, then the remainder.
+  const first = chatGroupPage(chats);
+  assert.deepEqual(first.visible, chats.slice(0, 5));
+  assert.equal(first.hidden, 30);
+  assert.equal(first.nextLimit, 25);
+  assert.equal(first.moreLabel, 'Show 20 more chats (30 hidden)');
+
+  const second = chatGroupPage(chats, first.nextLimit);
+  assert.deepEqual(second.visible, chats.slice(0, 25));
+  assert.equal(second.hidden, 10);
+  assert.equal(second.nextLimit, 45);
+  assert.equal(second.moreLabel, 'Show 10 more chats');
+
+  const third = chatGroupPage(chats, second.nextLimit);
+  assert.deepEqual(third.visible, chats);
+  assert.equal(third.hidden, 0);
+  assert.equal(third.moreLabel, null);
+});
+
+test('collapsed chat folders persist toggles and ignore invalid storage entries', () => {
+  const data = new Map();
+  const storage = {
+    getItem: key => data.get(key) ?? null,
+    setItem: (key, value) => { data.set(key, value); },
+  };
+
+  assert.deepEqual([...loadCollapsedChatFolders(storage)], []);
+
+  const afterCollapse = toggleCollapsedChatFolder(new Set(), 'recent:/work/app', storage);
+  assert.deepEqual([...afterCollapse], ['recent:/work/app']);
+  assert.deepEqual([...loadCollapsedChatFolders(storage)], ['recent:/work/app']);
+
+  const afterSecond = toggleCollapsedChatFolder(afterCollapse, 'archived:/work/app', storage);
+  assert.deepEqual([...afterSecond], ['recent:/work/app', 'archived:/work/app']);
+
+  const afterExpand = toggleCollapsedChatFolder(afterSecond, 'recent:/work/app', storage);
+  assert.deepEqual([...afterExpand], ['archived:/work/app']);
+  assert.deepEqual([...loadCollapsedChatFolders(storage)], ['archived:/work/app']);
+
+  data.set(CHAT_COLLAPSED_FOLDERS_KEY, JSON.stringify(['recent:/ok', 42, null]));
+  assert.deepEqual([...loadCollapsedChatFolders(storage)], ['recent:/ok']);
+
+  data.set(CHAT_COLLAPSED_FOLDERS_KEY, '{invalid');
+  assert.deepEqual([...loadCollapsedChatFolders(storage)], []);
+
+  const brokenStorage = {
+    getItem: () => { throw new Error('blocked'); },
+    setItem: () => { throw new Error('blocked'); },
+  };
+  assert.deepEqual([...loadCollapsedChatFolders(brokenStorage)], []);
+  assert.deepEqual([...toggleCollapsedChatFolder(new Set(), 'recent:/work/app', brokenStorage)], ['recent:/work/app']);
 });
 
 test('quotes preserve drafts and line breaks without silently truncating', () => {

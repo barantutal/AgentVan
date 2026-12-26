@@ -226,3 +226,53 @@ test('settings: summary settings respect defaults, persist, and validate', () =>
   assert.throws(() => settings.update({ summaryModel: 'bad\nmodel' }));
   db.close();
 });
+
+test('settings: global chat permission and tool defaults persist, merge, and validate', () => {
+  const db = openDb(':memory:');
+  const settings = new Settings(db);
+  assert.deepEqual(settings.get().chatDefaults, {
+    'claude-code': { mode: 'ask', toolProfile: 'full' },
+    codex: { mode: 'supervised', toolProfile: 'full' },
+    antigravity: { mode: 'supervised', toolProfile: 'full' },
+  });
+
+  const updated = settings.update({
+    chatDefaults: {
+      'claude-code': { mode: 'auto', toolProfile: 'full' },
+      codex: { mode: 'accept-edits', toolProfile: 'core' },
+    },
+  });
+  assert.deepEqual(updated.chatDefaults, {
+    'claude-code': { mode: 'auto', toolProfile: 'full' },
+    codex: { mode: 'accept-edits', toolProfile: 'core' },
+    antigravity: { mode: 'supervised', toolProfile: 'full' },
+  });
+
+  // Partial update preserves untouched fields and persists across instances
+  const partial = settings.update({
+    chatDefaults: {
+      'claude-code': { toolProfile: 'lean' },
+      antigravity: { mode: 'deny-edits', toolProfile: 'files' },
+    },
+  });
+  assert.deepEqual(partial.chatDefaults, {
+    'claude-code': { mode: 'auto', toolProfile: 'lean' },
+    codex: { mode: 'accept-edits', toolProfile: 'core' },
+    antigravity: { mode: 'deny-edits', toolProfile: 'files' },
+  });
+  assert.deepEqual(new Settings(db).get().chatDefaults, partial.chatDefaults);
+
+  // Validation rejects invalid modes, agents, profiles, and unknown keys without mutating saved state
+  assert.throws(() => settings.update({ chatDefaults: 'auto' as never }));
+  assert.throws(() => settings.update({ chatDefaults: [] as never }));
+  assert.throws(() => settings.update({ chatDefaults: { gemini: { mode: 'deny-edits' } } as never }));
+  assert.throws(() => settings.update({ chatDefaults: { 'claude-code': { mode: 'supervised' } } as never }));
+  assert.throws(() => settings.update({ chatDefaults: { 'claude-code': { mode: 'full' } } as never }));
+  assert.throws(() => settings.update({ chatDefaults: { codex: { mode: 'plan' } } as never }));
+  assert.throws(() => settings.update({ chatDefaults: { codex: { mode: 'full' } } as never }));
+  assert.throws(() => settings.update({ chatDefaults: { antigravity: { mode: 'plan' } } as never }));
+  assert.throws(() => settings.update({ chatDefaults: { 'claude-code': { toolProfile: 'custom' } } as never }));
+  assert.throws(() => settings.update({ chatDefaults: { 'claude-code': { mode: 'plan', extra: true } } as never }));
+  assert.deepEqual(settings.get().chatDefaults, partial.chatDefaults);
+  db.close();
+});
