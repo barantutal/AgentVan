@@ -34,7 +34,7 @@ async function wait(service: Orchestrator, id: string, expected: OrchestrationRu
   throw new Error('Timed out waiting for ' + expected);
 }
 
-async function fixture(t: TestContext, makePlan = plan) {
+async function fixture(t: TestContext, makePlan = plan, onSave?: (run: OrchestrationRun) => void) {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'agentvan-orchestration-'));
   const cwd = path.join(dir, 'source');
   await fs.mkdir(cwd);
@@ -56,11 +56,59 @@ async function fixture(t: TestContext, makePlan = plan) {
     return { text, usage: { agent: turn.kind, durationMs: 10, tokens: 20, reportedUsd: null } };
   } };
   const journal = new AgentEvents(db);
-  const gate = new LaunchGate(db);
-  const service = new Orchestrator(db, dir, providers, undefined, undefined, journal, gate);
+  const gate = new LaunchGate(db, undefined, true);
+  const service = new Orchestrator(db, dir, providers, undefined, (_, run) => {
+    if (run) onSave?.(run);
+  }, journal, gate);
   t.after(async () => { db.close(); await fs.rm(dir, { recursive: true, force: true }); });
   return { cwd, calls, service, providers, db, dir, journal, gate };
 }
+
+test('emergency stop pauses an active worker, retaining completed Git checkpoints', async t => {
+  const { service, providers, cwd, gate } = await fixture(t);
+  const original = providers.turn;
+  let ready!: () => void;
+  const inThird = new Promise<void>(resolve => { ready = resolve; });
+  providers.turn = async turn => {
+    if (turn.readOnly || !turn.prompt.includes('"id":"third"')) return original(turn);
+    ready();
+    await new Promise<void>(resolve => turn.signal.addEventListener('abort', () => resolve(), { once: true }));
+    throw new Error('Interrupted');
+  };
+  const { id } = await service.create({ ...options, cwd });
+  const planned = await wait(service, id, 'plan');
+  await service.action(id, { action: 'approve', revision: planned.revision });
+  await inThird;
+  gate.emergencyStop(gate.snapshot().revision);
+  const paused = await wait(service, id, 'paused');
+  assert.ok(paused.work.first?.commit && paused.work.second?.commit);
+  assert.equal(await git(cwd, ['status', '--porcelain']), '');
+  for (let i = 0; i < 100 && gate.snapshot().report?.stopping; i++) await sleep(20);
+  assert.equal(gate.snapshot().report?.items[0]?.outcome, 'stopped');
+  assert.ok(gate.blocked);
+});
+
+test('emergency stop waits for a Git delivery already committed to applying the patch', async t => {
+  let issued = false;
+  const { service, cwd, gate } = await fixture(t, plan, run => {
+    if (!issued && run.deliveryPending) {
+      issued = true;
+      const report = gate.emergencyStop(gate.snapshot().revision).report!;
+      assert.equal(report.items[0]?.kind, 'delivery');
+      assert.equal(report.items[0]?.outcome, 'pending');
+    }
+  });
+  const { id } = await service.create({ ...options, cwd });
+  const planned = await wait(service, id, 'plan');
+  await service.action(id, { action: 'approve', revision: planned.revision });
+  const review = await wait(service, id, 'review');
+  await service.action(id, { action: 'apply', revision: review.revision });
+  await wait(service, id, 'done');
+  assert.ok(issued && gate.blocked);
+  for (let i = 0; i < 100 && gate.snapshot().report?.stopping; i++) await sleep(20);
+  assert.equal(gate.snapshot().report?.items[0]?.outcome, 'completed');
+  assert.equal(await fs.readFile(path.join(cwd, 'third'), 'utf8'), 'done\n');
+});
 
 test('worker handoffs bind actual commits and attempts, mask secrets and never accept claimed approvals', async t => {
   const { cwd, service, providers, db, journal } = await fixture(t);

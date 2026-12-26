@@ -111,7 +111,7 @@ function StopDialog({ state, connected, preview, showReport, close }: {
         <div className="flex flex-wrap justify-end gap-2">
           <button type="button" className={button} onClick={close}>{preview ? 'Cancel' : 'Close'}</button>
           {(preview || state.locked) && <button type="button" disabled={!connected || busy || report?.stopping || (preview && scope?.revision !== state.revision)}
-            className={button + (preview ? ' border-error bg-error text-white hover:opacity-90' : '')} onClick={() => void act()}>
+            className={preview ? 'rounded-lg bg-error px-3 py-1.5 text-xs font-semibold text-white hover:opacity-90 disabled:opacity-50' : button} onClick={() => void act()}>
             {preview ? 'Stop agents and lock' : 'Unlock launches'}
           </button>}
         </div>

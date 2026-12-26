@@ -83,6 +83,34 @@ test('locking during server discovery prevents spawn even after unlock, and lock
   assert.equal(tmux.started.length, 0);
 });
 
+test('emergency stop waits for a tmux launch already in flight before checking its exit', async t => {
+  const db = openDb(':memory:');
+  t.after(() => db.close());
+  const gate = new LaunchGate(db, undefined, true);
+  const { terminals, tmux, store } = fixture(gate);
+  const launch = tmux.newSession.bind(tmux);
+  let release!: () => void;
+  tmux.newSession = async opts => {
+    await new Promise<void>(resolve => { release = resolve; });
+    await launch(opts);
+  };
+  Object.assign(tmux, { stopAgentSession: async (id: string) => {
+    assert.ok(tmux.sessions?.has(id));
+    await tmux.killSession(id);
+    return 'stopped';
+  } });
+  const creating = terminals.create({ cwd: os.tmpdir() });
+  const report = gate.emergencyStop(gate.snapshot().revision).report!;
+  assert.equal(report.items[0]?.outcome, 'pending');
+  await new Promise(resolve => setImmediate(resolve));
+  release();
+  const { terminal } = await creating;
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(gate.snapshot().report?.items[0]?.outcome, 'stopped');
+  assert.ok(store.getTerminal(terminal.id)?.closedAt);
+  assert.equal(tmux.sessions?.size, 0);
+});
+
 test('slow custom launches are neither closed nor restored while discovering servers', async () => {
   const { store, tmux, terminals, adapter } = fixture();
   let release!: () => void;

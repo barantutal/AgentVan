@@ -68,7 +68,7 @@ async function main() {
   const db = openDb(config.dbPath);
   const store = new Store(db);
   const gate = new LaunchGate(db, state => store.emit('change', { type: 'launch-lock', state }),
-    process.env.AGENTVAN_EMERGENCY_STOP === '1');
+    process.env.AGENTVAN_EMERGENCY_STOP !== '0' && (process.platform === 'darwin' || process.platform === 'linux'));
   gate.register(() => store.listSessions()
     .filter(row => row.origin === 'external' && !row.terminalId && row.status !== 'ended')
     .map(row => ({ kind: 'external', id: 'external:' + row.id, label: row.agentKind })));

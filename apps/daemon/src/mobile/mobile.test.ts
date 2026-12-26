@@ -155,12 +155,16 @@ test('private origin, bounded single-use invite, device storage and revocation',
 
 test('locking expires the phone approval without exposing an unlock endpoint', async t => {
   const f = fixture(t);
-  const gate = new LaunchGate(f.db);
+  const gate = new LaunchGate(f.db, undefined, true);
   const app = await phoneServer({ ...f, gate }, f.devices, f.approvals);
   t.after(() => app.close());
   const pair = await app.inject({ method: 'POST', url: '/pair', headers, payload: { code: f.devices.invite().code } });
   const cookie = pair.cookies[0]!;
   const auth = { ...headers, cookie: cookie.name + '=' + cookie.value };
+  assert.equal((await app.inject({ method: 'GET', url: '/api/emergency-stop', headers: auth })).statusCode, 404);
+  assert.equal((await app.inject({ method: 'POST', url: '/api/emergency-stop', headers: auth,
+    payload: { revision: gate.snapshot().revision } })).statusCode, 404);
+  assert.ok(!gate.blocked);
   const decision = f.approvals.wait(f.env, f.input, f.response);
   const approval = f.approvals.list()[0]!;
   assert.ok(approval);
