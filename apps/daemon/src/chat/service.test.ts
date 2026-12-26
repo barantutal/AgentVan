@@ -33,6 +33,33 @@ function fixture(t: TestContext) {
   return { db, calls, provider, create, service, subscribe };
 }
 
+test('quoted PDF paths reach all providers as ordinary text on create and follow-up without a directory grant', t => {
+  const db = openDb(':memory:');
+  const calls: { agent: string; text: string; addDir?: string; images: number; emit: (event: ChatEvent) => void }[] = [];
+  const provider: ChatProvider = (chat, _resume, text, emit, images, options) => {
+    calls.push({ agent: chat.agent, text, emit, images: images?.length ?? 0, addDir: options?.addDir });
+    return { interrupt() {}, close() {} };
+  };
+  const service = new ChatService(db, { 'claude-code': provider, codex: provider, antigravity: provider, gemini: provider }, () => {});
+  t.after(() => { service.close(); db.close(); });
+  for (const agent of ['claude-code', 'codex', 'antigravity', 'gemini'] as const) {
+    const text = '"/Docs/Özet Report.PDF" ';
+    const chat = service.command({ action: 'create', agent, model: '', cwd: process.cwd(), text,
+      permission: 'deny-edits', turnId: randomUUID() });
+    for (const message of [text, 'Review ' + text]) {
+      if (message !== text) service.command({ action: 'send', id: chat.id, previous: chat.turnId, text: message, turnId: randomUUID() });
+      const call = calls.shift()!;
+      assert.equal(call.agent, agent);
+      assert.equal(call.text, message);
+      assert.equal(call.addDir, undefined);
+      assert.equal(call.images, 0);
+      call.emit({ type: 'session', id: randomUUID() });
+      call.emit({ type: 'end' });
+    }
+  }
+  assert.equal(db.prepare('SELECT COUNT(*) FROM chat_upload_receipts').pluck().get(), 0);
+});
+
 test('provider commands reject misplaced controls and preserve the original Codex thread', t => {
   const { calls, service, create } = fixture(t);
   for (const agent of ['codex', 'claude-code'] as const) {

@@ -5,7 +5,13 @@ import type { StagedDraftUpload } from './chatExternalFiles.ts';
 import { PhoneDraftStorage } from './phoneDraftStorage.ts';
 
 // Only opted-in phone follow-ups can persist. Files and answer forms stay in memory.
-export type ChatDraft = { text: string; files: DraftFile[]; uploads?: StagedDraftUpload[] };
+export type ChatDraft = {
+  text: string;
+  files: DraftFile[];
+  uploads?: StagedDraftUpload[];
+  /** Quoted paths already chosen as text in the desktop composer. Never sent separately. */
+  pathTokens?: string[];
+};
 const empty: ChatDraft = { text: '', files: [], uploads: [] };
 const drafts = new Map<string, ChatDraft>();
 type AnswerDraft = { answers: (string | number[])[]; files: Record<number, DraftFile[]> };

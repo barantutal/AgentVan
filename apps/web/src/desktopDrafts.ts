@@ -37,7 +37,12 @@ function createComposer(pane: ChatPane, agent: ChatAgent, model: string) {
   }));
   function edit(expected: ChatDraft, next: ChatDraft) {
     const current = state.getState();
-    if (!current.uploading && current.content === expected) state.setState({ content: next });
+    if (current.uploading || current.content !== expected) return;
+    if (next.pathTokens?.length && next.text !== expected.text) {
+      const pathTokens = next.pathTokens.filter(token => next.text.includes(token));
+      if (pathTokens.length !== next.pathTokens.length) next = { ...next, pathTokens };
+    }
+    state.setState({ content: next });
   }
   function finishSend(sent: ChatDraft) {
     const unchanged = state.getState().content === sent;

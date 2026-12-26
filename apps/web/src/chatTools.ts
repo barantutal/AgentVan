@@ -1,5 +1,6 @@
 import { useState } from 'react';
-import { compactDismissalHolds, type ChatSummary, type ContextWeight, type PhoneChatPage, type SessionDTO } from '@agentvan/shared';
+import { compactDismissalHolds, type ChatAgent, type ChatSummary, type ContextWeight, type PhoneChatPage, type SessionDTO } from '@agentvan/shared';
+import { localFilePath } from './localFilePath.ts';
 
 export function useChatPins() {
   const key = 'agentvan.chatPins';
@@ -103,23 +104,58 @@ export function pathReference(path: string) {
   return '@' + (/[\s"\\]/.test(path) ? JSON.stringify(path) : path) + ' ';
 }
 
-// Read drag metadata synchronously. Chromium also puts directories in the FileList,
-// but attempting to read their bytes as attachments fails with NotFoundError.
-export function chatDrop(drop: DataTransfer, text: string, pathForFile?: (file: File) => string) {
-  const items = Array.from(drop.items).filter(item => item.kind === 'file');
+export function isPdf(file: File) {
+  return /\.pdf$/i.test(file.name) || file.type.toLowerCase() === 'application/pdf';
+}
+
+export interface ComposerFileOptions {
+  agent: ChatAgent;
+  pathsOnly?: boolean;
+  selectionStart?: number;
+  selectionEnd?: number;
+}
+
+// Snapshot drag metadata before the browser clears it. Only the local composer opts
+// into file paths. Answer and phone forms keep using their attachment-only flow.
+export function chatDrop(source: DataTransfer | FileList, text: string, pathForFile?: (file: File) => string,
+  composer?: ComposerFileOptions) {
+  const items = 'items' in source ? Array.from(source.items).filter(item => item.kind === 'file') : [];
+  const list = Array.from('files' in source ? source.files : source);
   const files: File[] = [];
-  for (const [index, file] of Array.from(drop.files).entries()) {
-    if (!items[index]?.webkitGetAsEntry?.()?.isDirectory) {
+  const references: string[] = [];
+  const pathTokens: string[] = [];
+  for (const [index, file] of list.entries()) {
+    const folder = items[index]?.webkitGetAsEntry?.()?.isDirectory;
+    const insertPath = composer && (composer.pathsOnly || isPdf(file));
+    if (!folder && !insertPath) {
       files.push(file);
       continue;
     }
-    const path = pathForFile?.(file);
-    if (!path) throw new Error('Could not get the folder path. Paste its path into the message or drop individual files.');
-    if (text && !/\s$/.test(text)) text += ' ';
-    text += pathReference(path);
-    if (text.length > 64000) throw new Error('Shorten the message before adding folder paths.');
+    const path = localFilePath(file, pathForFile);
+    if (folder) {
+      if (!path) throw new Error('Could not get the folder path. Paste its path into the message or drop individual files.');
+      references.push(pathReference(path).trimEnd());
+    } else {
+      if (!path) throw new Error('No stable local path for ' + file.name +
+        '. Save it on the agent’s machine and paste its full path, or paste the relevant text.');
+      // A quoted path is plain prompt text, even at the start of a Gemini message.
+      const token = JSON.stringify(path);
+      references.push(token);
+      pathTokens.push(token);
+    }
   }
-  return { text, files };
+  if (composer?.agent === 'gemini' && files.length) {
+    throw new Error('Gemini Chat cannot attach ' + files[0]!.name + '. Paste its path or use Insert file path on desktop.');
+  }
+  if (!references.length) return { text, files };
+  const start = composer?.selectionStart ?? text.length;
+  const before = text.slice(0, start);
+  const after = text.slice(composer?.selectionEnd ?? start);
+  const prefix = before && !/\s$/.test(before) ? ' ' : '';
+  const suffix = /^\s/.test(after) ? '' : ' ';
+  const inserted = before + prefix + references.join(' ') + suffix;
+  if (inserted.length + after.length > 64000) throw new Error('Shorten the message before adding paths.');
+  return { text: inserted + after, files, ...(composer && { caret: inserted.length, pathTokens }) };
 }
 
 export function slashMention(text: string, caret: number) {
