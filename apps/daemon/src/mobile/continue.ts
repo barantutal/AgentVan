@@ -28,6 +28,8 @@ export class Continue {
     private terminals: Pick<TerminalManager, 'phoneInput'>,
   ) {}
 
+  invalidate() { this.tickets.clear(); }
+
   private current(id: string, ticket: Ticket) {
     const row = this.store.getSession(id);
     const t = this.store.getTerminal(ticket.terminal);

@@ -25,6 +25,7 @@ import { addUsage } from '../daily-usage.ts';
 import type { IntegrationAccounts } from '../integrations/accounts.ts';
 import { withAccountReads } from '../integrations/agent-read.ts';
 import { command } from './process.ts';
+import { dataRule, handoff, InvalidHandoff, safeTask, safeText, sanitizeStoredOutput } from './handoff.ts';
 import {
   overlaps,
   parseRepairProposal,
@@ -156,6 +157,7 @@ function recordUsage(r: OrchestrationRun, usage: Pick<RunUsage, 'tokens' | 'repo
 }
 
 function normalizeRun(r: InternalRun): InternalRun {
+  sanitizeStoredOutput(r);
   // Earlier runs have no per-call timestamps. Only attribute their totals
   // when the entire run fits within one local day.
   if (!r.dailyUsage && r.usage?.length &&
@@ -202,7 +204,15 @@ export class Orchestrator {
     private accounts?: IntegrationAccounts,
     private onChange?: (summary: OrchestrationRunSummary, run?: OrchestrationRun) => void,
     private agentEvents?: import('../agent-events.ts').AgentEvents,
-  ) {}
+    private gate?: import('../launch-gate.ts').LaunchGate,
+  ) {
+    gate?.onLock(() => {
+      // Invalidate approval forms already open in another panel.
+      for (const run of this.summaries()) {
+        if (run.pendingDecision && !this.active.has(run.id)) this.save(this.get(run.id) as InternalRun);
+      }
+    });
+  }
 
   private notify(r: InternalRun) {
     if (!this.onChange) return;
@@ -398,11 +408,12 @@ export class Orchestrator {
     if (!act) return;
     const now = new Date().toISOString();
     act.updatedAt = now;
+    if (progress.step) progress = { ...progress, step: safeText(progress.step, 500) };
     if (progress.step && progress.step !== act.currentStep) {
       act.currentStep = progress.step;
       act.recentSteps = [...act.recentSteps.slice(-9), { at: now, text: progress.step }];
     }
-    if (progress.output) act.lastOutput = progress.output.slice(-600);
+    if (progress.output) act.lastOutput = safeText(progress.output, 600);
     this.flushProgress(r);
   }
 
@@ -417,7 +428,7 @@ export class Orchestrator {
     act.updatedAt = new Date(now).toISOString();
     act.status = status;
     act.currentStep = step;
-    if (output) act.lastOutput = output.slice(-600);
+    if (output) act.lastOutput = safeText(output, 600);
     act.recentSteps = [...act.recentSteps.slice(-9), { at: act.updatedAt, text: step }];
   }
 
@@ -491,6 +502,7 @@ export class Orchestrator {
   }
 
   private start(r: InternalRun, phase: OrchestrationRun['phase'], fn: (signal: AbortSignal) => Promise<void>) {
+    this.gate?.check();
     if (this.active.has(r.id)) throw new Error('Run is busy.');
     const controller = new AbortController();
     this.active.set(r.id, controller);
@@ -499,10 +511,10 @@ export class Orchestrator {
     r.error = '';
     r.pendingDecision = null;
     this.save(r);
-    const job = fn(controller.signal)
+    const job = (this.gate ? this.gate.scope(() => fn(controller.signal)) : fn(controller.signal))
       .catch((err) => {
         r.phase = 'paused';
-        r.error = controller.signal.aborted ? 'Stopped. Completed work is saved.' : String(err.message ?? err);
+        r.error = controller.signal.aborted ? 'Stopped. Completed work is saved.' : safeText(String(err.message ?? err), 4000);
       })
       .finally(() => {
         this.clearProgressTimer(r.id);
@@ -518,6 +530,8 @@ export class Orchestrator {
   }
 
   async create(input: RunOptions) {
+    this.gate?.check();
+    const allowed = this.gate?.permit();
     if (
       !input ||
       typeof input.goal !== 'string' ||
@@ -551,6 +565,7 @@ export class Orchestrator {
     const r = normalizeRun({
       ...input,
       dailyUsage: undefined,
+      verification: undefined,
       maxTaskDurationSec: input.maxTaskDurationSec ?? DEFAULT_MAX_TASK_DURATION_SEC,
       maxRetries: input.maxRetries ?? DEFAULT_MAX_RETRIES,
       maxPaidUsd: input.maxPaidUsd ?? null,
@@ -588,6 +603,7 @@ export class Orchestrator {
       note: '',
       error: '',
     });
+    if (allowed && !allowed()) throw new Error('Agent launches are locked.');
     return this.start(r, 'planning', (s) => this.plan(r, s));
   }
 
@@ -598,6 +614,7 @@ export class Orchestrator {
     phase: NonNullable<RunUsage['phase']>,
     input: AgentTurn,
   ) {
+    this.gate?.check();
     const assigned = this.accounts?.assigned(r.accountAssignments, input.kind);
     if (this.accounts && assigned?.length) {
       return withAccountReads(this.accounts, assigned, input.prompt, input.signal, (prompt, includesResults) =>
@@ -621,6 +638,7 @@ export class Orchestrator {
 
     for (;;) {
       const started = Date.now();
+      this.gate?.check();
       const assignment = { task, phase, model: input.model, effort: input.effort };
       const attemptId = randomUUID();
       const worker = phase === 'worker' || phase === 'repair';
@@ -715,7 +733,7 @@ export class Orchestrator {
         const history = previous.map((row) => {
           const old: InternalRun = JSON.parse(row.body);
           return {
-            goal: old.goal.slice(0, 200),
+            goal: safeText(old.goal, 200),
             totalDurationMs: old.totalDurationMs,
             waitingMs: old.waitingMs,
             usage: old.usage,
@@ -727,7 +745,7 @@ export class Orchestrator {
         const completed = r.plan?.tasks.filter((t) => r.work[t.id]?.status === 'done') ?? [];
         const leaderDirectives = this.consumeDirectives(r, 'leader');
         const prompt =
-          plannerInstructions +
+          plannerInstructions + dataRule +
           '\nReturn only remaining tasks. Completed task IDs may be used as dependencies.\n' +
           JSON.stringify({
             goal: r.goal,
@@ -738,8 +756,8 @@ export class Orchestrator {
             instructions: r.note,
             directGuidance: leaderDirectives.length ? leaderDirectives : undefined,
             previousRuns: history,
-            completed: completed.map((t) => ({ task: t, handoff: r.work[t.id]?.summary })),
-            evidence: r.evidence,
+            completed: completed.map(t => ({ task: safeTask(t), handoff: handoff(r, t.id, null) })),
+            evidence: r.evidence.map(value => safeText(value, 4500)),
           });
         const text = await this.turn(r, 'planning', 'leader', 'planning', {
           kind: r.leader,
@@ -756,6 +774,7 @@ export class Orchestrator {
         const data = JSON.parse(stripCodeFence(text));
         if (!Array.isArray(data?.tasks)) throw new Error('Leader returned an invalid task list.');
         r.plan = validatePlan({ tasks: [...completed, ...data.tasks], checks: data.checks }, r, resources, completed);
+        r.verification = undefined;
         for (const [id, state] of Object.entries(r.work)) if (state.status !== 'done') delete r.work[id];
         r.repairProposal = null;
         await ws.remove(cwd).catch(() => {});
@@ -784,6 +803,7 @@ export class Orchestrator {
       return structuredClone(r);
     }
 
+    if (body.action !== 'cancel') this.gate?.check();
     if (body.action === 'steer') {
       return this.steer(r, body);
     }
@@ -880,6 +900,7 @@ export class Orchestrator {
         }
         this.agentEvents?.run(r, 'approval_approved', String(r.revision), { resultCode: 'plan' });
         r.plan = validated;
+        r.verification = undefined;
         r.repairProposal = null;
         r.repairRounds = 0;
         r.exhausted = [];
@@ -972,16 +993,16 @@ export class Orchestrator {
         const directives = this.consumeDirectives(r, task.id);
         const payload: Record<string, unknown> = {
           goal: r.goal,
-          task,
+          task: safeTask(task),
           instructions: r.note,
-          handoffs: task.dependsOn.map((id) => r.work[id]?.summary),
+          handoffs: task.dependsOn.map(id => handoff(r, id, task.id)),
         };
         if (directives.length) payload.directUserGuidance = directives;
-        if (partialContext) payload.worktreeProgressSoFar = partialContext;
+        if (partialContext) payload.worktreeProgressSoFar = safeText(partialContext, 2000);
 
         const prompt =
           'Complete this assigned task in the current workspace. Return a concise handoff with changes, evidence and unresolved issues. Do not delegate, switch branches or push.' +
-          (directives.length ? ' Follow directUserGuidance strictly.' : '') +
+          dataRule + (directives.length ? ' Follow directUserGuidance strictly.' : '') +
           '\n' +
           JSON.stringify(payload);
         const text = await this.turn(r, task.id, task.id, 'worker', {
@@ -1011,7 +1032,8 @@ export class Orchestrator {
         const tree = (await git(cwd, ['rev-parse', tip + '^{tree}'])).trim();
         state.commit = (await git(cwd, ['commit-tree', tree, '-p', from, '-m', task.id])).trim();
         await git(ws.repo, ['update-ref', 'refs/agentvan/tasks/' + task.id, state.commit]);
-        state.summary = text.slice(-8000);
+        state.summary = safeText(text);
+        state.attemptId = r.activities?.[task.id]?.attemptId;
         state.status = 'prepared';
         this.save(r);
         return;
@@ -1054,7 +1076,8 @@ export class Orchestrator {
         effort: task.effort,
       });
       act.reworks += 1;
-      r.work[task.id] = { status: 'running', workspace: cwd, summary: r.work[task.id]?.summary };
+      const prior = r.work[task.id];
+      r.work[task.id] = { status: 'running', workspace: cwd };
       this.save(r);
 
       let partialContext = '';
@@ -1066,16 +1089,16 @@ export class Orchestrator {
         try {
           const directives = this.consumeDirectives(r, task.id);
           const prompt =
-            'Repair the failing acceptance check in the integrated workspace. Stay strictly within your approved task file ownership (`task.owns`). Return a concise handoff of the fix.\n' +
+            'Repair the failing acceptance check in the integrated workspace. Stay strictly within your approved task file ownership (`task.owns`). Return a concise handoff of the fix.' + dataRule + '\n' +
             JSON.stringify({
               goal: r.goal,
-              task,
-              repairBrief: item.brief,
-              repairReason: item.reason,
-              failedEvidence: r.evidence.slice(-4),
+              task: safeTask(task),
+              repairBrief: safeText(item.brief),
+              repairReason: safeText(item.reason),
+              failedEvidence: r.evidence.slice(-4).map(value => safeText(value, 4500)),
               instructions: r.note,
               directUserGuidance: directives.length ? directives : undefined,
-              worktreeProgressSoFar: partialContext || undefined,
+              worktreeProgressSoFar: safeText(partialContext, 2000) || undefined,
             });
           const text = await this.turn(r, 'repair-' + task.id, task.id, 'repair', {
             kind: task.agent,
@@ -1105,7 +1128,7 @@ export class Orchestrator {
           r.tip = normalized;
           await git(ws.repo, ['update-ref', 'refs/agentvan/tasks/' + task.id, normalized]);
           await git(ws.repo, ['update-ref', 'refs/agentvan/integration', r.tip]);
-          r.work[task.id] = { status: 'done', commit: normalized, summary: text.slice(-8000), workspace: cwd };
+          r.work[task.id] = { status: 'done', commit: normalized, attemptId: act.attemptId, summary: safeText(text), workspace: cwd };
           this.endActivity(r, task.id, 'done', 'Repair integrated', text);
           await ws.remove(cwd).catch(() => {});
           this.save(r);
@@ -1122,11 +1145,13 @@ export class Orchestrator {
           }
           if (classifyTurnError(err, signal.aborted) === 'quota') {
             await ws.remove(cwd).catch(() => {});
+            if (prior) r.work[task.id] = prior;
             await this.reassign(r, task, signal);
             break;
           }
           await ws.remove(cwd).catch(() => {});
-          r.work[task.id] = { status: 'done', summary: r.work[task.id]?.summary, workspace: '' };
+          if (prior) r.work[task.id] = prior;
+          else delete r.work[task.id];
           throw err;
         } finally {
           this.setTaskController(r.id, task.id, null);
@@ -1180,7 +1205,7 @@ export class Orchestrator {
         signal,
         prompt:
           'Reassign this approved task after a quota limit. Keep its scope. Prefer subscriptions. Return only JSON with agent, model, effort and reason.\n' +
-          JSON.stringify({ task, available }),
+          JSON.stringify({ task: safeTask(task), available }),
       });
       const choice = JSON.parse(stripCodeFence(text));
       const resource = available.find((v) => v.kind === choice.agent);
@@ -1195,7 +1220,7 @@ export class Orchestrator {
         nextModel = '';
         nextEffort = '';
       }
-      Object.assign(task, { agent: choice.agent, model: nextModel, effort: nextEffort, reason: choice.reason });
+      Object.assign(task, { agent: choice.agent, model: nextModel, effort: nextEffort, reason: safeText(choice.reason) });
       this.agentEvents?.run(r, 'provider_changed', String(r.revision), { taskId: task.id });
       this.save(r);
     } finally {
@@ -1278,21 +1303,21 @@ export class Orchestrator {
     try {
       const directives = this.consumeDirectives(r, 'leader');
       const prompt =
-        repairTriageInstructions +
+        repairTriageInstructions + dataRule +
         '\n' +
         JSON.stringify({
           goal: r.goal,
-          failedCheck,
-          failureOutput: failureOutput.slice(-4000),
+          failedCheck: failedCheck.map(arg => safeText(arg, 1024)),
+          failureOutput: safeText(failureOutput, 4000),
           tasks: r.plan!.tasks.map((t) => ({
             id: t.id,
             agent: t.agent,
             owns: t.owns,
-            brief: t.brief,
-            acceptance: t.acceptance,
-            handoff: r.work[t.id]?.summary,
+            brief: safeText(t.brief),
+            acceptance: safeText(t.acceptance),
+            handoff: handoff(r, t.id, null),
           })),
-          diffExcerpt: r.diff.slice(0, 10_000),
+          diffExcerpt: safeText(r.diff, 10_000),
           instructions: r.note,
           directGuidance: directives.length ? directives : undefined,
         });
@@ -1307,16 +1332,17 @@ export class Orchestrator {
         readOnly: true,
         signal,
       });
-      const proposal = parseRepairProposal(text, r.plan!, failedCheck, failureOutput);
+      const proposal = parseRepairProposal(text, r.plan!, failedCheck.map(arg => safeText(arg, 1024)), failureOutput);
       if (proposal) {
         await ws.remove(cwd).catch(() => {});
         r.repairProposal = proposal;
+        sanitizeStoredOutput(r);
         r.error = 'Acceptance check failed: ' + proposal.analysis;
         r.phase = 'repair';
         return;
       }
     } catch (err) {
-      if (signal.aborted) throw err;
+      if (signal.aborted || err instanceof InvalidHandoff) throw err;
     } finally {
       await ws.remove(cwd).catch(() => {});
     }
@@ -1333,9 +1359,11 @@ export class Orchestrator {
       r.diff = (await diff(ws.repo, r.base, r.tip)).toString();
       r.evidence = [];
       const total = r.plan!.checks.length;
+      r.verification = { tip: r.tip, results: Array(total).fill('unknown') };
       for (const [index, args] of r.plan!.checks.entries()) {
         signal.throwIfAborted();
-        const label = JSON.stringify(args);
+        const label = JSON.stringify(args.map(arg => safeText(arg, 1024)));
+        this.gate?.check();
         const checkId = randomUUID();
         this.updateActivity(r, 'leader', { step: `Running check [${index + 1}/${total}]: ${args.join(' ').slice(0, 80)}` });
         try {
@@ -1346,11 +1374,13 @@ export class Orchestrator {
             onLine: (line) => this.updateActivity(r, 'leader', { output: line }),
           });
           this.agentEvents?.run(r, 'check_passed', checkId, { attemptId: checkId, resultCode: String(index) });
-          r.evidence.push(label + ' ✓\n' + (stdout + stderr).slice(-4000));
+          r.verification.results[index] = 'passed';
+          r.evidence.push(label + ' ✓\n' + safeText(stdout + stderr, 4000));
         } catch (err) {
           r.failedChecks++;
           if (!signal.aborted) this.agentEvents?.run(r, 'check_failed', checkId, { attemptId: checkId, resultCode: String(index) });
-          const message = (err as Error).message;
+          if (!signal.aborted) r.verification.results[index] = 'failed';
+          const message = safeText((err as Error).message, 4000);
           r.evidence.push(label + ' ✗\n' + message);
           checkFailure = { args, message };
           break;
@@ -1399,6 +1429,7 @@ export class Orchestrator {
       await this.verify(r, signal);
       return;
     }
+    this.gate?.check();
     r.deliveryPending = true;
     this.save(r);
     if (patch.length) await git(r.cwd, ['apply', '--binary', '--whitespace=nowarn', '-'], patch);

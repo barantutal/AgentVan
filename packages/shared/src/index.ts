@@ -165,7 +165,14 @@ export * from './search.ts';
 export * from './textSelect.ts';
 import type { ChatAgent, ChatFileInfo, ChatGlobalDefaults, ChatGlobalDefaultsPatch, PhoneChatRequest, ChatSummary } from './chat.ts';
 
+export interface LaunchLockState {
+  locked: boolean;
+  revision: string;
+  persisted: boolean;
+}
+
 export interface StateSnapshot {
+  launchLock?: LaunchLockState;
   agentCursor?: import('./agentEvents.ts').AgentCursor;
   settings?: SettingsDTO;
   chats?: ChatSummary[];
@@ -399,6 +406,7 @@ export interface IndexingState {
 
 /** Messages from the server over /ws/events */
 export type ServerMessage =
+  | { type: 'launch-lock'; state: LaunchLockState }
   | { type: 'agent-events'; cursor: import('./agentEvents.ts').AgentCursor }
   | ({ type: 'snapshot' } & StateSnapshot)
   | { type: 'chat'; chat: ChatSummary }
@@ -1216,7 +1224,8 @@ export interface OrchestrationRun extends RunOptions {
   tip: string;
   head: string;
   plan: WorkPlan | null;
-  work: Record<string, { status: 'running' | 'prepared' | 'done'; commit?: string; summary?: string; workspace: string }>;
+  work: Record<string, { status: 'running' | 'prepared' | 'done'; commit?: string; attemptId?: string; summary?: string; workspace: string }>;
+  verification?: { tip: string; results: ('passed' | 'failed' | 'unknown')[] };
   activities?: Record<string, AgentActivity>;
   directives?: AgentDirective[];
   repairProposal?: RepairProposal | null;

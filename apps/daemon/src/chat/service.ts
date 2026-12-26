@@ -134,6 +134,7 @@ export interface ChatReviewHooks {
 interface Live {
   chat: ChatSummary;
   startedAt: number;
+  holdQueue?: boolean;
   restartingCodex?: boolean;
   hasProviderOutput?: boolean;
   claudeRetry?: { prompt: string; images: ChatImage[]; addDir?: string };
@@ -234,8 +235,22 @@ export class ChatService {
     reviewHooks?: ChatReviewHooks,
     private replyImages?: ReplyImageService,
     private agentEvents?: import('../agent-events.ts').AgentEvents,
+    private gate?: import('../launch-gate.ts').LaunchGate,
   ) {
     if (agentEvents) this.onActivity(event => agentEvents.chat(event));
+    gate?.onLock(() => {
+      for (const live of this.live.values()) {
+        live.holdQueue = true;
+        live.claudeRetry = undefined;
+        live.project = undefined;
+        for (const pending of [...live.queue]) {
+          if (!live.queue.includes(pending)) continue;
+          this.resolve(live, pending, 'Blocked by launch lock');
+          this.events.emit('activity', { type: 'request_resolved', chat: live.chat, turnId: live.turn.id, requestId: pending.request.id } satisfies ChatActivityEvent);
+          try { pending.answer(false, undefined, true); } catch { /* Provider already disconnected. */ }
+        }
+      }
+    });
     this.chatUploads = chatUploads ?? new ChatUploads(
       uploadRoot ? path.join(path.dirname(uploadRoot), 'chat-uploads') : path.join(os.tmpdir(), 'agentvan-chat-uploads'),
     );
@@ -793,7 +808,7 @@ export class ChatService {
     }
     if (live.chat.permission === 'full') live.chat.permission = 'supervised';
     const queued = live.turn.queued;
-    const next = !error && !stopped && live.chat.sessionId && queued?.[0];
+    const next = !live.holdQueue && !this.gate?.blocked && !error && !stopped && live.chat.sessionId && queued?.[0];
     if (next) delete live.turn.queued;
     let reviewJobId: string | undefined;
     if (live.reviewCollector) {
@@ -1067,6 +1082,10 @@ export class ChatService {
     if (event.type === 'request') {
       live.hasProviderOutput = true;
       const { tool, id } = event.request;
+      if (this.gate?.blocked || live.holdQueue) {
+        event.answer(false, undefined, true);
+        return;
+      }
       if (live.queue.some(p => p.request.id === id)) return this.finish(live, 'Duplicate request ID.');
       const elevated = tool === 'Command' || tool === 'Permissions';
       if (live.chat.permission === 'accept-edits' &&
@@ -1400,6 +1419,8 @@ export class ChatService {
   }
 
   async submit(cmd: ChatCommand, phone?: PhoneInput) {
+    const allowed = this.gate?.permit();
+    if (this.gate?.blocked && (cmd?.action === 'steer' || cmd?.action === 'create')) throw new ChatError('Agent launches are locked.');
     if (phone && (cmd?.action === 'queue' || cmd?.action === 'steer')) {
       const controls = this.phoneControls(this.get(cmd.id));
       if (!phone.authorized() || !controls.canQueue || (cmd.action === 'steer' && !controls.canSteer))
@@ -1444,7 +1465,7 @@ export class ChatService {
     // Take the baseline before launching the agent. Git is optional.
     const cwd = projectDirectory(cmd.cwd);
     const tree = await checkout(cwd).catch(() => undefined);
-    if (phone && !phone.authorized()) throw new ChatError(stale);
+    if ((allowed && !allowed()) || (phone && !phone.authorized())) throw new ChatError(stale);
     return this.command({ ...cmd, cwd }, tree, undefined, phone?.grant);
   }
 
@@ -1453,6 +1474,7 @@ export class ChatService {
   }
 
   command(cmd: ChatCommand, baseline?: ChatChanges, queued?: ChatTurn['queued'], phoneGrant?: string, autoQueued?: boolean): ChatSummary {
+    if (this.gate?.blocked && !['stop', 'dequeue', 'dismiss-unsent'].includes(cmd?.action)) throw new ChatError('Agent launches are locked.');
     if (!cmd || typeof cmd.turnId !== 'string' || !uuid.test(cmd.turnId)) throw new ChatError('Invalid turn.');
     if (cmd.action !== 'create' && typeof cmd.id !== 'string') throw new ChatError('Invalid chat.');
     if (cmd.action === 'dismiss-unsent') {
@@ -1473,6 +1495,7 @@ export class ChatService {
     if (cmd.action === 'queue' || cmd.action === 'dequeue') {
       const live = this.live.get(cmd.id);
       if (!live || live.turn.id !== cmd.turnId || live.chat.status === 'stopping' || !uuid.test(cmd.messageId)) throw new ChatError(stale);
+      if (cmd.action === 'queue' && live.holdQueue) throw new ChatError('This turn was locked. Send a new message after it finishes.');
       const messages = live.turn.queued ?? [];
       const i = messages.findIndex(m => m.id === cmd.messageId);
       if (cmd.action === 'dequeue') {

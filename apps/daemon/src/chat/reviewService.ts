@@ -142,7 +142,12 @@ export class ChatReviewService implements ChatReviewHooks {
     private readonly db: DB,
     runners: ChatReviewerRunner | ChatReviewerRunner[],
     opts: ChatReviewServiceOptions = {},
+    private readonly gate?: import('../launch-gate.ts').LaunchGate,
   ) {
+    gate?.onLock(() => {
+      const ids = new Set([...this.pendingTurns.values(), ...this.queue, ...this.activeControllers.values()].map(job => job.chatId));
+      for (const id of ids) this.cancelOutstandingForChat(id, 'cancelled', 'Agent launches locked.');
+    });
     for (const runner of Array.isArray(runners) ? runners : [runners]) this.runners.set(runner.reviewer, runner);
     this.timeoutMs = opts.timeoutMs ?? REVIEW_TIMEOUT_MS;
     this.maxQueued = opts.maxQueued ?? REVIEW_MAX_QUEUED;
@@ -412,6 +417,7 @@ export class ChatReviewService implements ChatReviewHooks {
   }
 
   startManual(chatId: string, request: ManualReviewRequest): ChatReviewRecord {
+    if (this.gate?.blocked) throw new ChatReviewError('Agent launches are locked.');
     if (this.closed) throw new ChatReviewError('Review service closed.');
     const chat = this.chatSummary(chatId);
     if (!chat) throw new ChatReviewError('Unknown chat.', 404);
@@ -595,6 +601,7 @@ export class ChatReviewService implements ChatReviewHooks {
       let durationMs = 0;
       for (const batch of batches) {
         signal.throwIfAborted();
+        this.gate?.check();
         const result = await this.runners.get(job.reviewer)!.run({
           evidence: batch, model: job.model, effort: job.effort, signal,
           scope: job.source?.scope ?? 'turn', target: job.source?.target, instructions: job.instructions,

@@ -6,6 +6,7 @@ import type { TerminalManager } from '../terminals.ts';
 import { available, projectNames, type Devices } from './devices.ts';
 
 export type TaskDeps = {
+  gate?: import('../launch-gate.ts').LaunchGate;
   adapters?: ReadonlyMap<string, Pick<AgentAdapter, 'detect' | 'listModels'>>;
   terminals?: Partial<Pick<TerminalManager, 'create'>>;
 };
@@ -25,6 +26,8 @@ export function taskRoutes(
 ) {
   // One form per device. A retry after a lost response must never open another tab.
   const forms = new Map<string, { ticket: string; expires: number; agents: LaunchAgent[] }>();
+  const offLock = deps.gate?.onLock(() => forms.clear());
+  api.addHook('onClose', async () => { offLock?.(); });
   async function installed(agent: LaunchAgent) {
     try {
       return !!(await deps.adapters?.get(agent)?.detect())?.installed;
@@ -42,7 +45,7 @@ export function taskRoutes(
     const projects = projectNames(grants);
     const ticket = randomUUID();
     for (const [id, form] of forms) if (form.expires <= Date.now()) forms.delete(id);
-    if (projects.length && agents.length) forms.set(device.id, { ticket, agents, expires: Date.now() + 30 * 60_000 });
+    if (!deps.gate?.blocked && projects.length && agents.length) forms.set(device.id, { ticket, agents, expires: Date.now() + 30 * 60_000 });
     return { projects, agents, ticket };
   });
 
@@ -54,7 +57,7 @@ export function taskRoutes(
       const device = identify(req)!;
       const grant = device.projects?.find((p) => p.id === project);
       const authorized = () =>
-        !reply.raw.destroyed && !!grant && !!identify(req)?.projects?.some((p) => p.id === grant.id && available(p));
+        !deps.gate?.blocked && !reply.raw.destroyed && !!grant && !!identify(req)?.projects?.some((p) => p.id === grant.id && available(p));
       if (!grant || !authorized() || !deps.terminals?.create)
         return reply.code(403).send({ error: 'Project unavailable. Check this phone’s access on desktop.' });
       const form = forms.get(device.id);

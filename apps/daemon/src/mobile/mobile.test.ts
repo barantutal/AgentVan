@@ -26,6 +26,7 @@ import { TerminalManager } from '../terminals.ts';
 import { Tmux } from '../tmux.ts';
 import { loadConfig } from '../config.ts';
 import { openDb } from '../db.ts';
+import { LaunchGate } from '../launch-gate.ts';
 import { SearchIndex } from '../search.ts';
 import { SessionService } from '../sessions.ts';
 import { Store } from '../store.ts';
@@ -150,6 +151,27 @@ test('private origin, bounded single-use invite, device storage and revocation',
   assert.equal(paired.name, 'Tablet');
   restored.revoke(paired.id);
   assert.equal(new Devices(config.home).identify(token), undefined);
+});
+
+test('locking expires the phone approval without exposing an unlock endpoint', async t => {
+  const f = fixture(t);
+  const gate = new LaunchGate(f.db);
+  const app = await phoneServer({ ...f, gate }, f.devices, f.approvals);
+  t.after(() => app.close());
+  const pair = await app.inject({ method: 'POST', url: '/pair', headers, payload: { code: f.devices.invite().code } });
+  const cookie = pair.cookies[0]!;
+  const auth = { ...headers, cookie: cookie.name + '=' + cookie.value };
+  const decision = f.approvals.wait(f.env, f.input, f.response);
+  const approval = f.approvals.list()[0]!;
+  assert.ok(approval);
+  const locked = gate.change(true, gate.snapshot().revision);
+  assert.equal(await decision, undefined);
+  assert.equal((await app.inject({ method: 'POST', url: '/api/launch-lock', headers: auth,
+    payload: { locked: false, revision: locked.revision } })).statusCode, 404);
+  assert.ok(gate.blocked);
+  gate.change(false, locked.revision);
+  const stale = await app.inject({ method: 'POST', url: '/api/approvals/' + approval.id, headers: auth, payload: { decision: 'allow' } });
+  assert.equal(stale.statusCode, 409);
 });
 
 test('phone listener isolates APIs, validates pairing and sends each decision only once', async (t) => {

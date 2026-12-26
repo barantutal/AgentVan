@@ -120,7 +120,7 @@ function messagesFor(
 }
 
 export function chatRoutes(api: FastifyInstance, chats: ChatService | undefined, devices: Devices,
-  identify: (req: FastifyRequest) => Device | undefined, adapters: TaskDeps['adapters'], replyImages?: ReplyImageService) {
+  identify: (req: FastifyRequest) => Device | undefined, adapters: TaskDeps['adapters'], replyImages?: ReplyImageService, gate?: TaskDeps['gate']) {
   const streams = new Set<PassThrough>();
   function sharedImages(chatId: string, root: string, turns: ChatTurn[]) {
     try {
@@ -148,10 +148,12 @@ export function chatRoutes(api: FastifyInstance, chats: ChatService | undefined,
   const forms = new Map<string, PhoneChatOptions & {
     expires: number; applied?: boolean; versions: Map<string, string | undefined>;
   }>();
+  const offLock = gate?.onLock(() => forms.clear());
+  api.addHook('onClose', async () => { offLock?.(); });
   // One receipt per device covers an ambiguous POST without retaining prompt text.
   const receipts = new Map<string, { ticket: string; hash: string; id: string; expires: number }>();
   const creatable = (device?: Device) =>
-    device?.canContinue ? device.chatProjects?.filter(p => p.create && available(p)) ?? [] : [];
+    !gate?.blocked && device?.canContinue ? device.chatProjects?.filter(p => p.create && available(p)) ?? [] : [];
 
   api.get('/chats/options', async req => {
     const device = identify(req)!;

@@ -270,6 +270,8 @@ export const api = {
   agents: () => request<AgentStatusDTO[]>('/api/agents'),
   agentModels: (agent: string) => request<AgentModelChoice[]>(`/api/agents/${encodeURIComponent(agent)}/models`),
   state: () => request<StateSnapshot>('/api/state'),
+  changeLaunchLock: (locked: boolean, revision: string) =>
+    request<import('@agentvan/shared').LaunchLockState>('/api/launch-lock', { method: 'POST', body: { locked, revision } }),
   agentEvents: (cursor?: AgentCursor) => request<AgentEventPage>(cursor
     ? `/api/agent-events?after=${cursor.seq}&epoch=${cursor.epoch}` : '/api/agent-events'),
   removeProjectHistory: (cwd: string) =>

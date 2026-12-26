@@ -82,7 +82,17 @@ export class EpisodeService {
     private readonly adapters: Map<string, AgentAdapter>,
     private readonly memory: MemoryStore,
     private readonly summarizer: LlmRunner | null,
-  ) {}
+    private readonly gate?: import('./launch-gate.ts').LaunchGate,
+  ) {
+    gate?.onLock(() => {
+      this.abort?.abort();
+      for (const id of this.queue.splice(0)) {
+        this.queued.delete(id);
+        this.models.delete(id);
+        this.publish(id);
+      }
+    });
+  }
 
   get enabled(): boolean {
     return this.summarizer !== null && this.summarizer.available !== false;
@@ -154,6 +164,7 @@ export class EpisodeService {
 
   /** Returns why the session cannot be summarized, or null if it can. */
   private eligibility(sessionId: string): string | null {
+    if (this.gate?.blocked) return 'Agent launches are locked.';
     if (!this.enabled) {
       return 'Summaries are off: no supported coding agent CLI (claude, codex, gemini, or agy) is installed for the selected summarizer.';
     }
@@ -193,7 +204,7 @@ export class EpisodeService {
   }
 
   private enqueue(sessionId: string, afterRunning = false): void {
-    if (this.stopped || this.queued.has(sessionId) || (this.running === sessionId && !afterRunning)) return;
+    if (this.gate?.blocked || this.stopped || this.queued.has(sessionId) || (this.running === sessionId && !afterRunning)) return;
     this.queued.add(sessionId);
     this.queue.push(sessionId);
     this.publish(sessionId);
@@ -212,7 +223,8 @@ export class EpisodeService {
       this.runningModel = model?.model ?? this.summarizer?.model ?? null;
       this.publish(sessionId);
       try {
-        await this.summarize(sessionId, model);
+        const run = () => this.summarize(sessionId, model);
+        await (this.gate ? this.gate.scope(run) : run());
       } catch (err) {
         this.recordFailure(sessionId, err instanceof Error ? err.message : String(err));
       } finally {

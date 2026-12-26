@@ -100,6 +100,7 @@ const COOKIE = 'agentvan_token';
 const TERMINAL_ID = /^t[0-9a-f]{8}$/;
 
 export interface ServerDeps {
+  gate?: import('./launch-gate.ts').LaunchGate;
   agentEvents?: import('./agent-events.ts').AgentEvents;
   chatBins?: Partial<Record<InfoAgent, string>>;
   activity?: ActivityService;
@@ -138,6 +139,8 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
   const sleep = deps.sleep ?? new SleepController();
   const app = Fastify({ logger: false, bodyLimit: 8 * 1024 * 1024 });
 
+  const gate = deps.gate;
+  if (gate) app.addHook('onRequest', (_req, _reply, done) => gate.scope(done));
   await app.register(cookie);
   await app.register(websocket, { options: { maxPayload: 1024 * 1024 } });
 
@@ -237,12 +240,13 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
     for (const [key, value] of Object.entries(req.headers)) headers[key] = Array.isArray(value) ? value[0] : value;
     try {
       if (headers['x-agentvan-decision'] === 'google') {
+        if (gate?.blocked) return reply.send({});
         const result = await mobile?.()?.reviewGoogle(req.params.agent, headers['x-agentvan-terminal'], req.body, reply.raw);
         return reply.send(result ?? {});
       }
       for (const envelope of adapter.parseEvent(req.body, headers)) {
         sessions.handleEvent(envelope);
-        if (headers['x-agentvan-decision'] === '1') {
+        if (headers['x-agentvan-decision'] === '1' && !gate?.blocked) {
           const result = await mobile?.()?.wait(envelope, req.body, reply.raw);
           if (result) {
             const decision = typeof result === 'string' ? { behavior: result } : result;
@@ -262,6 +266,7 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
   // --- state ---
 
   const snapshot = (): StateSnapshot => ({
+    launchLock: gate?.snapshot(),
     agentCursor: deps.agentEvents?.cursor(),
     chats: deps.chats?.list(),
     chatAgents: deps.chats?.available(),
@@ -274,6 +279,14 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
   });
 
   app.get('/api/state', async () => snapshot());
+  app.post<{ Body: { locked: boolean; revision: string } }>('/api/launch-lock', async (req, reply) => {
+    if (!gate) return reply.code(404).send({ error: 'Unavailable.' });
+    if (typeof req.body?.locked !== 'boolean' || typeof req.body.revision !== 'string') {
+      return reply.code(400).send({ error: 'Invalid launch lock request.' });
+    }
+    try { return gate.change(req.body.locked, req.body.revision); }
+    catch (error) { return reply.code(409).send({ error: (error as Error).message }); }
+  });
   app.get<{ Querystring: { after?: string; epoch?: string } }>('/api/agent-events', async (req, reply) => {
     reply.header('Cache-Control', 'no-store');
     if (!deps.agentEvents) return reply.code(404).send({ error: 'unavailable' });
@@ -1664,6 +1677,7 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
           return;
         }
         if (message.t === 'i' && typeof message.d === 'string') {
+          if (terminal.agentKind !== 'shell' && gate?.snapshot().locked) return;
           term.write(message.d);
           if (message.d.includes('\r')) sessions.userAnswered(id);
         } else if (message.t === 'r') {

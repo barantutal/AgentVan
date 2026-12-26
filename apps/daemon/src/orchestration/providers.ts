@@ -545,6 +545,7 @@ export class CliProviders implements Providers {
   constructor(
     private adapters: Map<string, AgentAdapter>,
     private geminiKey: (project: string) => string | null,
+    private gate?: import('../launch-gate.ts').LaunchGate,
   ) {}
 
   private async inspect(adapter: AgentAdapter, project: string) {
@@ -647,6 +648,8 @@ export class CliProviders implements Providers {
   }
 
   async turn(t: AgentTurn) {
+    const allowed = this.gate?.permit();
+    this.gate?.check();
     const adapter = this.adapters.get(t.kind);
     if (!adapter) throw new Error('Unknown provider.');
     const { resource, bin } = await this.inspect(adapter, t.project);
@@ -669,6 +672,8 @@ export class CliProviders implements Providers {
           : undefined;
     const start = Date.now();
     t.onProgress?.({ step: 'Starting CLI…' });
+    if (allowed && !allowed()) throw new Error('Agent launches are locked.');
+    t.signal.throwIfAborted();
     const { stdout } = await command(
       bin,
       turnArgs({ ...t, paid: allowPaidEnv }, resource.models),

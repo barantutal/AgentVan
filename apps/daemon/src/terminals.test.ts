@@ -4,6 +4,7 @@ import { test } from 'node:test';
 import { isActiveTab } from '@agentvan/shared';
 import { emptySummary } from './adapters/types.ts';
 import type { AgentAdapter, LaunchOptions } from './adapters/types.ts';
+import { LaunchGate } from './launch-gate.ts';
 import { openDb } from './db.ts';
 import { SessionService } from './sessions.ts';
 import { Store, toSessionDTO } from './store.ts';
@@ -42,7 +43,7 @@ class FakeTmux {
   }
 }
 
-function fixture() {
+function fixture(gate?: LaunchGate) {
   const store = new Store(openDb(':memory:'));
   const sessions = new SessionService(store);
   const tmux = new FakeTmux();
@@ -55,9 +56,32 @@ function fixture() {
       return { command: 'agent', args: o.resume ? ['--resume', o.resume] : ['--session-id', o.sessionId] };
     },
   } as unknown as AgentAdapter;
-  const terminals = new TerminalManager(tmux as unknown as Tmux, store, sessions, new Map([['claude-code', adapter]]));
+  const terminals = new TerminalManager(tmux as unknown as Tmux, store, sessions, new Map([['claude-code', adapter]]), gate);
   return { store, sessions, tmux, launches, terminals, adapter };
 }
+
+test('locking during server discovery prevents spawn even after unlock, and locked restore skips agents', async t => {
+  const db = openDb(':memory:');
+  t.after(() => db.close());
+  const gate = new LaunchGate(db);
+  const { terminals, tmux, adapter, store } = fixture(gate);
+  let release!: () => void;
+  adapter.knownServers = () => new Promise(resolve => { release = () => resolve([]); });
+  const pending = terminals.create({ cwd: os.tmpdir(), profile: 'custom',
+    load: { servers: ['example'], tools: [], offPlugins: [], otherTools: false, chrome: false } });
+  const locked = gate.change(true, gate.snapshot().revision);
+  gate.change(false, locked.revision);
+  release();
+  await assert.rejects(pending, /locked/);
+  seedOpen(store, 'taaaaaaaa', SID);
+  tmux.sessions = null;
+  const next = gate.change(true, gate.snapshot().revision);
+  await terminals.reconcile({ restoreAfter: 1 });
+  await assert.rejects(terminals.create({ cwd: os.tmpdir() }), /locked/);
+  gate.change(false, next.revision);
+  await terminals.reconcile({ restoreAfter: 1 });
+  assert.equal(tmux.started.length, 0);
+});
 
 test('slow custom launches are neither closed nor restored while discovering servers', async () => {
   const { store, tmux, terminals, adapter } = fixture();

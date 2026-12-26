@@ -99,7 +99,9 @@ export class MemoryReviews {
   constructor(
     private dir: string, private memory: MemoryStore, private providers: Providers,
     private turns: (record: AgentVanMemoryDTO) => Promise<ReadonlyArray<string | ConversationTurn>>, private changed: () => void,
+    private gate?: import('./launch-gate.ts').LaunchGate,
   ) {
+    gate?.onLock(() => this.task?.controller.abort());
     fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
     for (const file of fs.readdirSync(dir)) {
       if (!/^[a-f0-9-]{36}\.json$/.test(file)) continue;
@@ -153,6 +155,7 @@ export class MemoryReviews {
   get(id: string) { return this.load(id).run; }
 
   start(request: ReviewRequest): MemoryReview {
+    if (this.gate?.blocked) throw new MemoryError('Agent launches are locked.');
     if (this.busy) throw new MemoryError('Another memory review is in progress.');
     if (!request || !Array.isArray(request.ids) || !request.ids.length ||
         !request.ids.every(id => typeof id === 'string') || !plain(request.roots) ||

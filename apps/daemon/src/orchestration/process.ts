@@ -1,6 +1,7 @@
 import { spawn } from 'node:child_process';
 import { StringDecoder } from 'node:string_decoder';
 import { cleanEnv } from '../util.ts';
+import { safeText } from './handoff.ts';
 
 export interface CommandOptions {
   cwd?: string;
@@ -92,7 +93,7 @@ export function command(bin: string, args: string[], opts: CommandOptions = {}):
       const bytes = Buffer.concat(output);
       const stdout = bytes.toString();
       const stderr = Buffer.concat(errors).toString();
-      if (failure || code !== 0) reject(new Error(failure || (stderr || stdout).slice(-2400) || bin + ' exited with ' + code));
+      if (failure || code !== 0) reject(new Error(failure || safeText(stderr || stdout, Number.MAX_SAFE_INTEGER).slice(-2400) || bin + ' exited with ' + code));
       else resolve({ stdout, stderr, bytes });
     });
     child.stdin!.on('error', () => {});

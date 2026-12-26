@@ -107,6 +107,7 @@ export interface LauncherPreset {
 }
 
 interface State {
+  launchLock?: StateSnapshot['launchLock'];
   agentEvents: import('@agentvan/shared').AgentLifecycleEvent[];
   auth: 'checking' | 'ok' | 'unauthorized';
   connected: boolean;
@@ -1052,6 +1053,7 @@ function applySnapshot(snapshot: StateSnapshot) {
     const lastShellTerminalId = lastShell && isShellTerminal(lastShell) ? lastShell.id : null;
     return {
       receivedSnapshot: true,
+      launchLock: snapshot.launchLock,
       settings,
       chats,
       lastChatId: active?.kind === 'chat' && active.id ? active.id : state.lastChatId,
@@ -1079,6 +1081,9 @@ const lifecycle = agentEventReader(api.agentEvents, agentEvents => useStore.setS
 
 function applyMessage(message: ServerMessage) {
   switch (message.type) {
+    case 'launch-lock':
+      useStore.setState({ launchLock: message.state });
+      return;
     case 'agent-events':
       lifecycle.update(message.cursor);
       return;
