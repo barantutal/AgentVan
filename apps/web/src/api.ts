@@ -1,6 +1,8 @@
 import type { ManualReviewRequest, SessionChatPreview, ChatPreferences, ChatPreferenceRequest, ChatCheckout, ChatChanges, ChatCommand, ChatReviewerConfig, ChatReviewSelection, ChatReviewPreference, ChatReviewPreferenceMode, ChatReviewRecord, ChatReviewsResponse, ChatSlashCommand, ChatSubagentTranscript, ChatSummary, ChatUploadResponse } from '@agentvan/shared';
 import type { ReviewAction, MemoryReview, ReviewSummary, ReviewRequest } from '@agentvan/shared';
 import type {
+  AgentCursor,
+  AgentEventPage,
   AntigravityUsageReport,
   ChatArchiveRequest,
   MachineDraft,
@@ -268,13 +270,16 @@ export const api = {
   agents: () => request<AgentStatusDTO[]>('/api/agents'),
   agentModels: (agent: string) => request<AgentModelChoice[]>(`/api/agents/${encodeURIComponent(agent)}/models`),
   state: () => request<StateSnapshot>('/api/state'),
+  agentEvents: (cursor?: AgentCursor) => request<AgentEventPage>(cursor
+    ? `/api/agent-events?after=${cursor.seq}&epoch=${cursor.epoch}` : '/api/agent-events'),
   removeProjectHistory: (cwd: string) =>
     request<{ sessionIds: string[] }>('/api/history?cwd=' + encodeURIComponent(cwd), { method: 'DELETE' }),
   projects: () => request<ProjectDTO[]>('/api/projects'),
   pickDirectory: (defaultPath?: string) =>
     request<{ path: string | null }>('/api/pick-directory', { method: 'POST', body: { defaultPath } }),
   launch: (body: LaunchRequest) => request<LaunchResponse>('/api/terminals', { method: 'POST', body }),
-  killTerminal: (id: string) => request<{ ok: true }>(`/api/terminals/${id}`, { method: 'DELETE' }),
+  killTerminal: (id: string, session: string | null) =>
+    request<{ ok: true }>(`/api/terminals/${id}?session=${encodeURIComponent(session ?? '')}`, { method: 'DELETE' }),
   /** Saves a file dropped onto a terminal on the daemon's machine and returns its path there. */
   async saveTerminalFile(name: string, bytes: ArrayBuffer): Promise<string> {
     const response = await fetch('/api/terminal-files?name=' + encodeURIComponent(name), {

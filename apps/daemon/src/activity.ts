@@ -58,6 +58,8 @@ interface ReadStateRow {
 }
 
 export interface RecordActivityInput {
+  turnKey?: string;
+  model?: string;
   dedupeKey: string;
   source: ActivitySource;
   type: ActivityEventType;
@@ -122,7 +124,7 @@ export function isActivityFilter(value: unknown): value is ActivityFilter {
 export class ActivityService {
   private rev: number;
 
-  constructor(private readonly db: DB) {
+  constructor(private readonly db: DB, private readonly agentEvents?: import('./agent-events.ts').AgentEvents) {
     const saved = this.db.prepare<[string], string>('SELECT value FROM meta WHERE key = ?').pluck().get(ACTIVITY_REV_KEY);
     const parsed = saved ? Number(saved) : 0;
     const maxSeq = this.maxSeq();
@@ -151,6 +153,8 @@ export class ActivityService {
       const title = event.row.summary?.title || event.row.summary?.lastPrompt || null;
       this.record({
         dedupeKey: event.dedupeKey,
+        turnKey: event.turnKey,
+        model: event.row.summary?.model ?? undefined,
         source: 'session',
         type: event.type,
         agent: event.row.agentKind,
@@ -351,6 +355,7 @@ export class ActivityService {
         createdMs,
       });
     if (result.changes === 0) return null;
+    if (input.source === 'session') this.agentEvents?.session(input);
     this.rev = nextRev;
     this.db
       .prepare('INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value')

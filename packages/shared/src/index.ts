@@ -158,6 +158,7 @@ export interface ProjectDTO {
 }
 
 export * from './chat.ts';
+export * from './agentEvents.ts';
 export * from './handoffPolicy.ts';
 export * from './markdown.ts';
 export * from './search.ts';
@@ -165,6 +166,7 @@ export * from './textSelect.ts';
 import type { ChatAgent, ChatFileInfo, ChatGlobalDefaults, ChatGlobalDefaultsPatch, PhoneChatRequest, ChatSummary } from './chat.ts';
 
 export interface StateSnapshot {
+  agentCursor?: import('./agentEvents.ts').AgentCursor;
   settings?: SettingsDTO;
   chats?: ChatSummary[];
   chatAgents?: ChatAgent[];
@@ -397,6 +399,7 @@ export interface IndexingState {
 
 /** Messages from the server over /ws/events */
 export type ServerMessage =
+  | { type: 'agent-events'; cursor: import('./agentEvents.ts').AgentCursor }
   | ({ type: 'snapshot' } & StateSnapshot)
   | { type: 'chat'; chat: ChatSummary }
   | { type: 'session'; session: SessionDTO }
@@ -1093,6 +1096,7 @@ export interface AgentStepLog {
 }
 
 export interface AgentActivity {
+  attemptId?: string;
   role: 'leader' | 'worker';
   taskId: string;
   agent: string;

@@ -6,6 +6,7 @@ import os from 'node:os';
 import { setTimeout as sleep } from 'node:timers/promises';
 import type { OrchestrationRun, WorkItem, WorkPlan, OrchestrationResource } from '@agentvan/shared';
 import { openDb } from './db.ts';
+import { AgentEvents } from './agent-events.ts';
 import { IntegrationAccounts } from './integrations/accounts.ts';
 import { Orchestrator } from './orchestration/service.ts';
 import { classifyTurnError, parseStreamProgress, parseTurn, turnArgs, type Providers, type AgentTurn } from './orchestration/providers.ts';
@@ -51,13 +52,14 @@ async function fixture(t: TestContext, makePlan = plan) {
     }
     return { text, usage: { agent: turn.kind, durationMs: 10, tokens: 20, reportedUsd: null } };
   } };
-  const service = new Orchestrator(db, dir, providers);
+  const journal = new AgentEvents(db);
+  const service = new Orchestrator(db, dir, providers, undefined, undefined, journal);
   t.after(async () => { db.close(); await fs.rm(dir, { recursive: true, force: true }); });
-  return { cwd, calls, service, providers, db, dir };
+  return { cwd, calls, service, providers, db, dir, journal };
 }
 
 test('cross-CLI tasks use dependencies, two approvals and refreshed tests after target advances', async t => {
-  const { service, cwd, calls } = await fixture(t);
+  const { service, cwd, calls, journal } = await fixture(t);
   const { id } = await service.create({ ...options, cwd });
   const pending = await wait(service, id, 'plan');
   assert.equal(calls.length, 0);
@@ -65,6 +67,13 @@ test('cross-CLI tasks use dependencies, two approvals and refreshed tests after 
   await service.action(id, { action: 'approve', revision: pending.revision });
   const review = await wait(service, id, 'review');
   assert.equal(calls.at(-1), 'third');
+  const events = journal.page().events;
+  const links = events.filter(e => e.kind === 'handoff');
+  assert.deepEqual(links.map(e => e.fromAgentId), ['first', 'second'].map(task => 'run:' + id + ':task:' + task));
+  assert.ok(links.every(e => e.taskId === 'third' && e.parentAgentId === 'run:' + id &&
+    e.attemptId === review.activities?.third?.attemptId));
+  assert.ok(events.some(e => e.kind === 'check_passed'));
+  assert.doesNotMatch(JSON.stringify(events), /Finished first|accessSync|Add fixtures/);
   assert.match(review.diff, /diff --git a\/third/);
   assert.equal(await git(cwd, ['status', '--porcelain']), '');
   assert.equal(review.evidence.length, 1);
@@ -175,7 +184,7 @@ test('pause aborts running work and stores completed checkpoints for resume', as
 
 test('quota rerouting uses only approved independent accounts and retains the task scope', async t => {
   const single = { tasks: [item('first')], checks: [[process.execPath, '-e', "require('fs').accessSync('first')"]] };
-  const { cwd, service, providers } = await fixture(t, single);
+  const { cwd, service, providers, journal } = await fixture(t, single);
   providers.inventory = async () => resources.map(r => ({ ...r, quotaPool: r.kind }));
   const turn = providers.turn;
   providers.turn = async input => {
@@ -191,6 +200,12 @@ test('quota rerouting uses only approved independent accounts and retains the ta
   assert.equal(review.plan?.tasks[0]?.agent, 'codex');
   assert.deepEqual(review.plan?.tasks[0]?.owns, ['first']);
   assert.deepEqual(review.exhausted, ['claude-code']);
+  const worker = journal.page().events.filter(e => e.taskId === 'first');
+  assert.deepEqual(worker.map(e => e.kind), ['task_started', 'task_failed', 'provider_changed', 'task_started', 'attempt_completed', 'task_completed']);
+  assert.equal(new Set(worker.map(e => e.agentInstanceId)).size, 1);
+  assert.equal(new Set(worker.filter(e => e.kind === 'task_started').map(e => e.attemptId)).size, 2);
+  assert.equal(worker[0]?.provider, 'claude-code');
+  assert.equal(worker.at(-1)?.provider, 'codex');
 });
 
 test('authenticated API exposes both approval gates and rejects cross-origin actions', async t => {

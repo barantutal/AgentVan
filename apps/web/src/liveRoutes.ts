@@ -1,4 +1,9 @@
 import {
+  agentCapabilities,
+  chatIdentity,
+  runIdentity,
+  sessionIdentity,
+  type AgentIdentity,
   isLiveExternalSession,
   isShellTerminal,
   needsAttention,
@@ -30,6 +35,9 @@ export interface RouteHandoffLink {
 }
 
 export interface RouteItem {
+  /** A terminal can exist before it has a verified agent session. */
+  identity: AgentIdentity | null;
+  capabilities: ReturnType<typeof agentCapabilities>;
   /** Stable identifier across refreshes (e.g. `chat:<id>`, `terminal:<id>`). */
   id: string;
   source: RouteSource;
@@ -285,6 +293,8 @@ export function collectLiveRoutes(input: RouteSnapshotInput): {
 
     routes.push({
       id: `chat:${chat.id}`,
+      identity: chatIdentity(chat.id),
+      capabilities: agentCapabilities({ source: 'chat', chat }),
       source: 'chat',
       sourceId: chat.id,
       agent: chat.agent,
@@ -330,6 +340,8 @@ export function collectLiveRoutes(input: RouteSnapshotInput): {
 
     routes.push({
       id: `terminal:${terminal.id}`,
+      identity: session ? sessionIdentity(session) : null,
+      capabilities: agentCapabilities({ source: 'terminal', session, terminal }),
       source: 'terminal',
       sourceId: terminal.id,
       agent,
@@ -374,6 +386,8 @@ export function collectLiveRoutes(input: RouteSnapshotInput): {
 
     routes.push({
       id: `external:${session.id}`,
+      identity: sessionIdentity(session),
+      capabilities: agentCapabilities({ source: 'external' }),
       source: 'external',
       sourceId: session.id,
       agent,
@@ -411,6 +425,8 @@ export function collectLiveRoutes(input: RouteSnapshotInput): {
 
     routes.push({
       id: `orchestration:${run.id}`,
+      identity: runIdentity(run.id),
+      capabilities: agentCapabilities({ source: 'orchestration', phase: run.phase }),
       source: 'orchestration',
       sourceId: run.id,
       agent: null,

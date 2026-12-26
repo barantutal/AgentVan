@@ -23,6 +23,7 @@ import {
 import { create } from 'zustand';
 import { pruneQuestions } from './desktopDrafts.ts';
 import { ApiError, api, wsUrl } from './api.ts';
+import { agentEventReader } from './agentEvents.ts';
 import { activeAgentTabs } from './sessionSwitching.ts';
 import { newChatAgent } from './newSession.ts';
 import { notificationState, showNotification } from './notifications.ts';
@@ -106,6 +107,7 @@ export interface LauncherPreset {
 }
 
 interface State {
+  agentEvents: import('@agentvan/shared').AgentLifecycleEvent[];
   auth: 'checking' | 'ok' | 'unauthorized';
   connected: boolean;
   receivedSnapshot: boolean;
@@ -365,10 +367,12 @@ const prunePinnedTabs = (terminals: Record<string, TerminalDTO>, ids: string[]) 
 /** How long a close confirmation stays armed */
 const CONFIRM_MS = 4000;
 let confirmTimer: ReturnType<typeof setTimeout> | undefined;
+let confirmSession: string | null | undefined;
 
 const initialTabFilter = savedTabFilter();
 
 export const useStore = create<State>((set, get) => ({
+  agentEvents: [],
   auth: 'checking',
   connected: false,
   receivedSnapshot: false,
@@ -664,7 +668,10 @@ export const useStore = create<State>((set, get) => ({
     const { confirmClose, closing } = get();
     if (closing[id]) return;
     clearTimeout(confirmTimer);
-    if (confirmClose !== id) {
+    const currentSession = get().terminals[id]?.currentSessionId;
+    if (currentSession === undefined) return;
+    if (confirmClose !== id || confirmSession !== currentSession) {
+      confirmSession = currentSession;
       set({ confirmClose: id });
       confirmTimer = setTimeout(() => {
         if (get().confirmClose === id) set({ confirmClose: null });
@@ -672,7 +679,7 @@ export const useStore = create<State>((set, get) => ({
       return;
     }
     set((state) => ({ confirmClose: null, closing: { ...state.closing, [id]: true } }));
-    void api.killTerminal(id).catch(() =>
+    void api.killTerminal(id, currentSession).catch(() =>
       set((state) => {
         const { [id]: _, ...rest } = state.closing;
         return { closing: rest };
@@ -1068,14 +1075,20 @@ function applySnapshot(snapshot: StateSnapshot) {
   });
 }
 
+const lifecycle = agentEventReader(api.agentEvents, agentEvents => useStore.setState({ agentEvents }));
+
 function applyMessage(message: ServerMessage) {
   switch (message.type) {
+    case 'agent-events':
+      lifecycle.update(message.cursor);
+      return;
     case 'chat':
       pruneQuestions(message.chat.id, message.chat.turnId, message.chat.status === 'approval');
       useStore.setState(state => ({ chats: { ...state.chats, [message.chat.id]: message.chat } }));
       return;
     case 'snapshot':
       applySnapshot(message);
+      if (message.agentCursor) lifecycle.update(message.agentCursor);
       if (!message.settings) void useStore.getState().loadSettings();
       return;
     case 'session':
@@ -1310,6 +1323,7 @@ export function connect(): void {
       }
     };
     socket.onclose = () => {
+      lifecycle.disconnect();
       stopMenuBar?.();
       menuBar?.update(null);
       useStore.setState({ connected: false });

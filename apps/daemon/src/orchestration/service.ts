@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import {
+  runIdentity,
   DEFAULT_MAX_RETRIES,
   DEFAULT_MAX_TASK_DURATION_SEC,
   MAX_RETRIES_LIMIT,
@@ -200,6 +201,7 @@ export class Orchestrator {
     readonly providers: Providers,
     private accounts?: IntegrationAccounts,
     private onChange?: (summary: OrchestrationRunSummary, run?: OrchestrationRun) => void,
+    private agentEvents?: import('../agent-events.ts').AgentEvents,
   ) {}
 
   private notify(r: InternalRun) {
@@ -279,6 +281,11 @@ export class Orchestrator {
     r.updatedAt = new Date(now).toISOString();
     r.revision++;
     this.db.prepare('INSERT INTO orchestration_runs (id,body) VALUES (?,?) ON CONFLICT(id) DO UPDATE SET body=excluded.body').run(r.id, JSON.stringify(r));
+    if (r.phase === 'done' || r.phase === 'cancelled') {
+      this.agentEvents?.run(r, r.phase === 'done' ? 'run_completed' : 'run_cancelled', String(r.revision));
+    } else if (r.pendingDecision && !this.active.has(r.id)) {
+      this.agentEvents?.run(r, 'run_waiting', r.waitingSince + ':' + r.pendingDecision.kind, { resultCode: r.pendingDecision.kind });
+    }
     this.notify(r);
   }
 
@@ -615,6 +622,18 @@ export class Orchestrator {
     for (;;) {
       const started = Date.now();
       const assignment = { task, phase, model: input.model, effort: input.effort };
+      const attemptId = randomUUID();
+      const worker = phase === 'worker' || phase === 'repair';
+      const details = { attemptId, provider: input.kind, model: input.model, taskId: worker ? activityKey : undefined };
+      const activity = r.activities?.[activityKey];
+      if (activity) activity.attemptId = attemptId;
+      if (phase === 'worker') {
+        for (const dep of r.plan?.tasks.find(t => t.id === activityKey)?.dependsOn ?? []) {
+          if (r.work[dep]?.summary) this.agentEvents?.run(r, 'handoff', attemptId + ':' + dep,
+            { ...details, fromAgentId: runIdentity(r.id, dep).agentInstanceId });
+        }
+      }
+      this.agentEvents?.run(r, 'task_started', attemptId, details);
       this.beginActivity(r, activityKey, phase === 'planning' ? 'Generating plan…' : phase === 'triage' ? 'Analyzing failing check…' : `Running ${task}…`);
       try {
         const result = await this.providers.turn({
@@ -624,10 +643,13 @@ export class Orchestrator {
         });
         r.usage.push({ ...assignment, ...result.usage });
         recordUsage(r, result.usage, new Date().toISOString());
+        this.agentEvents?.run(r, worker ? 'attempt_completed' : 'task_completed', attemptId, details);
         this.endActivity(r, activityKey, phase === 'worker' || phase === 'repair' ? 'prepared' : 'done', 'Turn completed', result.text);
         return result.text;
       } catch (error) {
         const errKind = classifyTurnError(error, input.signal.aborted);
+        this.agentEvents?.run(r, errKind === 'aborted' ? 'task_stopped' : 'task_failed', attemptId,
+          { ...details, resultCode: errKind });
         const wasSteered = this.steeredTasks.get(r.id)?.has(activityKey) ?? false;
         r.usage.push({
           ...assignment,
@@ -757,6 +779,7 @@ export class Orchestrator {
     const r = live ?? (this.get(id) as InternalRun);
 
     if (body.action === 'pause' && this.active.has(id) && r.phase !== 'applying') {
+      this.agentEvents?.run(r, 'stop_requested', String(r.revision));
       this.active.get(id)!.abort();
       return structuredClone(r);
     }
@@ -826,8 +849,10 @@ export class Orchestrator {
         }
         r.allowed = choices.allowed;
         r.accountAssignments = r.accountAssignments?.filter((assignment) => r.allowed.includes(assignment.agent));
+        const leaderChanged = choices.leader !== r.leader;
         r.leader = choices.leader;
         r.model = choices.model;
+        if (leaderChanged) this.agentEvents?.run(r, 'provider_changed', String(r.revision));
         r.paid = choices.paid;
         r.phase = previousPhase;
       });
@@ -835,6 +860,7 @@ export class Orchestrator {
     if (body.action === 'plan') return this.start(r, 'planning', (s) => this.plan(r, s));
     if (body.action === 'repair' && r.plan && ['repair', 'paused'].includes(r.phase)) {
       const chosen = validateRepairItems(body.repairItems ?? r.repairProposal?.items, r.plan);
+      this.agentEvents?.run(r, 'approval_approved', String(r.revision), { resultCode: 'repair' });
       return this.start(r, 'running', async (s) => {
         r.repairRounds = (r.repairRounds ?? 0) + 1;
         r.repairProposal = null;
@@ -852,6 +878,7 @@ export class Orchestrator {
           if (r.work[t.id]?.status === 'done' && changed) throw new Error('A completed task cannot be edited.');
           if (changed) delete r.work[t.id];
         }
+        this.agentEvents?.run(r, 'approval_approved', String(r.revision), { resultCode: 'plan' });
         r.plan = validated;
         r.repairProposal = null;
         r.repairRounds = 0;
@@ -863,6 +890,7 @@ export class Orchestrator {
     if (body.action === 'apply' && r.phase === 'review') {
       if (this.delivering.has(r.cwd)) throw new Error('Another delivery is active in this repository.');
       this.delivering.add(r.cwd);
+      this.agentEvents?.run(r, 'approval_approved', String(r.revision), { resultCode: 'delivery' });
       return this.start(r, 'applying', async (signal) => {
         try {
           await this.deliver(r, signal);
@@ -1081,6 +1109,8 @@ export class Orchestrator {
           this.endActivity(r, task.id, 'done', 'Repair integrated', text);
           await ws.remove(cwd).catch(() => {});
           this.save(r);
+          this.agentEvents?.run(r, 'task_completed', String(r.revision),
+            { taskId: task.id, attemptId: r.activities?.[task.id]?.attemptId });
           break;
         } catch (err) {
           if (!signal.aborted && this.consumeSteered(r.id, task.id)) {
@@ -1133,6 +1163,7 @@ export class Orchestrator {
       coordinator = available[0]!;
       r.leader = coordinator.kind;
       r.model = '';
+      this.agentEvents?.run(r, 'provider_changed', String(r.revision));
       this.ensureActivity(r, 'leader', { role: 'leader', taskId: 'leader', agent: r.leader, model: r.model, effort: '' });
     }
     const ws = this.ws(r);
@@ -1165,6 +1196,7 @@ export class Orchestrator {
         nextEffort = '';
       }
       Object.assign(task, { agent: choice.agent, model: nextModel, effort: nextEffort, reason: choice.reason });
+      this.agentEvents?.run(r, 'provider_changed', String(r.revision), { taskId: task.id });
       this.save(r);
     } finally {
       await ws.remove(cwd).catch(() => {});
@@ -1214,6 +1246,8 @@ export class Orchestrator {
           state.status = 'done';
           this.endActivity(r, task.id, 'done', 'Completed & integrated', state.summary);
           this.save(r);
+          this.agentEvents?.run(r, 'task_completed', String(r.revision),
+            { taskId: task.id, attemptId: r.activities?.[task.id]?.attemptId });
         } finally {
           await ws.remove(dir).catch(() => {});
           if (state.workspace) await ws.remove(state.workspace).catch(() => {});
@@ -1302,6 +1336,7 @@ export class Orchestrator {
       for (const [index, args] of r.plan!.checks.entries()) {
         signal.throwIfAborted();
         const label = JSON.stringify(args);
+        const checkId = randomUUID();
         this.updateActivity(r, 'leader', { step: `Running check [${index + 1}/${total}]: ${args.join(' ').slice(0, 80)}` });
         try {
           const { stdout, stderr } = await command(args[0]!, args.slice(1), {
@@ -1310,9 +1345,11 @@ export class Orchestrator {
             timeout: Math.max(60_000, (r.maxTaskDurationSec ?? DEFAULT_MAX_TASK_DURATION_SEC) * 1000),
             onLine: (line) => this.updateActivity(r, 'leader', { output: line }),
           });
+          this.agentEvents?.run(r, 'check_passed', checkId, { attemptId: checkId, resultCode: String(index) });
           r.evidence.push(label + ' ✓\n' + (stdout + stderr).slice(-4000));
         } catch (err) {
           r.failedChecks++;
+          if (!signal.aborted) this.agentEvents?.run(r, 'check_failed', checkId, { attemptId: checkId, resultCode: String(index) });
           const message = (err as Error).message;
           r.evidence.push(label + ' ✗\n' + message);
           checkFailure = { args, message };

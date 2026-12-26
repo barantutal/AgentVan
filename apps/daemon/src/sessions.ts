@@ -23,6 +23,7 @@ export type SessionActivityEvent =
   | {
       type: 'task_started' | 'task_completed' | 'task_failed' | 'task_stopped' | 'approval_requested' | 'question_received';
       dedupeKey: string;
+      turnKey?: string;
       row: SessionRow;
       projectCwd: string;
       tool?: string;
@@ -95,12 +96,12 @@ export class SessionService {
     dedupeKey: string,
     row: SessionRow,
     at: string,
-    extra: { tool?: string; durationMs?: number } = {},
+    extra: { tool?: string; durationMs?: number; turnKey?: string } = {},
   ) {
     if (!this.onActivity || row.origin !== 'panel' || isShellTerminal({ agentKind: row.agentKind })) return;
     const projectCwd = this.sessionProjectCwd(row);
     if (!projectCwd) return;
-    this.onActivity({ type, dedupeKey, row, projectCwd, at, ...extra });
+    this.onActivity({ type, dedupeKey, row, projectCwd, at, turnKey: this.turnStarts.get(row.id)?.key, ...extra });
   }
 
   private startSessionTurn(row: SessionRow, key: string, at: string) {
@@ -118,7 +119,7 @@ export class SessionService {
     const key = explicitTurnId || started?.key || at;
     const type = result === 'done' ? 'task_completed' : result === 'failed' ? 'task_failed' : 'task_stopped';
     this.onActivity?.({ type: 'resolve_pending', sessionId: row.id, at });
-    this.emitSessionActivity(type, `session:${row.id}:turn:${key}:finished`, row, at, { durationMs });
+    this.emitSessionActivity(type, `session:${row.id}:turn:${key}:finished`, row, at, { durationMs, turnKey: key });
   }
 
   private reportTurn(prev: StatusState, row: SessionRow, result: TurnResult) {

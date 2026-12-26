@@ -1,5 +1,6 @@
 import { antigravityChat } from './adapters/antigravity/chat.ts';
 import { ActivityService } from './activity.ts';
+import { AgentEvents } from './agent-events.ts';
 import { codexChat } from './adapters/codex/chat.ts';
 import { claudeChat } from './adapters/claude-code/chat.ts';
 import { geminiChat } from './adapters/gemini/chat.ts';
@@ -72,7 +73,13 @@ async function main() {
     externalMonitoringEnabled: () => settings.get().monitorExternalSessions,
     internalDataDir: config.home,
   });
-  const activity = new ActivityService(db);
+  const agentEvents = new AgentEvents(db, cursor => store.emit('change', { type: 'agent-events', cursor }));
+  agentEvents.prune();
+  store.on('change', message => {
+    if (message.type === 'history-removed') agentEvents.changed();
+    if (message.type === 'terminal' && message.terminal.closedAt) agentEvents.terminal(message.terminal, 'terminal_closed');
+  });
+  const activity = new ActivityService(db, agentEvents);
   activity.prune();
   activity.bindSessions(sessions);
 
@@ -191,7 +198,10 @@ async function main() {
   const mcp = new McpServer(memory, db, '1.8.0', memoryChanged, memoryApprovalMode);
 
   const notifier = new Notifier(store, settings);
-  sessions.onEvent = (prev, row, event) => notifier.sessionEvent(prev, row, event);
+  sessions.onEvent = (prev, row, event) => {
+    if (event.kind === 'subagent.started' || event.kind === 'subagent.ended') agentEvents.terminalChild(row, event);
+    notifier.sessionEvent(prev, row, event);
+  };
   const accounts = new IntegrationAccounts(db, config.token, config.port);
   const orchestration = new Orchestrator(
     db,
@@ -199,6 +209,7 @@ async function main() {
     new CliProviders(adapters, cwd => settings.resolveGeminiApiKey(cwd).key),
     accounts,
     (summary, run) => store.emit('change', { type: 'orchestration', summary, run }),
+    agentEvents,
   );
   const reviews = new MemoryReviews(path.join(config.home, 'memory-reviews'), memory,
     orchestration.providers, readUserTurns(store, adapters, memory, search), memoryChanged);
@@ -247,7 +258,7 @@ async function main() {
     store.emit('change', { type: 'chat', chat });
     if (request) notifier.chatRequest(chat, request);
   }, id => sessionSource(store, search, id), path.join(config.home, 'answer-images'), undefined, config.claudeProjectsDir,
-    new ChatUploads(path.join(config.home, 'chat-uploads')), chatReviews, replyImages);
+    new ChatUploads(path.join(config.home, 'chat-uploads')), chatReviews, replyImages, agentEvents);
   replyImages.bindChats(chats);
   const offChatActivity = activity.bindChats(chats);
   const offChatSearch = chats.onSaved((chat, turn) => search.upsertChatTurn(chat.id, turn));
@@ -257,6 +268,7 @@ async function main() {
     }
   });
   const app = await buildServer({
+    agentEvents,
     chatBins: { codex: detectedCodex.bin, 'claude-code': detected.bin, antigravity: detectedAntigravity.bin },
     activity,
     chats,
@@ -336,6 +348,7 @@ async function main() {
   }, RECONCILE_MS);
   const sweepTimer = setInterval(() => {
     sessions.sweepExternal();
+    agentEvents.prune();
     activity.prune();
     chats.sweepUploads();
   }, SWEEP_MS);

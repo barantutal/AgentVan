@@ -233,7 +233,9 @@ export class ChatService {
     chatUploads?: ChatUploads,
     reviewHooks?: ChatReviewHooks,
     private replyImages?: ReplyImageService,
+    private agentEvents?: import('../agent-events.ts').AgentEvents,
   ) {
+    if (agentEvents) this.onActivity(event => agentEvents.chat(event));
     this.chatUploads = chatUploads ?? new ChatUploads(
       uploadRoot ? path.join(path.dirname(uploadRoot), 'chat-uploads') : path.join(os.tmpdir(), 'agentvan-chat-uploads'),
     );
@@ -496,6 +498,7 @@ export class ChatService {
             if (sub.status === 'running') {
               sub.status = 'stopped';
               sub.endedAt ??= endedAt;
+              this.agentEvents?.child(chat, sub);
             }
           }
         }
@@ -571,6 +574,7 @@ export class ChatService {
       this.db.prepare('DELETE FROM chat_turns WHERE chat_id = ?').run(id);
       this.db.prepare('DELETE FROM chats WHERE id = ?').run(id);
     })();
+    this.agentEvents?.changed();
     return this.replyImages?.deleteConversation('chat', id) ?? { removedRefs: 0, removedBlobs: 0 };
   }
 
@@ -777,6 +781,7 @@ export class ChatService {
         if (sub.status === 'running') {
           sub.status = finalStatus;
           sub.endedAt ??= finishedAt;
+          this.agentEvents?.child(live.chat, sub);
         }
         const captured = live.subagentItems.get(sub.id);
         if (captured?.items.length) {
@@ -848,6 +853,7 @@ export class ChatService {
     }
     const timestamp = now();
     const safeDescription = event.description ? this.displayText(live, event.description) : undefined;
+    const oldStatus = entry?.status;
     const safeActivity = event.activity ? this.displayText(live, event.activity) : undefined;
     if (!entry) {
       entry = {
@@ -897,6 +903,7 @@ export class ChatService {
       }
     }
 
+    if (entry.status !== oldStatus) this.agentEvents?.child(live.chat, entry);
     if (event.item) {
       let buffer = live.subagentItems.get(entry.id);
       if (!buffer) {
@@ -974,6 +981,8 @@ export class ChatService {
     live.runtime?.close();
     live.runtime = undefined;
     live.chat.sessionId = randomUUID();
+    this.agentEvents?.chat({ type: 'task_failed', chat: live.chat, turnId: live.turn.id });
+    live.chat.retryAttemptId = randomUUID();
     const context = this.excerpts(live.chat.id, '', live.turn.id);
     live.turn.items.push({
       kind: 'marker',
@@ -985,6 +994,7 @@ export class ChatService {
     });
     this.publish(live, 'working');
     this.deadline(live, TURN_TIMEOUT_MS);
+    this.agentEvents?.chat({ type: 'task_started', chat: live.chat, turnId: live.turn.id });
     try {
       const launch = { ...live.chat, source: undefined };
       const nextPrompt = context ? context + '\n\nCurrent request\n' + retry.prompt : retry.prompt;
@@ -1488,6 +1498,7 @@ export class ChatService {
       if (cmd.action === 'stop') {
         this.clearQueue(live);
         this.publish(live, 'stopping');
+        this.agentEvents?.chatStop(live.chat);
         this.deadline(live, 8000);
         live.runtime?.interrupt();
       } else {
@@ -1733,6 +1744,7 @@ export class ChatService {
       if (cmd.fast !== undefined) chat.fast = cmd.fast || undefined;
       chat.permission = cmd.permission ?? (agent === 'gemini' ? 'deny-edits' : chat.permission === 'full' ? 'supervised' : chat.permission ?? 'ask');
       delete chat.archived;
+      delete chat.retryAttemptId;
       chat.turnId = cmd.turnId;
     }
     if (claudeProfile && chat.permission === 'deny-edits') throw new ChatError('Read only requires the Files profile.');
@@ -1865,6 +1877,7 @@ export class ChatService {
         try { this.reviewHooks.onTurnStarted(live.chat, live.turn.id); }
         catch { /* Review setup errors must never fail the author turn. */ }
       }
+      if (cmd.action === 'create') this.agentEvents?.chatHandoff(live.chat);
       this.events.emit('activity', { type: 'task_started', chat: live.chat, turnId: live.turn.id } satisfies ChatActivityEvent);
       if (baseline) this.recordFiles(chat, baseline.files.map(f => path.join(baseline.root, f.path)), true);
       this.live.set(chat.id, live);

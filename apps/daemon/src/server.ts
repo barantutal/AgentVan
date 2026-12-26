@@ -100,6 +100,7 @@ const COOKIE = 'agentvan_token';
 const TERMINAL_ID = /^t[0-9a-f]{8}$/;
 
 export interface ServerDeps {
+  agentEvents?: import('./agent-events.ts').AgentEvents;
   chatBins?: Partial<Record<InfoAgent, string>>;
   activity?: ActivityService;
   chats?: ChatService;
@@ -261,6 +262,7 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
   // --- state ---
 
   const snapshot = (): StateSnapshot => ({
+    agentCursor: deps.agentEvents?.cursor(),
     chats: deps.chats?.list(),
     chatAgents: deps.chats?.available(),
     sessions: store.listSessions().map((r) => store.toDTO(r)),
@@ -272,6 +274,17 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
   });
 
   app.get('/api/state', async () => snapshot());
+  app.get<{ Querystring: { after?: string; epoch?: string } }>('/api/agent-events', async (req, reply) => {
+    reply.header('Cache-Control', 'no-store');
+    if (!deps.agentEvents) return reply.code(404).send({ error: 'unavailable' });
+    const { after, epoch } = req.query;
+    if (after === undefined && epoch === undefined) return deps.agentEvents.page();
+    if (typeof after !== 'string' || !/^\d+$/.test(after) || !Number.isSafeInteger(Number(after)) ||
+        typeof epoch !== 'string' || !/^[a-f0-9]{32}$/.test(epoch)) {
+      return reply.code(400).send({ error: 'Invalid event cursor.' });
+    }
+    return deps.agentEvents.page({ seq: Number(after), epoch });
+  });
   const resources = resourceMonitor(config.home);
   app.get('/api/resources', async (_req, reply) => {
     reply.header('cache-control', 'no-store');
@@ -860,8 +873,13 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
     },
   );
 
-  app.delete('/api/terminals/:id', async (req: FastifyRequest<{ Params: { id: string } }>, reply) => {
+  app.delete('/api/terminals/:id', async (req: FastifyRequest<{ Params: { id: string }; Querystring: { session?: string } }>, reply) => {
     if (!TERMINAL_ID.test(req.params.id)) return reply.code(400).send({ error: 'invalid id' });
+    const target = store.getTerminal(req.params.id);
+    if (!target || target.closedAt || req.query.session !== (target.currentSessionId ?? '')) {
+      return reply.code(409).send({ error: 'Terminal changed. Refresh and try again.' });
+    }
+    deps.agentEvents?.terminal(target, 'stop_requested');
     await terminals.kill(req.params.id);
     return { ok: true };
   });

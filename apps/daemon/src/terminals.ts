@@ -250,6 +250,7 @@ export class TerminalManager {
 
   async kill(id: string): Promise<void> {
     await this.tmux.killSession(id);
+    if ((await this.tmux.listSessions())?.includes(id)) throw new Error('Terminal is still running.');
     this.sessions.terminalClosed(id);
   }
 

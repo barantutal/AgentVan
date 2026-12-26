@@ -71,11 +71,14 @@ test('collectLiveRoutes combines chats, open agent terminals, external sessions 
   const termShell = makeTerminal({ id: 'term-shell', agentKind: 'shell', currentSessionId: null });
   const sess1 = makeSession({
     id: 'sess-1',
+    terminalId: 'term-1',
+    origin: 'panel',
     status: 'needs_permission',
     attention: { reason: 'permission', tool: 'Bash', message: 'npm test', since: '2026-12-24T10:01:30.000Z' },
   });
   const sessExt = makeSession({
     id: 'sess-ext',
+    origin: 'external',
     agentKind: 'gemini',
     title: 'Refund tests',
     status: 'working',
@@ -117,9 +120,16 @@ test('collectLiveRoutes combines chats, open agent terminals, external sessions 
   const termRoute = routes.find((r) => r.id === 'terminal:term-1');
   assert.equal(termRoute.requestKind, 'terminal-attention');
   assert.equal(termRoute.pending, true);
+  assert.equal(termRoute.identity.agentInstanceId, 'session:sess-1');
+  assert.ok(termRoute.capabilities.canTerminate);
+  assert.equal(routes.find(r => r.source === 'external').capabilities.reason, 'observe_only');
+  assert.equal(routes.find(r => r.source === 'orchestration').identity.agentInstanceId, 'run:run1');
 
   // Handoff link is exposed in detail metadata without merging tracks.
   const c2Route = routes.find((r) => r.id === 'chat:c2');
+  assert.ok(c2Route.capabilities.canInterrupt);
+  assert.equal(c2Route.identity.agentInstanceId, 'chat:c2');
+  assert.equal(c2Route.identity.parentAgentId, undefined);
   assert.deepEqual(c2Route.handoffLink, { direction: 'from', chatId: 'c1', title: 'Prevent double charge' });
 
   // Project group aggregates counts accurately.

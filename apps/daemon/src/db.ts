@@ -412,6 +412,27 @@ const MIGRATIONS: (string | ((db: DB) => void))[] = [
       `);
     }
   },
+  // Local management metadata only. Keep it separate from the phone activity feed.
+  `CREATE TABLE IF NOT EXISTS agent_events (
+    seq INTEGER PRIMARY KEY AUTOINCREMENT,
+    dedupe_key TEXT NOT NULL UNIQUE,
+    target TEXT NOT NULL,
+    origin TEXT,
+    created_ms INTEGER NOT NULL,
+    body TEXT NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS agent_events_target ON agent_events(target, seq);
+  CREATE INDEX IF NOT EXISTS agent_events_origin ON agent_events(origin) WHERE origin IS NOT NULL;
+  CREATE INDEX IF NOT EXISTS agent_events_age ON agent_events(created_ms);
+  INSERT OR IGNORE INTO meta(key, value) VALUES ('agent_epoch', lower(hex(randomblob(16))));
+  CREATE TRIGGER IF NOT EXISTS agent_events_chat_delete AFTER DELETE ON chats BEGIN
+    DELETE FROM agent_events WHERE target = 'chat:' || OLD.id OR origin = 'chat:' || OLD.id;
+    UPDATE meta SET value = lower(hex(randomblob(16))) WHERE key = 'agent_epoch' AND changes() > 0;
+  END;
+  CREATE TRIGGER IF NOT EXISTS agent_events_history_remove AFTER INSERT ON removed_history BEGIN
+    DELETE FROM agent_events WHERE target = 'session:' || NEW.session_id;
+    UPDATE meta SET value = lower(hex(randomblob(16))) WHERE key = 'agent_epoch' AND changes() > 0;
+  END;`,
 ];
 
 // Only index fields visible on the summary card. A damaged cache entry must not prevent startup.
