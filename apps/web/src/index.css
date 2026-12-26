@@ -211,6 +211,42 @@ mark[data-find-active='true'] {
   scrollbar-color: var(--border) transparent;
 }
 
+/* A native vertical range handles track clicks and touch/pointer dragging. */
+.chat-scroll-viewport {
+  scrollbar-width: none;
+}
+.chat-scroll-range {
+  appearance: none;
+  writing-mode: vertical-lr;
+  direction: ltr;
+  cursor: pointer;
+  background: linear-gradient(var(--border), var(--border)) center / 3px 100% no-repeat;
+  color: var(--faint);
+  border-radius: 6px;
+}
+.chat-scroll-range:is(:hover, :focus-visible, :active) {
+  color: var(--accent);
+}
+.chat-scroll-range::-webkit-slider-thumb {
+  appearance: none;
+  width: 8px;
+  height: var(--thumb-size);
+  border-radius: 999px;
+  background: currentColor;
+}
+.chat-scroll-range::-moz-range-thumb {
+  width: 8px;
+  height: var(--thumb-size);
+  border: 0;
+  border-radius: 999px;
+  background: currentColor;
+}
+@media (forced-colors: active) {
+  .chat-scroll-range {
+    appearance: auto;
+  }
+}
+
 /* Ultra-thin horizontal scrollbar for the terminal tab strip so it isn't clicked by mistake */
 .tab-strip {
   scrollbar-width: thin;
